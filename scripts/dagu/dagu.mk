@@ -109,6 +109,8 @@ include $(DEVICE)/package/drivers/Video/build.mk
 include $(DEVICE)/package/drivers/Bluetooth/build.mk
 include $(DEVICE)/package/drivers/Wifi/build.mk
 include $(DEVICE)/package/drivers/Adreno650/build.mk
+# Software PAC runtime ported from UniXNU-pipa-macos27 (PipaSwPac + Patcher).
+include $(DEVICE)/package/drivers/SwPac/build.mk
 # Single 47 GiB APFS container (Wave 2): UfsDisk replaces the legacy three-container NativeUfs
 # driver. The old driver is archived at package/_NO_USE/NativeUfs/ (not built), so switching back is:
 # git mv it to package/drivers/NativeUfs/, uncomment the include below, comment UfsDisk, and restore the
