@@ -202,6 +202,7 @@ patch_series = [
   "device:patches/xnu-12377/soc-series",
   "os:patches/xnu/series",
   "device:patches/xnu-12377/series",
+  "device:patches/xnu-12377/swpac-series",
 ]
 
 [adt.chosen.u32]

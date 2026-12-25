@@ -1,0 +1,25 @@
+# pipa macOS27 xnu-12377 SW-PAC patch set (01..14), copied verbatim from
+# refs/UniXNU-pipa-macos27/.../patches/xnu-12377/.
+# Applied after dagu's Stage-1 device series; validated sequentially against xnu ac9718.
+# 13-pipa-edge-prime-cpu.patch is pipa's two-cluster scheduler patch for the same
+# SM8250-AC CPU topology; 14-macos-addon-daemons.patch is kept for parity.
+#
+# Requires CONFIG_XNU_SW_PAC=y in configs/dagu_macos_defconfig.
+# The optional runtime PipaSwPac driver is NOT yet ported: the xnu patches use
+# weak imports for pipa_swpac_* handlers, so this alone only enables the patch
+# ABI, not a working software-PAC emulator.
+
+01-sw-pac-config-and-keys.patch
+02-sw-pac-canonical-pointers.patch
+03-sw-pac-sleh-synchronous.patch
+04-macos-4k-512g-user-va.patch
+05-macos-lockdown-mode-state-public.patch
+06-smp-clean-cpu-ttep.patch
+07-trace-gpubundles-open-cs.patch
+08-decmpfs-swpac-verify-clean.patch
+09-swpac-skip-vmtc-revalidate.patch
+10-arm64e-iokit-kactive-ptmf.patch
+11-iodmacommand-dma-noncoherent.patch
+12-gpu-addon-verify-recreate.patch
+13-pipa-edge-prime-cpu.patch
+14-macos-addon-daemons.patch

@@ -192,3 +192,8 @@ CONFIG_XNU_SHENG_PMGR=n
 # is missing. The probe stays off unless `dagu-gmu=<level>` is on the command line.
 # removed with the hand-rolled GPU probes (2026-11-21): the archives no longer exist
 # CONFIG_XNU_DAGU_GMU_PROBE_ARCHIVE="{tree}/build/dagu-gmu-probe/libDaguGmuProbe.a"
+
+# macOS 27.3 arm64e: SM8250 is ARMv8.2-A without FEAT_PAuth. The xnu-12377
+# SW-PAC patch set (and later the PipaSwPac runtime driver) replace native PAC
+# with software emulation; HAS_SW_PAC is derived from this config.
+CONFIG_XNU_SW_PAC=y
