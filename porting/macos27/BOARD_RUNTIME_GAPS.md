@@ -1,5 +1,7 @@
 # dagu macOS 27.3 — Stage 2 后剩余 board/runtime 缺口
 
+> 更新：single-APFS 的 193-patch 静态 rebase 已在 Stage 3 落地（见 `STORAGE_REBASE.md`），但仍未编译/未验证；本节剩余 runtime 缺口仍有效。
+
 新增的通用 arm64e 配置（commit 见 git log）：`CONFIG_XNU_BUILD_ARCHIVES=y` 与 `CONFIG_XNU_KERNEL_CHAINED_FIXUPS=y`，与官方 sheng macOS 27.3 和 pipa macOS 27.3 的 defconfig 一致。`CONFIG_XNU_SW_PAC=y` 已在上一提交添加。
 
 ## 还没有从 board 侧接入的东西
