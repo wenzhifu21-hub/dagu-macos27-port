@@ -1,0 +1,98 @@
+{
+  "generatedAt": "2026-12-25",
+  "pipaSnapshot": "DevEslam1/UniXNU-pipa-macos27 @ 5b8a73fbfd2b",
+  "daguSnapshot": "hysonli1/UniXNU-dagu @ e72f60627ea8",
+  "counts": {
+    "pipaKeys": 56,
+    "daguKeys": 27,
+    "shared": 22,
+    "pipaOnly": 34,
+    "daguOnly": 5,
+    "sharedDifferent": 8
+  },
+  "pipaOnly": [
+    "CONFIG_XNU_BUILD_ARCHIVES",
+    "CONFIG_XNU_NATIVE_AES",
+    "CONFIG_XNU_TRUST_CACHE_RUNTIME",
+    "CONFIG_XNU_NATIVE_CS_HASH_CACHE",
+    "CONFIG_XNU_NATIVE_ARCH_TIMER",
+    "CONFIG_XNU_NATIVE_PAN",
+    "CONFIG_XNU_KERNEL_CHAINED_FIXUPS",
+    "CONFIG_XNU_SW_PAC",
+    "CONFIG_XNU_SOURCE_STORAGE_TABLES",
+    "CONFIG_XNU_OWNER_CACHE_VOLUME_UUID",
+    "CONFIG_XNU_VERIFIED_ROOT_ARCHIVE",
+    "CONFIG_XNU_BOOT_PROGRESS",
+    "CONFIG_XNU_BOOT_PROGRESS_STANDALONE",
+    "CONFIG_XNU_NATIVE_MOBILE_DISPLAY",
+    "CONFIG_XNU_NATIVE_ADRENO",
+    "CONFIG_XNU_NATIVE_ADRENO_ARCHIVE",
+    "CONFIG_XNU_PIPA_WIFI",
+    "CONFIG_XNU_PIPA_ATH11K_ARCHIVE",
+    "CONFIG_XNU_PIPA_BACKLIGHT",
+    "CONFIG_XNU_PIPA_BLUETOOTH",
+    "CONFIG_XNU_PIPA_AUDIO",
+    "CONFIG_XNU_PIPA_USB_HOST",
+    "CONFIG_XNU_PIPA_THERMAL",
+    "CONFIG_XNU_PIPA_WCD9380",
+    "CONFIG_XNU_PIPA_SENSORS_SLEEP",
+    "CONFIG_XNU_PIPA_USBC",
+    "CONFIG_XNU_PIPA_FASTCHARGE",
+    "CONFIG_XNU_PIPA_KEYBOARD",
+    "CONFIG_XNU_PIPA_PEN_CHARGER",
+    "CONFIG_XNU_PIPA_VENUS",
+    "CONFIG_XNU_PIPA_DISPLAY",
+    "CONFIG_XNU_PIPA_DP",
+    "CONFIG_XNU_PIPA_CAMERA",
+    "CONFIG_XNU_ARMVIRT_PLATFORM"
+  ],
+  "daguOnly": [
+    "CONFIG_XNU_SOURCE_MOCKFS",
+    "CONFIG_XNU_DAGU_SINGLE_APFS",
+    "CONFIG_XNU_EXTRA_CFLAGS",
+    "CONFIG_XNU_NATIVE_VIRTIO_BLOCK_ARCHIVE",
+    "CONFIG_XNU_NATIVE_VIRTIO_BLOCK"
+  ],
+  "sharedDifferent": [
+    {
+      "key": "CONFIG_XNU_SHENG_PMGR",
+      "pipa": "y",
+      "dagu": "n"
+    },
+    {
+      "key": "CONFIG_XNU_NATIVE_UFS_ARCHIVE",
+      "pipa": "\"{tree}/build/pipa-ufs/libPipaUfs.a\"",
+      "dagu": "\"{tree}/build/dagu/libUfsDisk.a\""
+    },
+    {
+      "key": "CONFIG_XNU_VERIFIED_ROOT_PROBE",
+      "pipa": "n",
+      "dagu": "y"
+    },
+    {
+      "key": "CONFIG_XNU_OWNER_DATA_MOUNT",
+      "pipa": "y",
+      "dagu": "n"
+    },
+    {
+      "key": "CONFIG_XNU_OWNER_UNION_SYSTEMOS",
+      "pipa": "y",
+      "dagu": "n"
+    },
+    {
+      "key": "CONFIG_XNU_OWNER_DATA_VOLUME_UUID",
+      "pipa": "\"E730F698-2695-498F-955A-1AE2B6AEE7ED\"",
+      "dagu": "\"AUTO\""
+    },
+    {
+      "key": "CONFIG_XNU_CRYPTO_BOOTSTRAP",
+      "pipa": "\"source\"",
+      "dagu": "\"prelinked\""
+    },
+    {
+      "key": "CONFIG_XNU_EXTRA_LD_ARCHIVES",
+      "pipa": "\"{tree}/build/link-stubs/libLinkStubs.a {tree}/build/verified-root-key/libVerifiedRootKey.a -Wl,-force_load,{tree}/build/pipa-ath11k-wifi/libPipaAth11kWifi.a\"",
+      "dagu": "\"-Wl,-force_load,{tree}/build/dagu/libCommon.a -Wl,-force_load,{tree}/build/dagu/libSysHook.a -Wl,-force_load,{tree}/build/dagu/libQcom.a -Wl,-force_load,{tree}/build/dagu/libBoard.a -Wl,-force_load,{tree}/build/dagu/libPower.a -Wl,-force_load,{tree}/build/dagu/libPerformance.a -Wl,-force_load,{tree}/build/dagu/libButtons.a -Wl,-force_load,{tree}/build/dagu/libUsb.a -Wl,-force_load,{tree}/build/dagu/libBacklight.a -Wl,-force_load,{tree}/build/dagu/libKeyStore.a -Wl,-force_load,{tree}/build/dagu/libTouch.a -Wl,-force_load,{tree}/build/dagu/libSensors.a -Wl,-force_load,{tree}/build/dagu/libAudio.a -Wl,-force_load,{tree}/build/dagu/libVideo.a -Wl,-force_load,{tree}/build/dagu/libBluetooth.a -Wl,-force_load,{tree}/build/dagu/libWifi.a -Wl,-force_load,{tree}/build/dagu/libAdreno650.a\""
+    }
+  ]
+}
