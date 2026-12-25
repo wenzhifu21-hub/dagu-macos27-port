@@ -195,6 +195,14 @@ config_fragments = [
   "soc:configs/sm8250.config",
   "os:configs/macos.config",
 ]
+# macOS 27.3 uses xnu-12377. The old xnu-10063 soc/device series cannot
+# apply, so select the local xnu-12377 SoC layer and the rebased dagu layer.
+patch_series = [
+  "arch:patches/xnu/series",
+  "device:patches/xnu-12377/soc-series",
+  "os:patches/xnu/series",
+  "device:patches/xnu-12377/series",
+]
 
 [adt.chosen.u32]
 "certificate-production-status"  = 0

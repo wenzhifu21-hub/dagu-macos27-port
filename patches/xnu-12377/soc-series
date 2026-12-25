@@ -1,0 +1,5 @@
+# Local SM8250 xnu-12377 SoC patches for dagu macOS 27.3.
+# Adapted from pipa's socs/sm8250/patches/xnu-12377 (UniXNU-pipa-macos27).
+# Applied after arch:patches/xnu/series and before the macOS OS series.
+soc-sheng-platform-power.patch
+soc-native-smp-secondary.patch

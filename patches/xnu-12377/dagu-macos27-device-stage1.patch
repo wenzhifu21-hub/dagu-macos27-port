@@ -1,0 +1,1117 @@
+diff --git a/bsd/kern/bsd_init.c b/bsd/kern/bsd_init.c
+index 5bc65a1ea96ffdebaa8fa548674e686892526d97..25f40bbb866f217a0bf705111b1192fcc0f128a8 100644
+--- a/bsd/kern/bsd_init.c
++++ b/bsd/kern/bsd_init.c
+@@ -585,7 +585,7 @@ bsd_init(void)
+ 	check_for_failure_injection(XNU_STAGE_BSD_INIT_START);
+ #endif
+ 
+-#define DEBUG_BSDINIT 0
++#define DEBUG_BSDINIT 1
+ 
+ #if DEBUG_BSDINIT
+ #define bsd_init_kprintf(x, ...) kprintf("bsd_init: " x, ## __VA_ARGS__)
+@@ -794,6 +794,12 @@ bsd_init(void)
+ 	/* Initialize the file systems. */
+ 	bsd_init_kprintf("calling vfsinit\n");
+ 	vfsinit();
++	/* UniXNU dagu: one board-level early boot hook. DaguBoardInit runs the storage start,
++	 * GPU bring-up registration and Video module init as L0..L3 of its own manifest
++	 * (see package/Board/dagu/DaguBoardInit.h); weak, so the kernel works without them. */
++	extern void dagu_board_init_run_bsd(void) __attribute__((weak_import));
++	if (&dagu_board_init_run_bsd)
++		dagu_board_init_run_bsd();
+ #if DEVELOPMENT || DEBUG
+ 	native_apfs_load_probe();
+ 	native_mobile_graphics_load_probe();
+diff --git a/bsd/kern/kern_exec.c b/bsd/kern/kern_exec.c
+index 91baa18b9f24a185eb12a755dc003612f471eeb7..9cac0ac57c83390fe87e9b4b852f58b49ebda362 100644
+--- a/bsd/kern/kern_exec.c
++++ b/bsd/kern/kern_exec.c
+@@ -9115,6 +9115,105 @@ native_ls_store_drop(proc_t p, user_addr_t scratch)
+ 	(void)native_gpu_addon_write(marker, (const uint8_t *)"1\n", 2, 0644, ctx);
+ 	native_ls_store_status = removed;
+ }
++/* The SysHook kernel ABI (package/_SysHook/SysHook.h: SysHookKernelOps) as this file exports it: a
++ * small pointer table through which libDaguSysHook.a drives the union mounts that used to be four
++ * separate patches here (audio HAL, lockdown pair-trust, Bluetooth userland, Wi-Fi supplicant). The
++ * field order and types must match the header byte for byte. Every entry wraps an XNU-private
++ * mechanism (native_gpu_addon_mount, vnode_open/vn_rdwr, PE_parse_boot_argn, printf) so the device
++ * library needs no kernel headers at all. */
++typedef struct dagu_syshook_kernel_ops {
++	void (*union_mount)(void *proc_ctx, uint64_t scratch,
++	    const char *source, size_t source_size,
++	    const char *point, size_t point_size,
++	    const char *keeper, const char *probe,
++	    int *out_stage, int *out_status);
++	int (*read_file)(void *proc_ctx, const char *path,
++	    char *buf, size_t cap, size_t *out_len);
++	bool (*boot_arg_u32)(const char *name, uint32_t *out_val);
++	bool (*boot_arg_str)(const char *name, char *buf, size_t cap);
++	void (*log_line)(const char *line);
++} dagu_syshook_kernel_ops_t;
++
++/* One union mount, exactly as native_gpu_addon_prepare itself performed it: the same 0x600 staging
++ * offset (the cryptex view starts at 0xA00, so 0x600 + 0x100 + 0x100 = 0x800 stays inside the free
++ * window), the same native_bindfs_boot_mount bracket around mount() and therefore the same
++ * BINDM_FORCE_ROOT semantics. stage/status are native_gpu_addon_mount's own: 1 source missing,
++ * 2 source ready, 3 mounted, 4 keeper visible, 5 overlay visible. NULL or oversized arguments are
++ * rejected before the pid 1 scratch page is touched. */
++static void
++syshook_kern_union_mount(void *proc_ctx, uint64_t scratch, const char *source, size_t source_size,
++	const char *point, size_t point_size, const char *keeper, const char *probe, int *out_stage, int *out_status)
++{
++	*out_stage = 0;
++	*out_status = EINVAL;
++	if (!proc_ctx || !source || !point || !keeper || !probe || source_size < 2 || source_size > 0x100 ||
++	    point_size < 2 || point_size > 0xE0) {
++		return;
++	}
++	volatile int st = 0, rc = 0;
++	native_gpu_addon_mount((proc_t)proc_ctx, (user_addr_t)scratch, 0x600, source, source_size, point, point_size,
++	    keeper, probe, &st, &rc);
++	*out_stage = (int)st;
++	*out_status = (int)rc;
++}
++
++/* Read-only slurp for the hook manifest (the same vnode_open/vn_rdwr/UIO_SYSSPACE idiom as
++ * dagu-filecat-export's dagu_cat, deliberately not reusing it so SysHook does not depend on the
++ * console patch). At most cap - 1 bytes, NUL terminated, one I/O; negative errno on failure. */
++static int
++syshook_kern_read_file(void *proc_ctx, const char *path, char *buf, size_t cap, size_t *out_len)
++{
++	vfs_context_t ctx = vfs_context_current();
++	vnode_t vp = NULLVP;
++	size_t to_read = (cap > 1) ? (cap - 1) : 0;
++	int resid = 0;
++	int error;
++
++	if (out_len) {
++		*out_len = 0;
++	}
++	if (!path || !buf || !to_read) {
++		return -EINVAL;
++	}
++	if (to_read > 8192) {
++		to_read = 8192;
++	}
++	error = vnode_open(path, FREAD, 0, 0, &vp, ctx);
++	if (error) {
++		return -error;
++	}
++	error = vn_rdwr(UIO_READ, vp, buf, (int)to_read, 0, UIO_SYSSPACE, 0, vfs_context_ucred(ctx), &resid,
++	    (proc_t)proc_ctx);
++	vnode_close(vp, FREAD, ctx);
++	if (error) {
++		return -error;
++	}
++	size_t got = to_read - (size_t)resid;
++	buf[got] = '\0';
++	if (out_len) {
++		*out_len = got;
++	}
++	return 0;
++}
++
++static bool
++syshook_kern_boot_arg_u32(const char *name, uint32_t *out_val)
++{
++	return PE_parse_boot_argn(name, out_val, sizeof(*out_val));
++}
++
++static bool
++syshook_kern_boot_arg_str(const char *name, char *buf, size_t cap)
++{
++	return PE_parse_boot_argn(name, buf, (int)cap);
++}
++
++static void
++syshook_kern_log_line(const char *line)
++{
++	printf("%s\n", line ? line : "");
++}
++
+ static void
+ native_gpu_addon_prepare(proc_t p, user_addr_t scratch)
+ {
+@@ -9142,6 +9241,23 @@ native_gpu_addon_prepare(proc_t p, user_addr_t scratch)
+ 	    "7570.iPadOS_17_Flat_Background-1024w-1366h@2x~ipad.ca/assets/J120.HEIC",
+ 	    "/Library/Wallpaper/Collections/iPadOS_17~ipad.wallpaperCollection/Wallpapers/7570.iPadOS_17_Flat-1024w-1366h@2x~ipad.wallpaper/"
+ 	    "7570.iPadOS_17_Flat_Background-1024w-1366h@2x~ipad.ca/J120.png", &native_gpu_addon3_stage, &native_gpu_addon3_status);
++	/* SysHook: the only device-side XNU hook left in this file. The audio HAL, lockdown pair-trust,
++	 * Bluetooth userland and Wi-Fi supplicant/cache overlays are now data driven by libDaguSysHook.a
++	 * from /private/var/ngpu/hooks.manifest, so adding a userland service hook no longer needs a kernel
++	 * rebuild. weak_import keeps a build without the archive working: the test then folds to false and
++	 * the image behaves exactly like the stock GPU addon. All mounts inside run synchronously, in this
++	 * single pid 1 thread, before native_cryptex_os_view claims 0xA00. */
++	extern int dagu_syshook_mount_all(void *, uint64_t, const void *) __attribute__((weak_import));
++	if (&dagu_syshook_mount_all) {
++		const dagu_syshook_kernel_ops_t syshook_ops = {
++			.union_mount = syshook_kern_union_mount,
++			.read_file = syshook_kern_read_file,
++			.boot_arg_u32 = syshook_kern_boot_arg_u32,
++			.boot_arg_str = syshook_kern_boot_arg_str,
++			.log_line = syshook_kern_log_line,
++		};
++		(void)dagu_syshook_mount_all(p, (uint64_t)scratch, &syshook_ops);
++	}
+ 	native_cryptex_os_view(p, scratch);
+ 	native_gestalt_cache_drop(p, scratch);
+ 	native_ls_store_drop(p, scratch);
+diff --git a/bsd/kern/proc_info.c b/bsd/kern/proc_info.c
+index d2482e76ee8cf987135a369e4c6825d9cf0a668e..c30228e121c74f8e33cc85ee8a12e505a159d8a4 100644
+--- a/bsd/kern/proc_info.c
++++ b/bsd/kern/proc_info.c
+@@ -58,6 +58,9 @@
+ #include <mach/vm_param.h>
+ #include <kern/task.h>
+ #include <kern/kalloc.h>
++#include <kern/clock.h>         /* absolutetime_to_nanoseconds(): CPU times are mach ticks */
++#include <kern/thread.h>        /* thread_t, task_findtid/thread_deallocate: usb.thr */
++#include <mach/arm/thread_status.h> /* arm_thread_state64_t, ARM_THREAD_STATE64(_COUNT) */
+ #include <kern/assert.h>
+ #include <kern/policy_internal.h>
+ #include <kern/exc_guard.h>
+@@ -4166,3 +4169,392 @@ proc_set_dyld_images(int pid, user_addr_t buffer, uint32_t buffersize, int32_t *
+ 	*retval = 0;
+ 	return 0;
+ }
++
++/*
++ * UniXNU dagu (v32 measurement): the three read-only queries the dagu USB console needs, written
++ * into a kernel buffer. They exist because proc_pidinfo()/proc_pidfdinfo() are static to this file
++ * (see the `static int __attribute__((noinline))` protos above) and copyout() to user space, so an
++ * in-kernel caller cannot use them -- and package/UsbDagu's console must not depend on struct
++ * proc/socket layouts. Each helper takes exactly the references and locks the existing code takes
++ * (proc_find/proc_rele, proc_fdlist_internal's fd lock, fp_get_ftype's I/O reference with fp_drop,
++ * fill_socketinfo's socket lock) and only copies values out: no syscall behaviour, return value or
++ * kernel state is changed.
++ *
++ * The flat structs below are the console's ABI; they are mirrored verbatim in
++ * package/UsbDagu/DaguUsbCdc.cpp (grep DAGU_PROCDIAG_VERSION). Change both or neither.
++ */
++#define DAGU_PROCDIAG_VERSION 2
++#define DAGU_PROCDIAG_MAXFDS  64
++
++struct dagu_proc_summary {
++	uint32_t dpi_pid;
++	uint32_t dpi_ppid;
++	uint32_t dpi_status;    /* pbi_status; SZOMB (5) means the pid is a zombie */
++	uint32_t dpi_nfiles;    /* 0 for a zombie: p_fd is already gone */
++	uint32_t dpi_threadnum; /* v33: task thread count (0 when the task is gone) */
++	uint32_t dpi_rsvd;      /* keeps the two uint64 below 8-byte aligned */
++	uint64_t dpi_user_ns;   /* v33: total user time, nanoseconds */
++	uint64_t dpi_system_ns; /* v33: total system time, nanoseconds */
++};
++
++struct dagu_fd_entry {
++	int32_t  dfe_fd;
++	uint32_t dfe_type;      /* proc_fdtype: DTYPE_* (PROX_FDTYPE_* in the console) */
++};
++
++struct dagu_fd_socket {
++	int32_t  dfs_fd;
++	int32_t  dfs_family;
++	int32_t  dfs_type;
++	int32_t  dfs_protocol;
++	int32_t  dfs_state;
++	int32_t  dfs_qlen;
++	int32_t  dfs_incqlen;
++	int32_t  dfs_kind;      /* SOCKINFO_GENERIC/IN/TCP/UN */
++	uint32_t dfs_lport;     /* host order (in_sockinfo keeps them in network order) */
++	uint32_t dfs_fport;     /* host order */
++	uint64_t dfs_so;        /* opaque handle: VM_KERNEL_ADDRHASH(socket) */
++};
++
++/* in_sockinfo's insi_lport/insi_fport hold the 16-bit network-order values, widened to int. */
++static uint32_t
++dagu_ntoh16(uint32_t value)
++{
++	return ((value & 0xffu) << 8) | ((value >> 8) & 0xffu);
++}
++
++int
++dagu_proc_summary(int pid, struct dagu_proc_summary *out)
++{
++	struct proc_bsdinfo info;
++	proc_t p;
++	int error;
++
++	if (out == NULL) {
++		return EINVAL;
++	}
++	p = proc_find(pid);
++	if (p == PROC_NULL) {
++		return ESRCH;
++	}
++	/* Same zombie flag proc_pidinfo() computes before calling this: it guards p_fd.fd_nfiles. */
++	error = proc_pidbsdinfo(p, &info, (p->p_stat == SZOMB) ? 1 : 0);
++	if (error == 0) {
++		bzero(out, sizeof(*out));
++		out->dpi_pid = (uint32_t)info.pbi_pid;
++		out->dpi_ppid = (uint32_t)info.pbi_ppid;
++		out->dpi_status = info.pbi_status;
++		out->dpi_nfiles = info.pbi_nfiles;
++	}
++	/* v33: CPU time + thread count from the same fill proc_pidinfo(PROC_PIDTASKINFO) uses.
++	 * The task must exist: proc_pidtaskinfo() dereferences proc_task(p) unguarded, so a zombie
++	 * (p_fd already gone) keeps all three at zero instead of being sampled. */
++	if (error == 0 && p->p_stat != SZOMB && proc_task(p) != TASK_NULL) {
++		struct proc_taskinfo ti;
++		uint64_t user_ns = 0;
++		uint64_t system_ns = 0;
++
++		if (proc_pidtaskinfo(p, &ti) == 0) {
++			/* recount times are mach absolute time, i.e. ticks of this SoC's timebase. */
++			absolutetime_to_nanoseconds(ti.pti_total_user, &user_ns);
++			absolutetime_to_nanoseconds(ti.pti_total_system, &system_ns);
++			out->dpi_user_ns = user_ns;
++			out->dpi_system_ns = system_ns;
++			out->dpi_threadnum = (uint32_t)ti.pti_threadnum;
++		}
++	}
++	proc_rele(p);
++	return error;
++}
++
++int
++dagu_proc_fdlist(int pid, struct dagu_fd_entry *out, int maxfds, int *count)
++{
++	struct proc_fdinfo fds[DAGU_PROCDIAG_MAXFDS];
++	proc_t p;
++	size_t n, i;
++
++	if (out == NULL || count == NULL || maxfds <= 0) {
++		return EINVAL;
++	}
++	if (maxfds > DAGU_PROCDIAG_MAXFDS) {
++		maxfds = DAGU_PROCDIAG_MAXFDS;
++	}
++	*count = 0;
++	p = proc_find(pid);
++	if (p == PROC_NULL) {
++		return ESRCH;
++	}
++	/* The static filler, not the copyout()-ing proc_pidfdlist(): it writes a kernel array. */
++	n = proc_fdlist_internal(p, fds, (size_t)maxfds);
++	for (i = 0; i < n; i++) {
++		out[i].dfe_fd = fds[i].proc_fd;
++		out[i].dfe_type = fds[i].proc_fdtype;
++	}
++	*count = (int)n;
++	proc_rele(p);
++	return 0;
++}
++
++/*
++ * v33: the path of one vnode fd, for `usb.fd` -- a stuck lockdownd is usually named by the file it
++ * was last reading (a plist, a directory, a socket that is not a socket). Same vnode idiom as
++ * pid_vnodeinfopath(): hold the vnode by id for the duration of the copy, then put it. The caller
++ * buffer is NUL-terminated in place; `outlen` bounds it exactly like MAXPATHLEN does there.
++ */
++int
++dagu_proc_fd_vnode(int pid, int fd, char *out, int outlen)
++{
++	struct fileproc *fp = NULL;
++	vnode_t vp;
++	proc_t p;
++	int count;
++	int error;
++
++	if (out == NULL || outlen <= 0) {
++		return EINVAL;
++	}
++	out[0] = '\0';
++	p = proc_find(pid);
++	if (p == PROC_NULL) {
++		return ESRCH;
++	}
++	error = fp_get_ftype(p, fd, DTYPE_VNODE, EBADF, &fp);
++	if (error == 0) {
++		vp = (vnode_t)fp_get_data(fp);
++		if (vnode_getwithvid(vp, vnode_vid(vp)) != 0) {
++			error = ENOENT;         /* vnode is being recycled: no name to report */
++		} else {
++			count = outlen;
++			vn_getpath(vp, out, &count);
++			out[outlen - 1] = '\0';
++			vnode_put(vp);
++		}
++		fp_drop(p, fd, fp, 0);
++	}
++	proc_rele(p);
++	return error;
++}
++
++/*
++ * v35: one record per thread of a process, for `usb.thr` -- the reading that says *where* a stuck
++ * process is waiting (a mach_msg trap, a psynch wait, kevent, a vnode read all look different in
++ * PC/LR/SP, and the console resolves the address offline against the binary it already knows).
++ *
++ * Everything here goes through Mach KPIs, never through struct proc/thread layouts:
++ *   get_numthreads()        counts (bsd/sys/bsdtask_info.h)
++ *   fill_taskthreadlist()   writes the task's 64-bit thread ids under task_lock
++ *   task_findtid()          maps one id to a thread_t and takes +1 reference (kern/task.h)
++ *   thread_get_state()      ARM_THREAD_STATE64 -> arm_thread_state64_t (kern/thread_act.c:669;
++ *                           no prototype in a header for the KERNEL_SERVER build, so it is
++ *                           declared below exactly as that file declares it)
++ *   thread_deallocate()     drops the reference task_findtid took
++ * Only reads: no state is set, no thread is stopped or resumed, and no lock is held across the
++ * whole loop (task_lock lives inside fill_taskthreadlist, thread_mtx inside thread_get_state).
++ * A thread that disappears between the two calls is skipped; a state fetch that fails is skipped,
++ * so *count is simply smaller. ARM64 only, which is the only thing this board builds.
++ */
++#define DAGU_THR_MAX 16
++
++struct dagu_thr_rec {
++	uint64_t dtr_tid;
++	uint64_t dtr_pc;
++	uint64_t dtr_lr;
++	uint64_t dtr_sp;
++	uint32_t dtr_cpsr;      /* PSTATE at the point the state was saved */
++	uint32_t dtr_pad;       /* explicit padding: keep the record 8-byte aligned on both sides */
++	/*
++	 * v36: the state block exactly as thread_get_state() wrote it, 34 uint64 words = 272 bytes =
++	 * the 68 uint32 words of ARM_THREAD_STATE64 (x[29], fp, lr, sp, pc, cpsr|flags<<32). Word
++	 * index 30 is lr, 31 sp, 32 pc when the flavor really is arm_thread_state64; printing it lets
++	 * the console check that against the named fields instead of trusting this file's offsets.
++	 */
++	uint64_t dtr_raw[34];
++	uint32_t dtr_raw_count; /* uint32 words the kernel actually reported in *state_count */
++	uint32_t dtr_rsvd;      /* keeps the record 8-byte aligned */
++};
++
++/* osfmk/kern/thread_act.c:669 -- the KERNEL_SERVER build declares this only in that file. */
++extern kern_return_t thread_get_state(thread_t thread, int flavor, thread_state_t state,
++    mach_msg_type_number_t *state_count);
++
++int
++dagu_proc_thread_state(int pid, struct dagu_thr_rec *out, int max, int *count)
++{
++	uint64_t tids[DAGU_THR_MAX];
++	thread_t th;
++	task_t task;
++	proc_t p;
++	int nbytes;
++	int nthreads;
++	int i;
++
++	if (out == NULL || count == NULL || max <= 0) {
++		return EINVAL;
++	}
++	if (max > DAGU_THR_MAX) {
++		max = DAGU_THR_MAX;
++	}
++	*count = 0;
++	p = proc_find(pid);
++	if (p == PROC_NULL) {
++		return ESRCH;
++	}
++	task = proc_task(p);
++	if (task == TASK_NULL) {
++		proc_rele(p);
++		return ESRCH;
++	}
++	nthreads = get_numthreads(task);
++	if (nthreads > max) {
++		nthreads = max;
++	}
++	if (nthreads <= 0) {
++		proc_rele(p);
++		return 0;               /* no threads is an answer, not an error */
++	}
++	nbytes = fill_taskthreadlist(task, tids, nthreads, true);
++	nthreads = nbytes / (int)sizeof(uint64_t);
++	for (i = 0; i < nthreads && i < DAGU_THR_MAX; i++) {
++		arm_thread_state64_t st;
++		mach_msg_type_number_t scount = ARM_THREAD_STATE64_COUNT;
++
++		th = task_findtid(task, tids[i]);
++		if (th == THREAD_NULL) {
++			continue;
++		}
++		bzero(&st, sizeof(st));
++		if (thread_get_state(th, ARM_THREAD_STATE64, (thread_state_t)&st, &scount) ==
++		    KERN_SUCCESS) {
++			size_t raw_bytes = sizeof(st);
++
++			out[*count].dtr_tid = tids[i];
++			out[*count].dtr_pc = st.pc;
++			out[*count].dtr_lr = st.lr;
++			out[*count].dtr_sp = st.sp;
++			out[*count].dtr_cpsr = st.cpsr;
++			out[*count].dtr_pad = 0;
++			/* v36: the whole state block, byte for byte, so the console can verify the field
++			 * offsets above against what the kernel really returned (and see raw_count when
++			 * the flavor wrote fewer words than ARM_THREAD_STATE64_COUNT). */
++			if ((size_t)scount * sizeof(uint32_t) < raw_bytes) {
++				raw_bytes = (size_t)scount * sizeof(uint32_t);
++			}
++			bzero(out[*count].dtr_raw, sizeof(out[*count].dtr_raw));
++			bcopy(&st, out[*count].dtr_raw, raw_bytes);
++			out[*count].dtr_raw_count = (uint32_t)scount;
++			out[*count].dtr_rsvd = 0;
++			(*count)++;
++		}
++		thread_deallocate(th);
++	}
++	proc_rele(p);
++	return 0;
++}
++
++/*
++ * v37: read a slice of a *process's* user memory, for `usb.mem` / `usb.mach`. Once the thread state
++ * is trustworthy (v36 verified pc==raw[32]) the next question is what the blocked syscall/trap was
++ * pointed at: on arm64 that is x0 in the saved state, and for a Mach message wait x0 is the
++ * mach_msg_header_t in the caller's address space -- whose msgh_id names the MIG routine nobody
++ * answered.
++ *
++ * The API is the one this tree provides: bsd/kern/proc_info.c already includes <vm/vm_map.h>, and
++ * vm_map_read_user() (vm_map.h:971, vm_map.c:19636) copies from a foreign map into a kernel buffer
++ * by vm_map_switch()ing to it around a copyin. It is read-only by definition -- there is no write
++ * counterpart in this helper -- and it fails with KERN_INVALID_ADDRESS for an unmapped or
++ * unreadable range, which is reported as EFAULT and never as a panic.
++ *
++ * Note the real signature has no out-length: vm_map_read_user(map, src, dst, size) is all-or-
++ * nothing, so *outlen is either `len` or 0.
++ */
++#define DAGU_MEM_MAX 4096
++
++/*
++ * osfmk/vm/vm_map.h:971 declares this only under MACH_KERNEL_PRIVATE (a bsd/ TU does not define
++ * it), yet the function is exported -- nm shows `S _vm_map_read_user` -- and it is the tree's own
++ * foreign-map reader (vm_map.c:19636: vm_map_switch + copyin + vm_map_switch back). Declared here
++ * exactly as that header has it, the same way thread_get_state is declared above.
++ */
++extern kern_return_t vm_map_read_user(vm_map_t map, vm_map_offset_t src_addr, void *dst_p,
++    vm_size_t size);
++
++int
++dagu_read_user(int pid, uint64_t addr, void *buf, size_t len, size_t *outlen)
++{
++	vm_map_t map;
++	kern_return_t kr;
++	task_t task;
++	proc_t p;
++
++	if (buf == NULL || outlen == NULL || len == 0 || len > DAGU_MEM_MAX || addr == 0) {
++		return EINVAL;
++	}
++	*outlen = 0;
++	p = proc_find(pid);
++	if (p == PROC_NULL) {
++		return ESRCH;
++	}
++	task = proc_task(p);
++	if (task == TASK_NULL) {
++		proc_rele(p);
++		return ESRCH;
++	}
++	map = get_task_map(task);
++	if (map == VM_MAP_NULL) {
++		proc_rele(p);
++		return ESRCH;
++	}
++	/* Takes its own reference on the map while it is switched in; we hold only the proc ref. */
++	kr = vm_map_read_user(map, (vm_map_offset_t)addr, buf, (vm_size_t)len);
++	if (kr == KERN_SUCCESS) {
++		*outlen = len;
++	}
++	proc_rele(p);
++	return (kr == KERN_SUCCESS) ? 0 : EFAULT;
++}
++
++int
++dagu_proc_fd_socket(int pid, int fd, struct dagu_fd_socket *out)
++{
++	struct socket_info si;
++	struct fileproc *fp = NULL;
++	socket_t so;
++	proc_t p;
++	int error;
++
++	if (out == NULL) {
++		return EINVAL;
++	}
++	p = proc_find(pid);
++	if (p == PROC_NULL) {
++		return ESRCH;
++	}
++	error = fp_get_ftype(p, fd, DTYPE_SOCKET, ENOTSOCK, &fp);
++	if (error == 0) {
++		so = (socket_t)fp_get_data(fp);
++		bzero(&si, sizeof(si));
++		error = fill_socketinfo(so, &si);
++		if (error == 0) {
++			bzero(out, sizeof(*out));
++			out->dfs_fd = fd;
++			out->dfs_family = si.soi_family;
++			out->dfs_type = si.soi_type;
++			out->dfs_protocol = si.soi_protocol;
++			out->dfs_state = si.soi_state;
++			out->dfs_qlen = si.soi_qlen;
++			out->dfs_incqlen = si.soi_incqlen;
++			out->dfs_kind = si.soi_kind;
++			out->dfs_so = si.soi_so;
++			if (si.soi_kind == SOCKINFO_TCP) {
++				out->dfs_lport = dagu_ntoh16(
++				    (uint32_t)si.soi_proto.pri_tcp.tcpsi_ini.insi_lport);
++				out->dfs_fport = dagu_ntoh16(
++				    (uint32_t)si.soi_proto.pri_tcp.tcpsi_ini.insi_fport);
++			}
++		}
++		fp_drop(p, fd, fp, 0);
++	}
++	proc_rele(p);
++	return error;
++}
+diff --git a/bsd/vfs/vfs_syscalls.c b/bsd/vfs/vfs_syscalls.c
+index 27bf6334e7fe60662aef608592acbd6f25aa5b6b..791a0945242dd6f6020920fec22d813856a9b1fe 100644
+--- a/bsd/vfs/vfs_syscalls.c
++++ b/bsd/vfs/vfs_syscalls.c
+@@ -15787,3 +15787,79 @@ fs_snapshot(__unused proc_t p, struct fs_snapshot_args *uap,
+ 
+ 	return error;
+ }
++
++/*
++ * UniXNU dagu (v34 measurement): one read-only file read for the USB console.
++ *
++ * Why here: the console (package/UsbDagu) runs in the kernel and has no file descriptor of its own
++ * to read a path with -- open(2) is a process syscall -- so the boot-time diagnostics that need to
++ * look at a file (lockdownd's own log, an os_log archive, a crash report) need an in-kernel reader.
++ * This is that reader, and it can only read: the open carries FREAD|O_NOFOLLOW and nothing else
++ * (no O_CREAT, no FWRITE, no truncation), the vnode is closed with the same FREAD flag, and the
++ * only I/O request built is UIO_READ into the caller's kernel buffer. It never writes, creates,
++ * changes a mode or touches a timestamp.
++ *
++ * Idiom: the same one package/Audio's native_gpu_addon_equal() in bsd/kern/kern_exec.c already uses
++ * on this board -- vnode_open/vnode_size/vn_rdwr(UIO_READ, ..., IO_NOAUTH, vfs_context_ucred,
++ * vfs_context_proc)/vnode_close -- so nothing here is a new kernel pattern. `buf` is a kernel
++ * buffer (UIO_SYSSPACE), so no copyout and no user address is ever formed; `buflen` is capped at
++ * DAGU_CAT_MAX by the caller and re-checked here.
++ *
++ * Returns 0 on success with *outlen bytes in buf and the whole file's size in *filesize; any other
++ * value is the errno of the first failing vnode call (ENOENT for a missing path is the common one),
++ * with *outlen/*filesize left at 0 so a caller never prints a stale length.
++ */
++#define DAGU_CAT_MAX 8192
++
++int
++dagu_cat(const char *path, char *buf, size_t buflen, size_t *outlen,
++    uint64_t *filesize, uint64_t offset)
++{
++	vnode_t vp = NULLVP;
++	vfs_context_t ctx;
++	off_t size = 0;
++	int length;
++	int resid = 0;
++	int error;
++
++	if (path == NULL || buf == NULL || outlen == NULL || filesize == NULL) {
++		return EINVAL;
++	}
++	*outlen = 0;
++	*filesize = 0;
++	if (buflen == 0 || buflen > DAGU_CAT_MAX) {
++		return EINVAL;
++	}
++	ctx = vfs_context_current();
++	if (ctx == NULL) {
++		return EINVAL;
++	}
++	/* Read-only open: FREAD and O_NOFOLLOW, never O_CREAT/O_TRUNC/FWRITE. */
++	error = vnode_open(path, FREAD | O_NOFOLLOW, 0, 0, &vp, ctx);
++	if (error != 0) {
++		return error;
++	}
++	if ((error = vnode_size(vp, &size, ctx)) == 0) {
++		*filesize = (uint64_t)size;
++		if (offset < (uint64_t)size) {
++			const uint64_t avail = (uint64_t)size - offset;
++
++			length = (int)((avail < (uint64_t)buflen) ? avail : (uint64_t)buflen);
++			/* One read, one vnode lock window; no loop, nothing held across it. */
++			error = vn_rdwr(UIO_READ, vp, (caddr_t)buf, length, (off_t)offset,
++			    UIO_SYSSPACE, IO_NOAUTH, vfs_context_ucred(ctx), &resid,
++			    vfs_context_proc(ctx));
++			if (error == 0) {
++				*outlen = (size_t)(length - resid);
++			}
++		}
++	}
++	{
++		const int close_error = vnode_close(vp, FREAD, ctx);
++
++		if (error == 0) {
++			error = close_error;
++		}
++	}
++	return error;
++}
+diff --git a/osfmk/arm/model_dep.c b/osfmk/arm/model_dep.c
+index 0f8e9cbeebacfd11b3a71e5cd7b7bd1f6909bc4c..a8c6e3f2a9ff5e773ad7616475aab2b28ce63f15 100644
+--- a/osfmk/arm/model_dep.c
++++ b/osfmk/arm/model_dep.c
+@@ -939,6 +939,18 @@ void
+ SavePanicInfo(
+ 	const char *message, __unused void *panic_data, uint64_t panic_options, const char* panic_initiator)
+ {
++	/* dagu: panic_info is NULL without the iBoot panic region, so the spin loop
++	 * below never exits. Persist what we have and stay here. */
++	if (!gPanicBase) {
++		extern void boot_log_panic_flush_text(int) __attribute__((weak_import));
++
++		if (boot_log_panic_flush_text) {
++			boot_log_panic_flush_text(3);
++		}
++		for (;;) {
++			;
++		}
++	}
+ 	/*
+ 	 * This should be initialized by the time we get here, but
+ 	 * if it is not, asserting about it will be of no use (it will
+@@ -1017,6 +1029,12 @@ paniclog_flush()
+ {
+ 	unsigned int panicbuf_length = 0;
+ 
++	/* dagu: without a DT panic region there is no header to update and no region
++	 * to sync; the text already lives in the BootLog capture buffer. */
++	if (!gPanicBase) {
++		return;
++	}
++
+ 	panicbuf_length = (unsigned int)(debug_buf_ptr - gPanicBase);
+ 	if (!debug_buf_ptr || !panicbuf_length) {
+ 		return;
+diff --git a/osfmk/arm/rtclock.c b/osfmk/arm/rtclock.c
+index aa9741a9d1c6fc244133fea1607fb86237e5fe97..df129e5e990728fe0197881d1b76dd3966bffcba 100644
+--- a/osfmk/arm/rtclock.c
++++ b/osfmk/arm/rtclock.c
+@@ -475,7 +475,7 @@ absolutetime_to_microtime(uint64_t       abstime,
+ 	*secs = t64 = abstime / rtclock_sec_divisor;
+ 	abstime -= (t64 * rtclock_sec_divisor);
+ 
+-	*microsecs = (uint32_t)(abstime / rtclock_usec_divisor);
++	*microsecs = (uint32_t)((abstime * USEC_PER_SEC) / rtclock_sec_divisor);
+ }
+ 
+ void
+diff --git a/osfmk/arm64/machine_routines.c b/osfmk/arm64/machine_routines.c
+index e74db8cead2afc9b7be67e2712a6470b99383fec..f095e4d5e79597441e0558518d338278ea418f3f 100644
+--- a/osfmk/arm64/machine_routines.c
++++ b/osfmk/arm64/machine_routines.c
+@@ -972,11 +972,20 @@ halt_all_cpus(boolean_t reboot)
+ {
+ 	if (reboot) {
+ 		printf("MACH Reboot\n");
+-		PEHaltRestart(kPERestartCPU);
+ 	} else {
+ 		printf("CPU halted\n");
+-		PEHaltRestart(kPEHaltCPU);
+ 	}
++	/* dagu: both messages are in msgbuf by now and this board has no platform reset
++	 * callback, so persist the log before the call below returns and we spin here. */
++	{
++		extern void dagu_halt_flush(int, unsigned long) __attribute__((weak_import));
++
++		if (dagu_halt_flush) {
++			dagu_halt_flush(reboot ? 1 : 0, (unsigned long)(char *)__builtin_return_address(0));
++		}
++	}
++	PEHaltRestart(reboot ? kPERestartCPU : kPEHaltCPU);
++
+ 	while (1) {
+ 		;
+ 	}
+diff --git a/osfmk/console/video_console.c b/osfmk/console/video_console.c
+index 15b59643ff6b28fea964c37a494e1a6db7b5fe3f..00b31549274eab3c6f2aac9811cb39e1a303b6ca 100644
+--- a/osfmk/console/video_console.c
++++ b/osfmk/console/video_console.c
+@@ -1228,9 +1228,28 @@ gc_update_color(int color, boolean_t fore)
+ 	gc_ops.update_color(color, fore);
+ }
+ 
++/*
++ * dagu: 1 while the kernel console owns (part of) the frame buffer, 0 once the
++ * display is published and the compositor takes the panel over - and, with
++ * dagu-video-console=0, from the very first second of boot.
++ *
++ * This symbol is the single source of truth for the whole switch. It is written
++ * by pexpert/arm/pe_kprintf.c, where PE_init_kprintf_config() parses the boot
++ * argument once at STARTUP(TUNABLES) and gates kprintf() on the same value, and
++ * by DaguDisplayGlue.cpp when it releases the console on the first desktop frame.
++ * The per-character hot path below therefore does one relaxed load; parsing the
++ * boot command line here re-scanned the whole command line for every character.
++ *
++ * serial and msgbuf output are unaffected by this switch.
++ */
++int dagu_video_console_active = 1;
++
+ void
+ vcputc_options(char c, __unused bool poll)
+ {
++	if (__atomic_load_n(&dagu_video_console_active, __ATOMIC_RELAXED) == 0) {
++		return;
++	}
+ 	if (boot_progress_active()) { boot_progress_putc(c); return; }
+ 	if (gc_initialized && gc_enabled) {
+ 		VCPUTC_LOCK_LOCK();
+@@ -2842,7 +2861,14 @@ initialize_screen(PE_Video * boot_vinfo, unsigned int op)
+ 		 *  If VM is up, we are given a virtual address, unless b0 is set to indicate physical.
+ 		 */
+ 		newVideoVirt = boot_vinfo->v_baseAddr;
+-		makeMapping = (kernel_map == VM_MAP_NULL) || (0 != (1 & newVideoVirt));
++		/*
++		 * dagu: the firmware hands over a physical frame buffer base and does not
++		 * set the low bit that marks it physical, because that same value feeds
++		 * the entry probe's aligned 8-byte frame buffer stores. Map the frame
++		 * buffer here instead of treating a physical address as virtual.
++		 * kernel_map == VM_MAP_NULL already implied a mapping.
++		 */
++		makeMapping = TRUE;
+ 		if (makeMapping) {
+ 			newVideoVirt = 0;
+ 			new_vinfo.v_physaddr = boot_vinfo->v_baseAddr & ~3UL;           /* Get the physical address */
+@@ -2972,6 +2998,13 @@ initialize_screen(PE_Video * boot_vinfo, unsigned int op)
+ 		vc_progress_set( graphics_now, delay );
+ #endif /* !defined(XNU_TARGET_OS_BRIDGE) */
+ 		gc_enable( !graphics_now );
++/*
++ * dagu: gc_enable(FALSE) also clears the character ring (gc_buffer_size = 0), and
++ * gc_scroll_up returns immediately while that ring is empty. Setting gc_enabled by
++ * hand therefore painted characters but never scrolled: every new line simply
++ * overwrote the last one. Enable the text console properly so the ring exists.
++ */
++		gc_enable( TRUE );
+ 		gc_acquired = TRUE;
+ 		gc_desire_text = FALSE;
+ 		break;
+diff --git a/osfmk/kern/debug.c b/osfmk/kern/debug.c
+index c3b6ac2724d25db364f2ed78c278b097e7cc3222..3cc078182af39f2974a9754e2752fa07c9c669c8 100644
+--- a/osfmk/kern/debug.c
++++ b/osfmk/kern/debug.c
+@@ -516,6 +516,17 @@ debug_log_init(void)
+ {
+ #if defined(__arm64__)
+ 	if (!gPanicBase) {
++		/* dagu: this board has no DT pram region, so the iBoot panic buffer never
++		 * exists and debug_putc() would drop every panic char. Keep the panic
++		 * text channel alive on a kernel-owned buffer; SavePanicInfo() persists it
++		 * through BootLog. */
++		if (!debug_buf_base) {
++			static char dagu_panic_capture[64 * 1024] __attribute__((aligned(4096)));
++			debug_buf_base = dagu_panic_capture;
++			debug_buf_ptr = dagu_panic_capture;
++			debug_buf_size = sizeof dagu_panic_capture;
++			printf("dagu: panic capture buffer %u bytes\n", (unsigned)sizeof dagu_panic_capture);
++		}
+ 		printf("debug_log_init: Error!! gPanicBase is still not initialized\n");
+ 		return;
+ 	}
+@@ -938,6 +949,11 @@ Debugger(const char *message)
+ 	DebuggerWithContext(0, NULL, message, DEBUGGER_OPTION_NONE, (unsigned long)(char *)__builtin_return_address(0));
+ }
+ 
++/* dagu: the panic/halt logging helpers live below panic_trap_to_debugger(), but
++ * DebuggerWithContext() above them needs to record its entry as well. */
++void dagu_logf(const char *fmt, ...);
++static void dagu_backtrace(void);
++
+ /*
+  *  Enter the Debugger
+  *
+@@ -973,6 +989,23 @@ DebuggerWithContext(unsigned int reason, void *ctx, const char *message,
+ 	    ADDR(message),
+ 	    ADDR(debugger_caller));
+ 
++	/* dagu: a plain Debugger() never reaches panic_trap_to_debugger(); persist the
++	 * log and record the entry point before anything below can hang. */
++	{
++		extern void boot_log_panic_flush(void) __attribute__((weak_import));
++		extern void boot_log_panic_flush_text(int) __attribute__((weak_import));
++
++		if (boot_log_panic_flush) {
++			boot_log_panic_flush();
++		}
++		dagu_logf("\n[dagu] DebuggerWithContext reason=%u options=0x%llx caller=0x%lx msg=%s\n",
++		    reason, (unsigned long long)debugger_options_mask, debugger_caller,
++		    message ? message : "");
++		dagu_backtrace();
++		if (boot_log_panic_flush_text) {
++			boot_log_panic_flush_text(2);
++		}
++	}
+ 	/* do max nested panic/debugger check, this will report nesting to the console and spin forever if we exceed a limit */
+ 	check_and_handle_nested_panic(debugger_options_mask, debugger_caller, message, NULL);
+ 
+@@ -1247,10 +1280,162 @@ panic_with_thread_context(unsigned int reason, void *ctx, uint64_t debugger_opti
+ 
+ #pragma clang diagnostic push
+ #pragma clang diagnostic ignored "-Wmissing-noreturn"
++/* dagu: panic-time logging that never touches the console. Unbuffered console
++ * writes hang on this board once the kernel has handed over to init. */
++static void
++dagu_putc(char c)
++{
++	if (debug_buf_base && debug_buf_size &&
++	    (debug_buf_ptr - debug_buf_base) < (int)debug_buf_size) {
++		*debug_buf_ptr++ = c;
++	}
++}
++
++void
++dagu_logf(const char *fmt, ...)
++{
++	va_list args;
++
++	va_start(args, fmt);
++	_doprnt(fmt, &args, dagu_putc, 0);
++	va_end(args);
++}
++
++static void
++dagu_screen_putc(char c)
++{
++	console_write_unbuffered(c);
++}
++
++static void
++dagu_screenf(const char *fmt, ...)
++{
++	va_list args;
++
++	va_start(args, fmt);
++	_doprnt(fmt, &args, dagu_screen_putc, 0);
++	va_end(args);
++}
++
++static void
++dagu_screen_backtrace(void)
++{
++	uintptr_t fp = 0, lr = 0;
++
++	__asm__ volatile ("mov %0, x29" : "=r"(fp));
++	__asm__ volatile ("mov %0, x30" : "=r"(lr));
++	dagu_screenf("[dagu] bt fp=%p lr=%p\n", (void *)fp, (void *)lr);
++	for (unsigned int i = 0; i < 10 && fp && (fp & 0x7) == 0 && (fp >> 48) == 0xffff; ++i) {
++		uintptr_t const *frame = (uintptr_t const *)fp;
++		uintptr_t next = frame[0];
++		uintptr_t ret = frame[1];
++		dagu_screenf("[dagu]  #%u ret=%p\n", i, (void *)ret);
++		if (next <= fp || next - fp > 0x20000) {
++			break;
++		}
++		fp = next;
++	}
++}
++
++/* dagu: bounded frame-pointer walk; the addresses are resolved offline against
++ * kernel.macho. */
++static void
++dagu_backtrace(void)
++{
++	uintptr_t fp = 0, lr = 0;
++
++	__asm__ volatile ("mov %0, x29" : "=r"(fp));
++	__asm__ volatile ("mov %0, x30" : "=r"(lr));
++	dagu_logf("[dagu] bt fp=%p lr=%p\n", (void *)fp, (void *)lr);
++	for (unsigned int i = 0; i < 24 && fp && (fp & 0x7) == 0 && (fp >> 48) == 0xffff; ++i) {
++		uintptr_t const *frame = (uintptr_t const *)fp;
++		uintptr_t next = frame[0];
++		uintptr_t ret = frame[1];
++		dagu_logf("[dagu]   #%02u ret=%p frame=%p\n", i, (void *)ret, (void *)next);
++		if (next <= fp || next - fp > 0x20000) {
++			break;
++		}
++		fp = next;
++	}
++}
++
++/* dagu: halt_all_cpus() and the non-panic debugger exits never reach
++ * panic_trap_to_debugger(); persist the log from the last exit before the board
++ * spins forever. reboot: 1 for MACH Reboot, 0 for CPU halted. */
++void dagu_halt_flush(int reboot, unsigned long caller);
++void
++dagu_halt_flush(int reboot, unsigned long caller)
++{
++	extern void boot_log_panic_flush(void) __attribute__((weak_import));
++	extern void boot_log_panic_flush_text(int) __attribute__((weak_import));
++
++	if (boot_log_panic_flush) {
++		boot_log_panic_flush();
++	}
++	dagu_logf("\n[dagu] halt_all_cpus reboot=%d caller=0x%lx\n", reboot, caller);
++	dagu_backtrace();
++	if (boot_log_panic_flush_text) {
++		boot_log_panic_flush_text(4);
++	}
++}
++
+ __mockable void
+ panic_trap_to_debugger(const char *panic_format_str, va_list *panic_args, unsigned int reason, void *ctx,
+     uint64_t panic_options_mask, void *panic_data_ptr, unsigned long panic_caller, const char *panic_initiator)
+ {
++	/* Flush the persistent BootLog before the panic path takes over.
++	 * Weak import: no-op when BootLog is not linked. */
++	extern void boot_log_panic_flush(void) __attribute__((weak_import));
++	if (boot_log_panic_flush) boot_log_panic_flush();
++	/* dagu: record what kind of debugger entry this is, who called it, the fully
++	 * formatted panic message and the stack - all before anything below can hang. */
++	{
++		extern void boot_log_panic_flush_text(int) __attribute__((weak_import));
++
++		dagu_logf("\n[dagu] debugger entry op=%d reason=%u options=0x%llx caller=0x%lx\n",
++		    (int)debugger_current_op, reason, (unsigned long long)panic_options_mask,
++		    panic_caller);
++		if (panic_format_str) {
++			if (panic_args) {
++				va_list copy;
++
++				va_copy(copy, *panic_args);
++				dagu_logf("[dagu] panic_msg=");
++				_doprnt(panic_format_str, &copy, dagu_putc, 0);
++				dagu_logf("\n");
++				va_end(copy);
++			} else {
++				dagu_logf("[dagu] panic_msg=%s\n", panic_format_str);
++			}
++		}
++		dagu_backtrace();
++		if (boot_log_panic_flush_text) {
++			boot_log_panic_flush_text(2);
++		}
++		if (CPUDEBUGGERCOUNT == 0) {
++			static volatile uint32_t dagu_screen_printed = 0;
++			ml_set_interrupts_enabled(FALSE);
++			if (__atomic_exchange_n(&dagu_screen_printed, 1U, __ATOMIC_ACQ_REL) == 0) {
++				dagu_screenf("\n[dagu] PANIC op=%d reason=%u opt=0x%llx caller=0x%lx\n",
++				    (int)debugger_current_op, reason,
++				    (unsigned long long)panic_options_mask, panic_caller);
++				if (panic_format_str) {
++					if (panic_args) {
++						va_list scopy;
++
++						va_copy(scopy, *panic_args);
++						dagu_screenf("[dagu] msg=");
++						_doprnt(panic_format_str, &scopy, dagu_screen_putc, 0);
++						dagu_screenf("\n");
++						va_end(scopy);
++					} else {
++						dagu_screenf("[dagu] msg=%s\n", panic_format_str);
++					}
++				}
++				dagu_screen_backtrace();
++			}
++		}
++	}
+ #pragma clang diagnostic pop
+ 
+ #if defined(__x86_64__) && (DEVELOPMENT || DEBUG)
+@@ -1503,6 +1688,14 @@ debugger_collect_diagnostics(unsigned int exception, unsigned int code, unsigned
+ 	if (debugger_current_op == DBOP_PANIC) {
+ 		paniclog_append_noflush("panic(cpu %u caller 0x%lx): ", (unsigned) cpu_number(), debugger_panic_caller);
+ 		if (debugger_panic_str) {
++			/* dagu: keep the raw panic format, then persist it before the console
++			 * write below can take the machine away. */
++			extern void boot_log_panic_flush_text(int) __attribute__((weak_import));
++
++			dagu_logf("[dagu] panic_str=%.220s\n", debugger_panic_str);
++			if (boot_log_panic_flush_text) {
++				boot_log_panic_flush_text(2);
++			}
+ #pragma clang diagnostic push
+ #pragma clang diagnostic ignored "-Wformat-nonliteral"
+ #pragma clang diagnostic ignored "-Wformat"
+diff --git a/osfmk/kern/ext_paniclog.c b/osfmk/kern/ext_paniclog.c
+index d641a706711db11a731a30403ba21103c62d7290..acdf9363f8601ed2446349a13f1622531f7a404b 100644
+--- a/osfmk/kern/ext_paniclog.c
++++ b/osfmk/kern/ext_paniclog.c
+@@ -318,6 +318,13 @@ ext_paniclog_get_size_required(void)
+ bool
+ is_debug_ptr_in_ext_paniclog(void)
+ {
++	/* dagu: debug_log_init() populates debug_buf_base/size without DT pram,
++	 * leaving panic_info and gPanicBase NULL; avoid a NULL Data Abort inside
++	 * debug_putc() that turns every real panic into pNNNNMACH Reboot. */
++	if (!panic_info || !gPanicBase) {
++		return false;
++	}
++
+ 	bool ext_paniclog_exceeds = ((panic_info->eph_ext_paniclog_offset != 0) ?
+ 	    ((uint32_t)(debug_buf_ptr - gPanicBase) >= panic_info->eph_ext_paniclog_offset) :
+ 	    false);
+diff --git a/pexpert/arm/pe_kprintf.c b/pexpert/arm/pe_kprintf.c
+index fea9411ca804f6b662c13d53407a289f035e9e0b..1268545d7f79b852febb1e9b0eefa493ec6fb70a 100644
+--- a/pexpert/arm/pe_kprintf.c
++++ b/pexpert/arm/pe_kprintf.c
+@@ -30,6 +30,13 @@ SECURITY_READ_ONLY_LATE(bool) disable_kprintf_output = true;
+ SECURITY_READ_ONLY_LATE(bool) disable_iolog_serial_output = false;
+ SECURITY_READ_ONLY_LATE(bool) enable_dklog_serial_output = false;
+ 
++/*
++ * dagu: exported by osfmk/console/video_console.c. 1 while the kernel console
++ * owns (part of) the frame buffer, 0 once the compositor takes the panel over
++ * and, with dagu-video-console=0, from the very first second of boot.
++ */
++extern int dagu_video_console_active;
++
+ static SIMPLE_LOCK_DECLARE(kprintf_lock, 0);
+ 
+ static void serial_putc_crlf(char c);
+@@ -46,6 +53,44 @@ PE_init_kprintf_config(void)
+ 		disable_serial_output = false;
+ 	}
+ 
++/*
++ * dagu: this board carries a hardware UART, but it is not broken out to an
++ * accessible connector, so the frame buffer console is the only kprintf sink a
++ * human can actually read. A RELEASE build would otherwise leave kprintf() and
++ * unbuffered panic output off entirely, so open both here.
++ *
++ * Two boot modes share this one switch:
++ *
++ *   dagu-video-console=1 (default)
++ *     Paint boot progress on the panel and keep painting until DaguDisplayGlue
++ *     hands the frame buffer over to the compositor, which clears
++ *     dagu_video_console_active (osfmk/console/video_console.c).
++ *
++ *   dagu-video-console=0
++ *     Pin dagu_video_console_active to 0 right here, so every kprintf() in the
++ *     kernel and in Apple kexts takes the native os_log_with_args() branch from
++ *     the first second of boot: no interrupt masking, no kprintf_lock spinning,
++ *     no formatting into a sink that is then thrown away. disable_kprintf_output
++ *     deliberately stays TRUE; the gate below is decided purely by
++ *     dagu_video_console_active.
++ *
++ * Parsing the argument here (STARTUP/TUNABLES, once) is also what lets
++ * vcputc_options() drop its per-character PE_parse_boot_argn() scan.
++ */
++	unsigned dagu_video_console = 1;
++
++	(void)PE_parse_boot_argn("dagu-video-console", &dagu_video_console,
++	    sizeof(dagu_video_console));
++
++	if (dagu_video_console == 0) {
++		dagu_video_console_active = 0;
++		disable_serial_output = false;
++	} else {
++		dagu_video_console_active = 1;
++		disable_serial_output = false;
++		disable_kprintf_output = false;
++	}
++
+ #if DEBUG
+ 	disable_kprintf_output = false;
+ #elif DEVELOPMENT
+@@ -107,7 +152,8 @@ kprintf(const char *fmt, ...)
+ 	boolean_t       state;
+ 	void           *caller = __builtin_return_address(0);
+ 
+-	if (!disable_serial_output && !disable_kprintf_output) {
++	if (!disable_serial_output && !disable_kprintf_output &&
++	    __atomic_load_n(&dagu_video_console_active, __ATOMIC_RELAXED) != 0) {
+ 		va_start(listp, fmt);
+ 		va_copy(listp2, listp);
+ 		/*

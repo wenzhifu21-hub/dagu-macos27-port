@@ -1,0 +1,11 @@
+# dagu macOS 27.3 device patch series for xnu-12377.
+# Applied after arch:patches/xnu/series, device:patches/xnu-12377/soc-series and os:patches/xnu/series.
+# This is a combined rebase of the dagu xnu-10063 device layer whose hunks still apply on xnu-12377:
+#  - dagu-display-video-physical.patch
+#  - dagu-log-kprintf-panic.patch (rebased for xnu-12377)
+#  - dagu-board-bsd-init.patch
+#  - dagu-syshook-mount.patch
+#  - usb-console/dagu-procdiag-export.patch
+#  - usb-console/dagu-filecat-export.patch
+#  - dagu-rtclock-microtime-19m2.patch
+dagu-macos27-device-stage1.patch
