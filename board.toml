@@ -150,6 +150,8 @@ unixnu = "../UniXNU"
 
 [package.defconfig]
 "ipados-17.7.11-21H461" = "dagu_defconfig"
+# macOS 27.3 draft (wip; not yet proven)
+"macos-27.3-26C5035r" = "dagu_macos_defconfig"
 
 [os_overrides."ipados-17.7.11-21H461".kernel]
 patch_series = [
@@ -180,6 +182,18 @@ enabled = [
   "wifi-supplicant",
   "wallpaper",
   "diagd",
+]
+
+# === macOS 27.3 WIP skeleton ===
+# Registered so the official macos-27.3-26C5035r profile can be selected.
+# This is NOT a confirmed bootable configuration: only the config fragments
+# have been switched to the official macOS fragment so far.
+[os_overrides."macos-27.3-26C5035r".kernel]
+defconfig = "dagu_macos_defconfig"
+config_fragments = [
+  "arch:configs/common.config",
+  "soc:configs/sm8250.config",
+  "os:configs/macos.config",
 ]
 
 [adt.chosen.u32]
