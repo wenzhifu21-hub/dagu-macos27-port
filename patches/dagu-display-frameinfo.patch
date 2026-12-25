@@ -1,0 +1,19 @@
+--- a/NativeLegacyDisplay.cpp	2026-11-30 05:11:12
++++ b/NativeLegacyDisplay.cpp	2026-11-30 05:11:12
+@@ -2026,7 +2026,15 @@
+         return kIOReturnSuccess;
+ #else
+         (void)index;
+-        return kIOReturnUnsupported;
++        // dagu: the e5 record (findings R388-R390) shows the desktop composite needs the
++        // advertisement itself, not the macOS key list: count 1, zeroed 64-byte key,
++        // transport 0, kIOReturnSuccess. count 0 with kIOReturnUnsupported stalls the UI
++        // session after a handful of frames.
++        static unsigned calls;
++        if(calls<8)IOLog("DAGU-FRAMEINFO: call=%u count=1 mask=0 Success\n",calls+1);
++        calls++;
++        *count=1;*mask=0;bzero(key,64);
++        return kIOReturnSuccess;
+ #endif
+     }
+     IOReturn newUserClient(task_t task,void *security,UInt32 type,IOUserClient **client) override {

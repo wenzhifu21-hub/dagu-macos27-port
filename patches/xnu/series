@@ -1,0 +1,205 @@
+# dagu 设备层 XNU 补丁序列。
+#
+# 分层拼接顺序 arch → soc → os → device（scripts/unixnu/patches.py:10-30），本文件是 device 层。
+# 生效条目在上，说明在下。
+#
+# 本板在 board.toml [os_overrides] 用 remove = ["kernel.patch_series"] 停掉了官方
+# os:patches/xnu/series：它的 zzz-boot-progress 与本板重复，且会先于 sheng-platform-power
+# 应用而失败在 bsd_init.c hunk 4。所以 arch 层那两条必须在这里显式重列。
+# soc 层（UniXNU-sm8250-common）的补丁仍自动应用，不需要在此登记。
+
+dagu-build-driverkit-headers.patch
+component:XnuPrelink/patches/xnu-10063.141.1-security-init.patch
+component:XnuPrelink/patches/xnu-10063.141.1-sparse-index.patch
+arch:../../../patches/xnu/sheng-platform-power.patch
+arch:../../../patches/xnu/zzz-boot-progress.patch
+dagu-display-video-physical.patch
+dagu-log-kprintf-panic.patch
+dagu-board-bsd-init.patch
+dagu-syshook-mount.patch
+usb-console/dagu-procdiag-export.patch
+usb-console/dagu-filecat-export.patch
+dagu-premodload-lock-order.patch
+dagu-single-apfs-mount.patch
+dagu-rtclock-microtime-19m2.patch
+dagu-union-readdir-eof.patch
+
+# ---- 生效条目说明 ----
+#
+# dagu-build-driverkit-headers.patch (6200 行)
+#     生成新版 xnu 缺的 DriverKit / TrustCache 头文件。scripts/prepare-xnu-source.py 原本从
+#     raw.githubusercontent.com 取，本机不可达；它的 restore 会跳过已存在的文件，所以这个
+#     补丁让每次内核构建都离线可复现。
+# component:XnuPrelink/patches/xnu-10063.141.1-security-init.patch
+# component:XnuPrelink/patches/xnu-10063.141.1-sparse-index.patch
+#     官方预链接组件自带的补丁，走 component: 前缀从组件目录解析。
+# arch:../../../patches/xnu/sheng-platform-power.patch
+#     从 bsd_init 调 sheng_pmgr_run()。没有 PMGR 时启动停在 "AMFI: No PMGR root"。
+# arch:../../../patches/xnu/zzz-boot-progress.patch
+#     boot_progress_init/stage/start，以及 UFS 驱动作为弱符号引用的那个 hook。
+#     ⚠ 顺序固定：须在 sheng-platform-power 之后。它插入后者新增的 #if XNU_SHENG_PMGR
+#     块，反过来应用会失败在 bsd/kern/bsd_init.c hunk 4（2026-11-15 实测）。
+# dagu-display-video-physical.patch
+#     映射固件交出的帧缓冲，而不是把它的物理地址当指针解引用。
+# dagu-log-kprintf-panic.patch (387 行)
+#     2026-12-06 合并 dagu-kprintf-release.patch（64 行）+ dagu-panic-logging.patch
+#     （315 行）：两者文件集合零重叠，合并后与「先后各打一次」逐字节等价（已实测 diff -r）。
+#     Part 1（原 kprintf-release）：RELEASE 内核打开 kprintf 与 panic 输出——pe_kprintf.c
+#     的 disable_kprintf_output、vc_initialize() 的 gc_enable(FALSE)、vcputc_options 的
+#     gc_enabled、bsd_init.c 的 DEBUG_BSDINIT 四道闸，否则内核停在哪一屏都看不到。
+#     Part 2（原 panic-logging）：capture 把 panic 文本和栈回溯写进 debug_buf（不碰控制台，
+#     init 交接后往控制台写会挂总线），flush 再把缓冲交到 UFS 日志窗。
+#     三个落盘出口都在 debug.c：panic_trap_to_debugger（panic）、DebuggerWithContext
+#     （非 panic 的 Debugger）、dagu_halt_flush（由 machine_routines.c 的 halt_all_cpus
+#     在 "MACH Reboot"/"CPU halted" 之后、PEHaltRestart 之前调用）。phase 递增：
+#     panic=2、SavePanicInfo=3、halt=4，后写覆盖先写。
+# dagu-board-bsd-init.patch (6 行新增)
+#     vfsinit() 之后调用唯一的弱符号 dagu_board_init_run_bsd()，由 package/Board/dagu/DaguBoardInit
+#     的 L0..L3 注册表按序执行：L0 hwmon -> L1 apps_smmu_adopt -> L2 ufs_storage（原
+#     native_source_storage_start，让手工注册的存储类在 root wait 之前就位）-> L3 gpu_bringup
+#     （原 dagu_platform_late_init，GPU bring-up 服务注册）-> L3 video（原 dagu_video_module_init）。
+#     2026-12-17 由 dagu-ufs-storage-runtime / dagu-gpu-bringup-register / dagu-video-register
+#     三条补丁合并而来；后续新增早启驱动只改 DaguBoardInit 清单，不再改 XNU。
+# dagu-syshook-mount.patch (134 行, 只动 kern_exec.c)
+#     SysHook Phase 1：把原来的 4 条 dagu-*-mount.patch（audio HAL / lockdown pair-trust / Bluetooth
+#     userland / Wi-Fi supplicant+launchd cache，连同 10 个裸全局 dagu_*_{stage,status}）收口成唯一一条
+#     固定薄钩子。落点不变：native_gpu_addon_prepare() 内、上游 wallpaper 叠挂之后、native_cryptex_os_view()
+#     之前；完全不碰上游 zzy-native-gpu-addon-mount.patch 的 GPU/daemons/wallpaper 代码。补丁体只做纯胶水：
+#       1) dagu_syshook_kernel_ops_t 与 package/_SysHook/SysHook.h 的 SysHookKernelOps 逐字节同布局
+#          （union_mount / read_file / boot_arg_u32 / boot_arg_str / log_line，字段顺序与签名固定）；
+#       2) syshook_kern_union_mount 直接转调本文件既有的 native_gpu_addon_mount(p, scratch, 0x600,
+#          ...)，同步复用 0x600 暂存与 native_bindfs_boot_mount / BINDM_FORCE_ROOT 语义（零复制）；
+#          边界防御 source∈[2,0x100]、point∈[2,0xE0]，非法立即 stage=0/status=EINVAL；
+#       3) syshook_kern_read_file 用 vnode_open / vn_rdwr(UIO_READ,UIO_SYSSPACE) / vnode_close 读
+#          /private/var/ngpu/hooks.manifest（≤8192-1 字节、NUL 结尾、单次 I/O，失败返回 -errno）；
+#       4) boot_arg_u32/boot_arg_str 包装 PE_parse_boot_argn，log_line 映射 printf("%s\n")；
+#       5) 弱调用 dagu_syshook_mount_all(p, (uint64_t)scratch, &ops)：未链接 libDaguSysHook.a 时
+#          &func 判空把整块折叠掉，镜像行为与 stock GPU addon 一致（弱符号，不影响既有构建）。
+#     具体 hook 的源目录/挂载点/keeper/probe 与开关全部由 package/_SysHook/ 在用户态按 hooks.manifest
+#     编排；Phase 2 起新增用户态服务 Hook 不再改 XNU、不再重编内核。
+#     构建自检：nm -u bsd/kern/kern_exec.o 应含 _dagu_syshook_mount_all，且不得再出现
+#     _dagu_audio_hal_stage / _dagu_lockdown_pairtrust_* / _dagu_bt_* / _dagu_wifi_* 等旧全局。
+#     ⚠ 该块仍在 gpu-addon=1 早退之后，内核参数仍必须带 gpu-addon=1；单条 hook 的开关改由 manifest
+#     的 boot_arg 列 / syshook-skip=<name> 控制（不再需要 audio-addon/bt-addon/wifi-addon）。
+
+# dagu-procdiag-export.patch (393 行, 只动 kern/proc_info.c；DAGU_PROCDIAG_VERSION=5)
+#     v32 建立、v33 扩充：给 USB 控制台只读的「内核缓冲」版本 proc-info 查询。proc_pidinfo()/
+#     proc_pidfdinfo() 在本文件里是 static（:148-149 的 `static int __attribute__((noinline))`
+#     原型，nm 里是小写 s）且只 copyout 到用户地址，内核内调用者用不了；控制台也不能依赖
+#     struct proc/socket/vnode 布局。故在本文件内用现有 filler 填扁平标量结构：
+#       dagu_proc_summary(pid,&s)       pid/ppid/status/nfiles <- proc_pidbsdinfo()
+#                                       thr + user/system ns   <- proc_pidtaskinfo()
+#                                       + absolutetime_to_nanoseconds（recount 是 mach tick）
+#       dagu_proc_fdlist(pid,out,n,&c)  fd/type                <- proc_fdlist_internal()
+#       dagu_proc_fd_vnode(pid,fd,b,l)  vnode 路径             <- vnode_getwithvid+vn_getpath
+#       dagu_proc_fd_socket(pid,fd,&s)  family/type/proto/state/qlen/incqlen/kind/
+#                                       lport/fport/so         <- fp_get_ftype()+fill_socketinfo()
+#       dagu_proc_thread_state(pid,out,max,&n)  tid/pc/lr/sp/cpsr（v35，最多 16 条）
+#                                       <- get_numthreads/fill_taskthreadlist/task_findtid/
+#                                          thread_get_state(ARM_THREAD_STATE64)
+#                                      v36 每条再带 raw[34]（272B = 68×u32 的原始状态块）与
+#                                      raw_count（内核实际写回的 u32 字数），供 `usb.thr <pid> raw`
+#                                      打印并核对命名字段偏移（该 flavor 下 word30=lr/31=sp/32=pc）
+#       dagu_read_user(pid,addr,buf,len,&n)  进程用户内存切片（v37，≤4096B）
+#                                       <- get_task_map() + vm_map_read_user()
+#                                      （vm_map.h:971；本树该 API 无 out-len，全有或全无：未映射
+#                                       区间返回 KERN_INVALID_ADDRESS → EFAULT(14)，绝不 panic）
+#     只读：proc_find/proc_rele、proc_fdlist_internal 的 fd 锁、fp_get_ftype 的 I/O 引用
+#     （fp_drop 与 proc_pidfdinfo 完全一致）、vnode_getwithvid/vnode_put 与
+#     pid_vnodeinfopath 同法、fill_socketinfo 的 socket 锁；不写任何内核对象。
+#     dpi_status 就是 pbi_status（SZOMB=5 → 僵尸，僵尸/task 已消失时 CPU 三项保持 0，因为
+#     proc_pidtaskinfo 对 proc_task(p) 不做判空）；dfs_so 是 VM_KERNEL_ADDRHASH(socket)，正是
+#     `usb.fd` 用来在 pid 1 与 pid 72 之间比对「listener 是否被继承」的句柄。
+#     v35 线程状态全程走 Mach KPI，不碰 struct thread/proc 内部布局：task_lock 在
+#     fill_taskthreadlist 内、thread_mtx 在 thread_get_state 内，task_findtid 的引用由
+#     thread_deallocate 释放；不停止/唤醒任何线程，取不到状态的线程跳过而不是失败。
+#     控制台侧：package/UsbDagu/DaguUsbCdc.cpp（grep DAGU_PROCDIAG_VERSION，应为 3）。
+# dagu-filecat-export.patch (77 行, 只动 vfs/vfs_syscalls.c)
+#     v34 测量：给 USB 控制台一个只读的内核文件读取口 `usb.cat`。控制台是内核线程、没有自己的 fd，
+#     而定位 lockdownd 卡点需要读它自己的 /private/var/logs/lockdownd.log（以及 os_log/crash report）。
+#     dagu_cat(path, buf, buflen, *outlen, *filesize, offset)：
+#       打开 = FREAD|O_NOFOLLOW（无 O_CREAT / FWRITE / 截断，不改 mode、不碰时间戳）；
+#       关闭 = vnode_close(vp, FREAD, ctx)（与打开同一 flag）；
+#       唯一 I/O = vn_rdwr(UIO_READ, ..., UIO_SYSSPACE) 读进调用方内核缓冲：无 copyout、
+#       无用户地址、无 UIO_WRITE。调用 idiom 与 bsd/kern/kern_exec.c 里本板已有的
+#       native_gpu_addon_equal 完全一致（含 vfs_context_ucred/proc；本树 vn_rdwr 签名是
+#       (cred, int *resid, proc_t)，不是 vfs_context_t）。
+#     buflen 上限 DAGU_CAT_MAX=8192（内核与驱动两侧都 clamp）；每次调用只做一次 vn_rdwr，
+#     大文件由控制台按 offset 分段读，不在持 vnode 锁时循环。
+#     返回 0 时 *outlen=实读字节、*filesize=整文件长度；失败返回 vnode 调用的 errno，并把两者清 0。
+
+# dagu-premodload-lock-order.patch (158 行, 动 libkern/c++/{OSKext,OSMetaClass,OSRuntime}.cpp, +58/-1)
+#     移植自 UniXNU/patches/xnu-12377/native-modload-lock-order.patch（上游为同一死锁写的官方补丁，注释原文即
+#     "sheng macOS run24 and run27: no IOMedia finished matching, root never appeared"），命名与实现照抄上游：
+#     OSKextLockForModLoad/OSKextUnlockForModLoad/native_modload_kext_waits；上游只做到这里，本补丁另加两点加固（D1/D2）。
+#     根因（本板 v103 屏拍铁证）：XNU 加载任何原生 kext 走 OSKext::load -> OSRuntimeInitializeCPP，此时已持有递归锁
+#     sKextLock，preModLoad 再取 sStalledClassesLock，即「load 顺序 = sKextLock → sStalledClassesLock」
+#     （OSKext.cpp:6086 → 8446，OSMetaClass.cpp:782）；而在 kext load 之外自行注册类的调用者顺序相反：preModLoad 全程
+#     持有 sStalledClassesLock，postModLoad 里 OSKext::lookupKextWithIdentifier 再取 sKextLock（OSMetaClass.cpp:859 →
+#     OSKext.cpp:4257）。dagu 自注册 OSMetaClass 的驱动（KeyStore/Backlight/Touch/SensorHid/Display/AGXAccelerator/
+#     NativeUfs）正是后一种，于是 AB-BA 对本板是通用死锁、与具体 kext 无关：v103 摘掉早期 IOGPUFamily 后死锁点无缝转移到
+#     纯苹果原生 `com.apple.AppleFSCompression.AppleFSCompressionTypeZlib calling module start function`。
+#     修法：preModLoad 先取 sKextLock（递归锁，kext load 自己走这条就是加一层递归计数）再取 sStalledClassesLock；
+#     postModLoad 先放 sStalledClassesLock、后放 sKextLock（严格逆序）。所有调用者（load 与运行期注册）统一一个顺序。
+#     D1（postModLoad）：只有 loadHandle 与 preModLoad 交出的 sStalled 匹配时才消费解锁标志，非法/过期句柄直接
+#        kOSMetaClassInternal 返回、不碰 sKextLock，避免在未持锁线程上 IORecursiveLockUnlock（IOLocks.cpp:238
+#        assert(lock->thread == IOThreadSelf())）。
+#     D2（OSRuntime::OSRuntimeFinalizeCPP）：`if (metaHandle) { postModLoad(metaHandle); }`。preModLoad 的
+#        kalloc_type_tag 失败路径会返回 NULL（本补丁同时补上它漏放的 sStalledClassesLock/sKextLock），postModLoad(NULL)
+#        原本会走 mismatch 分支去放一把没持有的 sStalledClassesLock 并 kfree 别人的 sStalled。
+#     判读：native_modload_kext_waits 非 0 且日志出现 `OSKext: class registration waited for a kext load (<n>)` =
+#     补丁生效且当时确有 load 在飞（这正是修好旧死锁的那次等待）；若挂死而无此行，则卡点在 preModLoad 之上。
+
+# dagu-single-apfs-mount.patch (172 行新增, 动 bsd/kern/bsd_init.c + bsd/kern/kern_exec.c + iokit/bsddev/IOKitBSDInit.cpp)
+#     单 47 GiB APFS 动态容器（package/UfsDisk）所需的全部内核侧接线，全程由
+#     -DXNU_DAGU_SINGLE_APFS=1 门控（configs/dagu_defconfig: CONFIG_XNU_DAGU_SINGLE_APFS=y 经
+#     CONFIG_XNU_EXTRA_CFLAGS 变成全局 -D）；关掉该宏 = 逐字节回到旧三盘行为，本补丁的每条 hunk 都落在 #if/#else 里。
+#     1) bsd_init.c（require_rootauth）：单容器没有 owner 签名的镜像集可校验，改用
+#        native_ufs_single_disk_root_authorized(dev_t)（package/UfsDisk/iokit/UfsVolumeLookup.cpp：
+#        "这个 dev_t 的 provider 链是否落在我们发布的 UfsWholeDiskDevice 上"），读到只读根卷即
+#        owner_authorized = 1；随后立刻 native_ufs_publish_single_boot_manifest()，失败直接
+#        panic("single-apfs boot-manifest publish failed")——launchd 没有 /chosen/boot-manifest-hash 就起不来，
+#        与其把同一个失败推迟到 pid 1，不如在这里停住。
+#     2) IOKitBSDInit.cpp：native_ufs_publish_single_boot_manifest() 用固定域
+#        "UfsDisk.SingleApfsBootSet.v1" + 根卷 UUID 04769D26-2CA0-4825-B443-E2E5F88300F2 算 48 字节 SHA-384，
+#        在 /chosen 尚无 boot-manifest-hash 时写入 owner-boot-manifest-domain + boot-manifest-hash，
+#        并用 IOGetBootManifestHash 回读校验（不一致则整组回滚），成功后填 native_owner_boot_manifest_hash /
+#        native_owner_boot_manifest_status = 0。/chosen 已有固件/苹果写的 hash 时一律保留，只回读记录。
+#     3) kern_exec.c native_owner_cache_prepare()：SystemOS 已离线合入根卷、Cryptexes/OS/{System,usr} 就是
+#        同卷软链，所以整段 MNT_UNION + bindfs 都不再编译（#else 里保留旧实现），置
+#        dyld_flags |= 8 并调 commpage_update_dyld_flags 关闭 Cryptex1 libignition 等待后，以
+#        *envp = USER_ADDR_NULL / stage = 6 / status = 0 返回。zzyb 的 native_gestalt_cache_drop 不在本函数
+#        里，照常执行。注意：这条使能路径同时去掉了本函数对 native_verified_block_root_authorized /
+#        native_verified_block_volume_device 的引用，这正是 CONFIG_XNU_VERIFIED_ROOT_PROBE=n（不链接
+#        libVerifiedRootProbe.a）能成立的前提。
+#     4) kern_exec.c native_cryptex_os_view()：跳过 3 次 native_cryptex_os_bind（bindfs 会把真实的
+#        /System、/usr 用一个空目录盖住），直接 vnode_lookup
+#        /System/Cryptexes/OS/System/Library/ExtensionKit/Extensions/WebContentExtension.appex/Info.plist，
+#        命中即 stage = 5，status 记录 errno。
+#     5) kern_exec.c native_owner_data_prepare()：不再调 native_ram_block_volume_seed，改调
+#        native_ufs_volume_device(XNU_OWNER_DATA_VOLUME_UUID, ...) 拿到同容器 disk0s1s2 的 device_path /
+#        dev_t / Size（校验 device != NODEV 且 size >= 1 MiB），随后完全复用 0x150 字节 mount("apfs",
+#        "/private/var", 0, ...) payload、挂载后 actual == device && !readonly 校验与
+#        native_gpu_addon_prepare(p, scratch)，所以 GPU addon / _SysHook / 暂存 App 拷贝 100% 照常。
+#        XNU_OWNER_DATA_VOLUME_UUID 为 "AUTO"（镜像在编译之后生成，Data 卷 UUID 不是编译期常量）时，
+#        UfsVolumeLookup.cpp 按「名为 Data、是 leaf、UUID ≠ 根卷、BSD 身份完整、且全 registry 唯一」选卷；
+#        引导参数 ufsdisk-data-uuid=<UUID> 可覆盖为精确 UUID 而不必重编内核。
+#     构建自检：nm kernel.macho 必须有 _native_ufs_single_disk_root_authorized /
+#     _native_ufs_publish_single_boot_manifest / _UfsWholeDiskDevice 相关符号；关掉 XNU_DAGU_SINGLE_APFS
+#     时三个 .o 与打补丁前逐字节等价（可用 git apply --reverse --check 验证）。
+
+# dagu-rtclock-microtime-19m2.patch (1 行修改, 动 osfmk/arm/rtclock.c)
+#     修复 XNU `absolutetime_to_microtime()` 在 SM8250 19.2 MHz 时基上的微秒除数整数截断缺陷：
+#     原 `rtclock_usec_divisor = 19200000 / 1000000 = 19` 导致每整秒末尾算出 1,010,526 us，
+#     `microuptime()` 每秒固定回退 -10,526 us，诱发 APFS `attrlistbulk_iterator` 15s 误超时
+#     (`Spent too much time (18446744073709)s`, 返回 -1 截断目录遍历) 与 `tx_flush` 异常微秒数。
+#     改为与同文件 `nanotime` 一致的有理式 `(abstime * USEC_PER_SEC) / rtclock_sec_divisor`。
+
+# dagu-union-readdir-eof.patch (10 行修改, 动 bsd/vfs/vfs_syscalls.c)
+#     移植上游 UniXNU/patches/xnu-12377/native-union-readdir-eof.patch 到 xnu-10063.141.1：
+#     getdirentries_common() 仅在返回 0 字节时切到 MNT_UNION 下层目录，但首次读完较小的上层
+#     bindfs 目录（如 /private/var/ngpu/audio 叠挂 /System/Library/Audio/Plug-Ins/HAL）时，
+#     *eofflag=1 会被 getdirentries64() 直接透传为 GETDIRENTRIES64_EOF，导致 libc opendir/readdir_r
+#     在首次调用后立刻置 __DTF_ATEND 停止，永不触发第二次 unionread 遍历下层，从而隐藏系统原厂
+#     BTAudioHALPlugin.driver 等全部下层条目。在 unionread 入口清 *eofflag，且上层 MNT_UNION 返回
+#     非空数据时清 *eofflag=0（与同文件 getdirentriesattr 逻辑一致）。

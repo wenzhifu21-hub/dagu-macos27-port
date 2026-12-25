@@ -1,0 +1,212 @@
+schema_version = 2
+
+[board]
+name        = "dagu"
+soc         = "SM8250-AC"
+soc_source  = "sm8250"
+os_profile  = "ipados-17.7.11-21H461"
+description = "Xiaomi Pad 5 Pro 12.4 (dagu, 22081281AC), SM8250-AC, 8 GB model"
+kit         = "dagu"
+
+[components]
+include = [
+  "ArmDTPlatform",
+  "ArmCpu",
+  "SoftwareAES",
+  "XnuPrelink",
+  "DarwinBoot",
+  "RamBlock",
+  "VirtioMmioBlock",
+  "VerifiedRoot",
+  "GopFramebuffer",
+  "AppleKeyStoreState",
+]
+
+[kernel]
+defconfig        = "dagu_defconfig"
+config_fragments = [
+  "arch:configs/common.config",
+  "soc:configs/sm8250.config",
+  "os:configs/ipados.config",
+]
+patch_series     = [
+  "arch:patches/xnu/series",
+  "soc:patches/xnu/series",
+  "os:patches/xnu/series",
+  "device:patches/xnu/series",
+]
+archives         = [
+  "build-corecrypto-14.py",
+  "build-corecrypto-14.py --namespace",
+  "component:ArmDTPlatform",
+  "component:ArmCpu",
+  "component:SoftwareAES",
+  "build-software-aes-bindings.py",
+  "build-arm-driver.py NativeVirtioBlock --verified-root --verified-root-bundle",
+  "component:RamBlock",
+  "component:VirtioMmioBlock",
+  "build-verified-root-probe.py --component os --include-systemos",
+  "build-libpthread-kernel.py",
+  "component:AppleKeyStoreState",
+  "dagu/dagu-gop-display.py --with-presenter",
+  "dagu/dagu-make.py all",
+]
+
+[kernel.embedded_components]
+GopFramebuffer = "dagu/dagu-gop-display.py --with-presenter"
+VerifiedRoot   = "build-verified-root-probe.py --component os --include-systemos"
+
+[device_tree]
+source       = "device:dts/dagu.dts"
+include_dirs = ["soc:dts"]
+
+[firmware]
+config     = "dagu"
+dsc        = "Platforms/Xiaomi/daguPkg/dagu.dsc"
+fd         = "Build/daguPkg/{target}_CLANGPDB/FV/SILICIUM_UEFI.fd"
+submodules = ["Binaries", "Common/Mu", "Common/Mu_OEM_Sample", "Silicium-ACPI"]
+preflight  = ["scripts/dagu/prepare-dagu-firmware.py"]
+packages   = [
+  "{uefi}/Platforms/Xiaomi",
+  "{uefi}/Silicon/Qualcomm",
+  "{uefi}/Common/Mu",
+  "{uefi}/Common/Mu_OEM_Sample",
+  "{uefi}/Silicon/Silicium",
+  "{uefi}/Silicium-ACPI",
+  "{uefi}/Silicium-ACPI/Platforms/Xiaomi",
+  "{uefi}/Silicium-ACPI/Silicon/Qualcomm",
+  "{tree}/package",
+  "{tree}/drivers/DarwinBoot",
+  "{tree}/kits/dagu",
+  "{edk2}",
+]
+
+[firmware.defines]
+DEVICE_MODEL      = "dagu"
+ENABLE_SECUREBOOT = "0"
+
+[payload]
+volume      = "DAGU"
+dram_size   = "0x1c0000000"
+size_mib    = 160
+tools       = true
+loader      = "firmware"
+title       = "UniXNU - iPadOS 17.7.11"
+timeout     = 30
+kernel_args = [
+  "-v",
+  "kdp_match_name=disabled",
+  "msgbuf=1048576",
+  "smp=1",
+  "armcpu-spi-ipi=1",
+  "armcpu-self-ipi=1",
+  "armcpu-edge=1",
+  "no-lc=1",
+  "gpu-addon=1",
+  "offline-mobile-graphics-load=1",
+  "offline-legacy-pm=1",
+  "offline-legacy-phase=4",
+  "offline-legacy-register=1",
+  "offline-legacy-gop=1",
+  "offline-legacy-transfer=1",
+  "offline-legacy-cpu-present=1",
+  "offline-legacy-retire=1",
+  "offline-legacy-validate=1",
+  "vsync=120",
+  "vsync-fixed=1",
+  "gop-dst-wc=1",
+  "dpu-scanout=2",
+  "log=1",
+  "dagu-gpu-start=1",
+  "dagu-gpu-async=1",
+  "dagu-gpu-dcvs=1",
+  "dagu-video=1",
+  "dagu-audio=3",
+  "dagu-epss=4",
+  "dagu-rtc=1",
+  "backlight=1",
+  "aks=1",
+  "offline-key-events=1",
+  "dagu-touch=1",
+  "dagu-buttons=1",
+  # 1663 = 639 | 0x400: the S3-2 live SLPI stream (FastRPC handshake -> SUID discovery ->
+  # subscriptions -> sample flow into DaguSensorHub) is started 6 s into the sensors thread.
+  "dagu-sensors=1663",
+  "dagu-usb=1",
+  "dagu-usb-id=apple",
+  "dagu-bt-sk=1",
+  "dagu-wifi=1",
+  "dagu-wifi-auto=1",
+]
+
+[payload.adt]
+chip_id                = "0x164"
+unique_chip_id         = "required"
+owned_memory_size      = 0x180000000
+root_match_volume_uuid = "04769D26-2CA0-4825-B443-E2E5F88300F2"
+
+[package]
+unixnu = "../UniXNU"
+
+[package.defconfig]
+"ipados-17.7.11-21H461" = "dagu_defconfig"
+
+[os_overrides."ipados-17.7.11-21H461".kernel]
+patch_series = [
+  "arch:patches/xnu/series",
+  "soc:patches/xnu/series",
+  "device:patches/xnu/series",
+]
+
+# Override the upstream ipados-17.7.11-21H461 profile's payload.text_fixups:
+# keep the 3 dyld_shared_cache fixups, drop "BTAudioHALPlugin,38bec,..." which
+# stubs _AudioServerPlugIn_Create to `mov x0, #0; ret` (return NULL).
+# dagu runs a live bluetoothd with QCA WCN6855 over UART.SK, so BTAudioHALPlugin
+# must load normally to connect to com.apple.BTAudioHALPlugin.xpc and publish A2DP.
+[os_overrides."ipados-17.7.11-21H461".payload]
+text_fixups = [
+  "dyld_shared_cache_arm64.15,421e8bc,28ad1bb0008544f9,c0035fd6008544f9",
+  "dyld_shared_cache_arm64.13,1b05bec,44008052,24008052",
+  "dyld_shared_cache_arm64.13,1b05b08,44008052,24008052",
+]
+
+[os_overrides."ipados-17.7.11-21H461".hooks]
+profile_dir = "package/core/SysHook/hooks/ipados-17.7.11-21H461"
+enabled = [
+  "gpu-metal",
+  "audio-hal",
+  "lockdown-pairtrust",
+  "bluetooth",
+  "wifi-supplicant",
+  "wallpaper",
+  "diagd",
+]
+
+[adt.chosen.u32]
+"certificate-production-status"  = 0
+"effective-production-status-ap" = 0
+"certificate-security-mode"      = 1
+"effective-security-mode-sep"    = 1
+"debug-enabled"                  = 1
+"display-scale"                  = 2
+
+["adt"."product"."string"]
+"artwork-display-gamut" = "sRGB"
+
+[adt.product.u32]
+"thin-bezel" = 1
+
+[adt.buttons.string]
+"compatible"  = "buttons"
+"device_type" = "buttons"
+
+[adt.buttons.strings]
+"button-names" = ["hold", "voldown", "volup"]
+
+[adt.buttons.u32]
+"home-button-type" = 2
+
+[adt.defaults.u32]
+"vmm-present"    = 1
+"sleep-disabled" = 1
+"kern.maxvnodes" = 70656

@@ -1,0 +1,471 @@
+# dagu: make the kernel log, the bsd_init progress and the panic path visible
+#
+# Merged 2026-12-06 from dagu-kprintf-release.patch (64 lines) and
+# dagu-panic-logging.patch (315 lines). The two touch disjoint files, so the
+# merged patch is byte-equivalent to applying them one after the other.
+#
+# Part 1 - four gates kept the kernel silent on this board:
+#   1. pe_kprintf.c only clears disable_kprintf_output in DEBUG/DEVELOPMENT builds,
+#      while this port builds RELEASE.
+#   2. vc_initialize() for kPEAcquireScreen calls gc_enable(FALSE), which sets
+#      disableConsoleOutput back to TRUE so the boot progress image owns the screen.
+#   3. The same gc_enable(FALSE) also clears gc_enabled, and vcputc_options() only
+#      paints when gc_initialized && gc_enabled.
+#   4. bsd_init.c hard-codes DEBUG_BSDINIT 0, so bsd_init_kprintf() is an empty macro.
+#
+#   Clear all four. This board does carry a hardware UART, but it is not broken out
+#   to an accessible connector, so the frame buffer console is the only kprintf sink
+#   a human can actually read; cons_ops_index already defaults to the video console.
+#
+#   Part 1 also wires the *other* half of the switch: PE_init_kprintf_config() is
+#   now the one and only place that parses dagu-video-console (default 1), and
+#   kprintf() consults dagu_video_console_active on top of the two pre-existing
+#   flags:
+#
+#     dagu-video-console=1   disable_serial_output = false
+#                            disable_kprintf_output = false
+#                            -> boot progress and kernel log paint the panel until
+#                               DaguDisplayGlue.cpp releases it to the compositor
+#     dagu-video-console=0   disable_serial_output = false
+#                            disable_kprintf_output = true (kept on purpose)
+#                            dagu_video_console_active = 0
+#                            -> from second 0 every kprintf() in the kernel *and in
+#                               Apple kexts* takes the native os_log_with_args()
+#                               branch: no interrupt masking, no kprintf_lock spin,
+#                               no formatting into a sink that is then discarded.
+#
+#   Because both flags and the symbol are decided before the first character is
+#   printed, vcputc_options() no longer needs its per-character boot-arg scan; it
+#   just tests the symbol - see dagu-display-video-physical.patch, which owns the
+#   definition of dagu_video_console_active.
+#
+# Part 2 - panic / Debugger / halt all persist to the UFS log window:
+#   debug_log_init() takes over the 64 KiB kernel buffer when there is no DT pram
+#   region; dagu_logf plus a bounded backtrace write into debug_buf (never the
+#   console: writing it after the init hand-off hangs the bus); the three exits in
+#   debug.c (panic_trap_to_debugger, DebuggerWithContext, dagu_halt_flush from
+#   halt_all_cpus) hand the buffer to UFS with a rising phase 2/3/4.
+#
+# series order matters: this patch must stay *after*
+# dagu-display-video-physical.patch, which defines the symbol it gates on.
+diff --git a/bsd/kern/bsd_init.c b/bsd/kern/bsd_init.c
+index f394e74..e87eb53 100644
+--- a/bsd/kern/bsd_init.c
++++ b/bsd/kern/bsd_init.c
+@@ -582,7 +582,7 @@ bsd_init(void)
+ 	platform_stall_panic_or_spin(PLATFORM_STALL_XNU_LOCATION_BSD_INIT);
+ #endif
+ 
+-#define DEBUG_BSDINIT 0
++#define DEBUG_BSDINIT 1
+ 
+ #if DEBUG_BSDINIT
+ #define bsd_init_kprintf(x, ...) kprintf("bsd_init: " x, ## __VA_ARGS__)
+diff --git a/osfmk/arm/model_dep.c b/osfmk/arm/model_dep.c
+index 0a0e04f..ba7e6ce 100644
+--- a/osfmk/arm/model_dep.c
++++ b/osfmk/arm/model_dep.c
+@@ -860,6 +860,18 @@ void
+ SavePanicInfo(
+ 	const char *message, __unused void *panic_data, uint64_t panic_options)
+ {
++	/* dagu: panic_info is NULL without the iBoot panic region, so the spin loop
++	 * below never exits. Persist what we have and stay here. */
++	if (!gPanicBase) {
++		extern void boot_log_panic_flush_text(int) __attribute__((weak_import));
++
++		if (boot_log_panic_flush_text) {
++			boot_log_panic_flush_text(3);
++		}
++		for (;;) {
++			;
++		}
++	}
+ 	/*
+ 	 * This should be initialized by the time we get here, but
+ 	 * if it is not, asserting about it will be of no use (it will
+@@ -927,6 +939,12 @@ paniclog_flush()
+ {
+ 	unsigned int panicbuf_length = 0;
+ 
++	/* dagu: without a DT panic region there is no header to update and no region
++	 * to sync; the text already lives in the BootLog capture buffer. */
++	if (!gPanicBase) {
++		return;
++	}
++
+ 	panicbuf_length = (unsigned int)(debug_buf_ptr - gPanicBase);
+ 	if (!debug_buf_ptr || !panicbuf_length) {
+ 		return;
+diff --git a/osfmk/arm64/machine_routines.c b/osfmk/arm64/machine_routines.c
+index 2056712..4488f80 100644
+--- a/osfmk/arm64/machine_routines.c
++++ b/osfmk/arm64/machine_routines.c
+@@ -802,11 +802,20 @@ halt_all_cpus(boolean_t reboot)
+ {
+ 	if (reboot) {
+ 		printf("MACH Reboot\n");
+-		PEHaltRestart(kPERestartCPU);
+ 	} else {
+ 		printf("CPU halted\n");
+-		PEHaltRestart(kPEHaltCPU);
+ 	}
++	/* dagu: both messages are in msgbuf by now and this board has no platform reset
++	 * callback, so persist the log before the call below returns and we spin here. */
++	{
++		extern void dagu_halt_flush(int, unsigned long) __attribute__((weak_import));
++
++		if (dagu_halt_flush) {
++			dagu_halt_flush(reboot ? 1 : 0, (unsigned long)(char *)__builtin_return_address(0));
++		}
++	}
++	PEHaltRestart(reboot ? kPERestartCPU : kPEHaltCPU);
++
+ 	while (1) {
+ 		;
+ 	}
+diff --git a/osfmk/console/video_console.c b/osfmk/console/video_console.c
+index 1167cf3..e3bcea3 100644
+--- a/osfmk/console/video_console.c
++++ b/osfmk/console/video_console.c
+@@ -2998,6 +2998,13 @@ initialize_screen(PE_Video * boot_vinfo, unsigned int op)
+ 		vc_progress_set( graphics_now, delay );
+ #endif /* !defined(XNU_TARGET_OS_BRIDGE) */
+ 		gc_enable( !graphics_now );
++/*
++ * dagu: gc_enable(FALSE) also clears the character ring (gc_buffer_size = 0), and
++ * gc_scroll_up returns immediately while that ring is empty. Setting gc_enabled by
++ * hand therefore painted characters but never scrolled: every new line simply
++ * overwrote the last one. Enable the text console properly so the ring exists.
++ */
++		gc_enable( TRUE );
+ 		gc_acquired = TRUE;
+ 		gc_desire_text = FALSE;
+ 		break;
+diff --git a/osfmk/kern/debug.c b/osfmk/kern/debug.c
+index e9daeed..e53d365 100644
+--- a/osfmk/kern/debug.c
++++ b/osfmk/kern/debug.c
+@@ -489,6 +489,17 @@ debug_log_init(void)
+ {
+ #if defined(__arm64__)
+ 	if (!gPanicBase) {
++		/* dagu: this board has no DT pram region, so the iBoot panic buffer never
++		 * exists and debug_putc() would drop every panic char. Keep the panic
++		 * text channel alive on a kernel-owned buffer; SavePanicInfo() persists it
++		 * through BootLog. */
++		if (!debug_buf_base) {
++			static char dagu_panic_capture[64 * 1024] __attribute__((aligned(4096)));
++			debug_buf_base = dagu_panic_capture;
++			debug_buf_ptr = dagu_panic_capture;
++			debug_buf_size = sizeof dagu_panic_capture;
++			printf("dagu: panic capture buffer %u bytes\n", (unsigned)sizeof dagu_panic_capture);
++		}
+ 		printf("debug_log_init: Error!! gPanicBase is still not initialized\n");
+ 		return;
+ 	}
+@@ -858,6 +869,11 @@ Debugger(const char *message)
+ 	DebuggerWithContext(0, NULL, message, DEBUGGER_OPTION_NONE, (unsigned long)(char *)__builtin_return_address(0));
+ }
+ 
++/* dagu: the panic/halt logging helpers live below panic_trap_to_debugger(), but
++ * DebuggerWithContext() above them needs to record its entry as well. */
++void dagu_logf(const char *fmt, ...);
++static void dagu_backtrace(void);
++
+ /*
+  *  Enter the Debugger
+  *
+@@ -887,6 +903,23 @@ DebuggerWithContext(unsigned int reason, void *ctx, const char *message,
+ 
+ 	/* emit a tracepoint as early as possible in case of hang */
+ 	SOCD_TRACE_XNU(PANIC, PACK_2X32(VALUE(cpu_number()), VALUE(CPUDEBUGGERCOUNT)), VALUE(debugger_options_mask), ADDR(message), ADDR(debugger_caller));
++	/* dagu: a plain Debugger() never reaches panic_trap_to_debugger(); persist the
++	 * log and record the entry point before anything below can hang. */
++	{
++		extern void boot_log_panic_flush(void) __attribute__((weak_import));
++		extern void boot_log_panic_flush_text(int) __attribute__((weak_import));
++
++		if (boot_log_panic_flush) {
++			boot_log_panic_flush();
++		}
++		dagu_logf("\n[dagu] DebuggerWithContext reason=%u options=0x%llx caller=0x%lx msg=%s\n",
++		    reason, (unsigned long long)debugger_options_mask, debugger_caller,
++		    message ? message : "");
++		dagu_backtrace();
++		if (boot_log_panic_flush_text) {
++			boot_log_panic_flush_text(2);
++		}
++	}
+ 
+ 	/* do max nested panic/debugger check, this will report nesting to the console and spin forever if we exceed a limit */
+ 	check_and_handle_nested_panic(debugger_options_mask, debugger_caller, message, NULL);
+@@ -1128,10 +1161,162 @@ panic_with_thread_context(unsigned int reason, void *ctx, uint64_t debugger_opti
+ 
+ #pragma clang diagnostic push
+ #pragma clang diagnostic ignored "-Wmissing-noreturn"
++/* dagu: panic-time logging that never touches the console. Unbuffered console
++ * writes hang on this board once the kernel has handed over to init. */
++static void
++dagu_putc(char c)
++{
++	if (debug_buf_base && debug_buf_size &&
++	    (debug_buf_ptr - debug_buf_base) < (int)debug_buf_size) {
++		*debug_buf_ptr++ = c;
++	}
++}
++
++void
++dagu_logf(const char *fmt, ...)
++{
++	va_list args;
++
++	va_start(args, fmt);
++	_doprnt(fmt, &args, dagu_putc, 0);
++	va_end(args);
++}
++
++static void
++dagu_screen_putc(char c)
++{
++	console_write_unbuffered(c);
++}
++
++static void
++dagu_screenf(const char *fmt, ...)
++{
++	va_list args;
++
++	va_start(args, fmt);
++	_doprnt(fmt, &args, dagu_screen_putc, 0);
++	va_end(args);
++}
++
++static void
++dagu_screen_backtrace(void)
++{
++	uintptr_t fp = 0, lr = 0;
++
++	__asm__ volatile ("mov %0, x29" : "=r"(fp));
++	__asm__ volatile ("mov %0, x30" : "=r"(lr));
++	dagu_screenf("[dagu] bt fp=%p lr=%p\n", (void *)fp, (void *)lr);
++	for (unsigned int i = 0; i < 10 && fp && (fp & 0x7) == 0 && (fp >> 48) == 0xffff; ++i) {
++		uintptr_t const *frame = (uintptr_t const *)fp;
++		uintptr_t next = frame[0];
++		uintptr_t ret = frame[1];
++		dagu_screenf("[dagu]  #%u ret=%p\n", i, (void *)ret);
++		if (next <= fp || next - fp > 0x20000) {
++			break;
++		}
++		fp = next;
++	}
++}
++
++/* dagu: bounded frame-pointer walk; the addresses are resolved offline against
++ * kernel.macho. */
++static void
++dagu_backtrace(void)
++{
++	uintptr_t fp = 0, lr = 0;
++
++	__asm__ volatile ("mov %0, x29" : "=r"(fp));
++	__asm__ volatile ("mov %0, x30" : "=r"(lr));
++	dagu_logf("[dagu] bt fp=%p lr=%p\n", (void *)fp, (void *)lr);
++	for (unsigned int i = 0; i < 24 && fp && (fp & 0x7) == 0 && (fp >> 48) == 0xffff; ++i) {
++		uintptr_t const *frame = (uintptr_t const *)fp;
++		uintptr_t next = frame[0];
++		uintptr_t ret = frame[1];
++		dagu_logf("[dagu]   #%02u ret=%p frame=%p\n", i, (void *)ret, (void *)next);
++		if (next <= fp || next - fp > 0x20000) {
++			break;
++		}
++		fp = next;
++	}
++}
++
++/* dagu: halt_all_cpus() and the non-panic debugger exits never reach
++ * panic_trap_to_debugger(); persist the log from the last exit before the board
++ * spins forever. reboot: 1 for MACH Reboot, 0 for CPU halted. */
++void dagu_halt_flush(int reboot, unsigned long caller);
++void
++dagu_halt_flush(int reboot, unsigned long caller)
++{
++	extern void boot_log_panic_flush(void) __attribute__((weak_import));
++	extern void boot_log_panic_flush_text(int) __attribute__((weak_import));
++
++	if (boot_log_panic_flush) {
++		boot_log_panic_flush();
++	}
++	dagu_logf("\n[dagu] halt_all_cpus reboot=%d caller=0x%lx\n", reboot, caller);
++	dagu_backtrace();
++	if (boot_log_panic_flush_text) {
++		boot_log_panic_flush_text(4);
++	}
++}
++
+ void
+ panic_trap_to_debugger(const char *panic_format_str, va_list *panic_args, unsigned int reason, void *ctx,
+     uint64_t panic_options_mask, void *panic_data_ptr, unsigned long panic_caller)
+ {
++	/* Flush the persistent BootLog before the panic path takes over.
++	 * Weak import: no-op when BootLog is not linked. */
++	extern void boot_log_panic_flush(void) __attribute__((weak_import));
++	if (boot_log_panic_flush) boot_log_panic_flush();
++	/* dagu: record what kind of debugger entry this is, who called it, the fully
++	 * formatted panic message and the stack - all before anything below can hang. */
++	{
++		extern void boot_log_panic_flush_text(int) __attribute__((weak_import));
++
++		dagu_logf("\n[dagu] debugger entry op=%d reason=%u options=0x%llx caller=0x%lx\n",
++		    (int)debugger_current_op, reason, (unsigned long long)panic_options_mask,
++		    panic_caller);
++		if (panic_format_str) {
++			if (panic_args) {
++				va_list copy;
++
++				va_copy(copy, *panic_args);
++				dagu_logf("[dagu] panic_msg=");
++				_doprnt(panic_format_str, &copy, dagu_putc, 0);
++				dagu_logf("\n");
++				va_end(copy);
++			} else {
++				dagu_logf("[dagu] panic_msg=%s\n", panic_format_str);
++			}
++		}
++		dagu_backtrace();
++		if (boot_log_panic_flush_text) {
++			boot_log_panic_flush_text(2);
++		}
++		if (CPUDEBUGGERCOUNT == 0) {
++			static volatile uint32_t dagu_screen_printed = 0;
++			ml_set_interrupts_enabled(FALSE);
++			if (__atomic_exchange_n(&dagu_screen_printed, 1U, __ATOMIC_ACQ_REL) == 0) {
++				dagu_screenf("\n[dagu] PANIC op=%d reason=%u opt=0x%llx caller=0x%lx\n",
++				    (int)debugger_current_op, reason,
++				    (unsigned long long)panic_options_mask, panic_caller);
++				if (panic_format_str) {
++					if (panic_args) {
++						va_list scopy;
++
++						va_copy(scopy, *panic_args);
++						dagu_screenf("[dagu] msg=");
++						_doprnt(panic_format_str, &scopy, dagu_screen_putc, 0);
++						dagu_screenf("\n");
++						va_end(scopy);
++					} else {
++						dagu_screenf("[dagu] msg=%s\n", panic_format_str);
++					}
++				}
++				dagu_screen_backtrace();
++			}
++		}
++	}
+ #pragma clang diagnostic pop
+ 
+ #if defined(__x86_64__) && (DEVELOPMENT || DEBUG)
+@@ -1362,6 +1547,14 @@ debugger_collect_diagnostics(unsigned int exception, unsigned int code, unsigned
+ 	if (debugger_current_op == DBOP_PANIC) {
+ 		paniclog_append_noflush("panic(cpu %u caller 0x%lx): ", (unsigned) cpu_number(), debugger_panic_caller);
+ 		if (debugger_panic_str) {
++			/* dagu: keep the raw panic format, then persist it before the console
++			 * write below can take the machine away. */
++			extern void boot_log_panic_flush_text(int) __attribute__((weak_import));
++
++			dagu_logf("[dagu] panic_str=%.220s\n", debugger_panic_str);
++			if (boot_log_panic_flush_text) {
++				boot_log_panic_flush_text(2);
++			}
+ #pragma clang diagnostic push
+ #pragma clang diagnostic ignored "-Wformat-nonliteral"
+ 			_doprnt(debugger_panic_str, debugger_panic_args, consdebug_putc, 0);
+diff --git a/osfmk/kern/ext_paniclog.c b/osfmk/kern/ext_paniclog.c
+index c27243a..6907e91 100644
+--- a/osfmk/kern/ext_paniclog.c
++++ b/osfmk/kern/ext_paniclog.c
+@@ -316,6 +316,13 @@ ext_paniclog_get_size_required(void)
+ bool
+ is_debug_ptr_in_ext_paniclog(void)
+ {
++	/* dagu: debug_log_init() populates debug_buf_base/size without DT pram,
++	 * leaving panic_info and gPanicBase NULL; avoid a NULL Data Abort inside
++	 * debug_putc() that turns every real panic into pNNNNMACH Reboot. */
++	if (!panic_info || !gPanicBase) {
++		return false;
++	}
++
+ 	bool ext_paniclog_exceeds = ((panic_info->eph_ext_paniclog_offset != 0) ?
+ 	    ((uint32_t)(debug_buf_ptr - gPanicBase) >= panic_info->eph_ext_paniclog_offset) :
+ 	    false);
+diff --git a/pexpert/arm/pe_kprintf.c b/pexpert/arm/pe_kprintf.c
+index 3c440ec..77deb5c 100644
+--- a/pexpert/arm/pe_kprintf.c
++++ b/pexpert/arm/pe_kprintf.c
+@@ -27,6 +27,13 @@ SECURITY_READ_ONLY_LATE(bool) disable_kprintf_output = true;
+ SECURITY_READ_ONLY_LATE(bool) disable_iolog_serial_output = false;
+ SECURITY_READ_ONLY_LATE(bool) enable_dklog_serial_output = false;
+ 
++/*
++ * dagu: exported by osfmk/console/video_console.c. 1 while the kernel console
++ * owns (part of) the frame buffer, 0 once the compositor takes the panel over
++ * and, with dagu-video-console=0, from the very first second of boot.
++ */
++extern int dagu_video_console_active;
++
+ static SIMPLE_LOCK_DECLARE(kprintf_lock, 0);
+ 
+ static void serial_putc_crlf(char c);
+@@ -43,6 +50,44 @@ PE_init_kprintf_config(void)
+ 		disable_serial_output = false;
+ 	}
+ 
++/*
++ * dagu: this board carries a hardware UART, but it is not broken out to an
++ * accessible connector, so the frame buffer console is the only kprintf sink a
++ * human can actually read. A RELEASE build would otherwise leave kprintf() and
++ * unbuffered panic output off entirely, so open both here.
++ *
++ * Two boot modes share this one switch:
++ *
++ *   dagu-video-console=1 (default)
++ *     Paint boot progress on the panel and keep painting until DaguDisplayGlue
++ *     hands the frame buffer over to the compositor, which clears
++ *     dagu_video_console_active (osfmk/console/video_console.c).
++ *
++ *   dagu-video-console=0
++ *     Pin dagu_video_console_active to 0 right here, so every kprintf() in the
++ *     kernel and in Apple kexts takes the native os_log_with_args() branch from
++ *     the first second of boot: no interrupt masking, no kprintf_lock spinning,
++ *     no formatting into a sink that is then thrown away. disable_kprintf_output
++ *     deliberately stays TRUE; the gate below is decided purely by
++ *     dagu_video_console_active.
++ *
++ * Parsing the argument here (STARTUP/TUNABLES, once) is also what lets
++ * vcputc_options() drop its per-character PE_parse_boot_argn() scan.
++ */
++	unsigned dagu_video_console = 1;
++
++	(void)PE_parse_boot_argn("dagu-video-console", &dagu_video_console,
++	    sizeof(dagu_video_console));
++
++	if (dagu_video_console == 0) {
++		dagu_video_console_active = 0;
++		disable_serial_output = false;
++	} else {
++		dagu_video_console_active = 1;
++		disable_serial_output = false;
++		disable_kprintf_output = false;
++	}
++
+ #if DEBUG
+ 	disable_kprintf_output = false;
+ #elif DEVELOPMENT
+@@ -104,7 +149,8 @@ kprintf(const char *fmt, ...)
+ 	boolean_t       state;
+ 	void           *caller = __builtin_return_address(0);
+ 
+-	if (!disable_serial_output && !disable_kprintf_output) {
++	if (!disable_serial_output && !disable_kprintf_output &&
++	    __atomic_load_n(&dagu_video_console_active, __ATOMIC_RELAXED) != 0) {
+ 		va_start(listp, fmt);
+ 		va_copy(listp2, listp);
+ 		/*

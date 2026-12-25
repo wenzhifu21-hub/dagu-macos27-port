@@ -1,0 +1,58 @@
+# Required firmware inputs: relative path | source | SHA-256 | consumer
+# Fill each entry from this board's firmware package.
+
+# Adreno 650 GPU firmware. Public reference copies extracted from Debian
+# firmware-qcom-soc_20261019-1_all.deb (lib/firmware/qcom/...), kept in
+# UniXNU/.cache/firmware/gpu; with the file arguments below they are only inputs, never committed.
+# The board's own signed ZAP still has to come from the tablet's vendor partition
+# (/vendor/firmware_mnt/image/a650_zap.*) and replaces a650_zap.mbn when it differs.
+gpu/a650_gmu.bin | firmware-qcom-soc_20261019-1_all.deb (Debian) | df79fa8482fcc7587bb239b9c9e2b24bce4729893b990fe3f82b30da8175b01c | Adreno740 GMU
+gpu/a650_sqe.fw  | firmware-qcom-soc_20261019-1_all.deb (Debian) | c863ceac3a823af215205d7803776bfdc68098c2c2a5d2fd05b4aa77cd336b4b | Adreno740 CP/SQE
+gpu/a650_zap.mbn | firmware-qcom-soc_20261019-1_all.deb (Debian) | 0624d84e0ecc5e08dce55e33c4e0e34a4c1221bb8b9b2716c699a2cb79fe99de | ZAP (format reference)
+
+# Same files pulled from the tablet's running Android (/vendor/firmware, su), which is the
+# authoritative copy: the GMU image is byte-identical to the public one, the SQE is 31632 B
+# (the public 31964 B is another build), and the ZAP is the device-signed 13964 B .elf.
+gpu/device/a650_gmu.bin  | tablet /vendor/firmware (HyperOS 2.0.10.0) | df79fa8482fcc7587bb239b9c9e2b24bce4729893b990fe3f82b30da8175b01c | Adreno740 GMU
+gpu/device/a650_sqe.fw   | tablet /vendor/firmware (HyperOS 2.0.10.0) | b4c27420fd6a5c6b511b254cc0fad8cdd40eea38ceb3418f895a1084f4460487 | Adreno740 CP/SQE
+gpu/device/a650_zap.elf  | tablet /vendor/firmware (HyperOS 2.0.10.0) | 8c914261b415a183cb0a22bb3892d1b2100aec101515a4e114b16a294afa4112 | ZAP (device signed)
+
+# QCA6390 Bluetooth firmware (M5 phase B). Both are read from the tablet's vendor partition
+# (/vendor/firmware_mnt/image, su) and are the only baseline this project accepts: they are the
+# pair the controller in this tablet was shipped with, so a patch that does not take is a fact
+# about our download and not about a third-party build. They stay out of the repository; the
+# build turns them into build/dagu-bluetooth/DaguBtFirmwareBlob.cpp after checking the digests
+# below (scripts/dagu/dagu-bluetooth.py, FIRMWARE_TLV_SHA256 / FIRMWARE_NVM_SHA256).
+# The names are derived, not guessed: soc 0x400a0200 -> rom_ver 0x20 (btqca.c:351-352), and the
+# CAF/Hastings branch names that pair htbtfw20.tlv + htnv20.bin.
+bt/htbtfw20.tlv | tablet /vendor/firmware_mnt/image (HyperOS 2.0.10.0) | 37293f3583b9ebbbb6e7b5db7f3c8265bf732e4d56e10901a3ea5d93b6cb8968 | QCA6390 ROM patch (TLV, download_mode at offset 14)
+bt/htnv20.bin   | tablet /vendor/firmware_mnt/image (HyperOS 2.0.10.0) | 7357f445b61276093820c8ec4a53e4988be286bbbc728b3e3527c5f146cfc182 | QCA6390 NVM tag list (tag 17 HCI, tag 27 DeepSleep)
+
+# QCA6390 Wi-Fi firmware (M5 phase C). All four are read from the tablet's vendor partition
+# (/vendor/firmware_mnt/image, su) and are the images this very module was shipped with; that is why
+# they, and not a public build, are the baseline. They stay out of the repository -- the build turns
+# them into build/dagu-wifi/DaguWifiFirmwareBlob.S (`.incbin`, so one assembler pass and no text
+# blow-up) after checking every size and digest below (scripts/dagu/dagu-wifi.py, FIRMWARE).
+# The consumers are, in Phase C order: amss20.bin = SBL + AMSS (BHI then BHIe), m3.bin = the M3
+# sensor image (C-2 QMI M3_INFO), bd_l81a.elf = the BDF (C-2 QMI BDF_DOWNLOAD, type 1), regdb.bin =
+# the regulatory database (C-2 QMI BDF_DOWNLOAD, type 4). The QCA6390 identity (17cb:1101) and the
+# `board_id == 0xFF` path in cnss2 are what select the `_l81a` board file name.
+wifi/amss20.bin   | tablet /vendor/firmware_mnt/image (HyperOS 2.0.10.0) | dd8d8355b368af77fefd25f7b8d5b66476a042427f98365242973f438577262e | QCA6390 AMSS+SBL (BHI/BHIe)
+wifi/m3.bin       | tablet /vendor/firmware_mnt/image (HyperOS 2.0.10.0) | 936a00c4eb759caa321af63946cb2541bafee19f9066ca1af5dbf94e164ba61b | QCA6390 M3 sensor image
+wifi/bd_l81a.elf  | tablet /vendor/firmware_mnt/image (HyperOS 2.0.10.0) | fc3100d41d81cf7ffc0cfe8cf80e3a4db2666fa433c75ab51c15df30da69896f | QCA6390 BDF (ELF, type 1)
+wifi/regdb.bin    | tablet /vendor/firmware_mnt/image (HyperOS 2.0.10.0) | 501b25c39f9a5962fc21eb40cee47ab607fa7034cc5349a85a148738b316c102 | QCA6390 regulatory DB (type 4)
+
+# CS35L41 quad-amp Halo DSP firmware, calibration & Qualcomm audio configs.
+# Kept untracked under package/drivers/Audio/firmware/ (gitignored); per-unit
+# impedance calibration cs35l41_cal_spk{1..4}.{bin,txt} comes from /mnt/vendor/persist/audio.
+audio/cs35l41/cs35l41-dsp1-spk-prot.wmfw | tablet /vendor/firmware (Android) | c11cb3e25825c673a955a3519370ad77fbcd8bcf68808e8e34140a70caefcec4 | CS35L41 Halo DSP speaker protection firmware
+audio/cs35l41/TL-cs35l41-dsp1-spk-prot.bin | tablet /vendor/firmware (Android) | 2dfc6bb5707d66e19e662964a476b64a5f52ad5456ad3f7f002dda3e9de6b226 | CS35L41 TL (3-0041) EQ/CSPL tuning
+audio/cs35l41/TR-cs35l41-dsp1-spk-prot.bin | tablet /vendor/firmware (Android) | 8c3c32c6ae0d51711809b539a7658e9bbe515fe0a4e866261840624f976ae8a2 | CS35L41 TR (3-0043) EQ/CSPL tuning
+audio/cs35l41/BL-cs35l41-dsp1-spk-prot.bin | tablet /vendor/firmware (Android) | c72e752a9b259c8bdfd92b718753bafd4fbe82427a8f26cc5fe48d7dcdbcc5e9 | CS35L41 BL (1-0041) EQ/CSPL tuning
+audio/cs35l41/BR-cs35l41-dsp1-spk-prot.bin | tablet /vendor/firmware (Android) | 4eadfb9bd8438416d0e1f92e4cc3290f49c6b8d277ba905efcfe6af9365d8b49 | CS35L41 BR (1-0040) EQ/CSPL tuning
+audio/cs35l41/cirrus.cfg | tablet /vendor/etc (Android) | 83277e4c0e0e06083ca7d7e527a206a8611dde55a5b5fb7e01859ac4349cdcaa | CS35L41 acoustic/thermal constants
+audio/config/mixer_paths_overlay_static.xml | tablet /vendor/etc (Android) | 0fe8793de2f6569b31c8d758ea5b046f86bc7e4a57c74f14a88d300851080291 | dagu mixer routing & mic/amp gain reference
+audio/config/audio_platform_info.xml | tablet /vendor/etc (Android) | 88d2993407423875b7f62132dc9cd8e4ff6c1a145b9c5bd532892e7ebbc367e5 | dagu ACDB device IDs & backend reference
+audio/acdbdata/adsp_avs_config.acdb | tablet /vendor/etc/acdbdata (Android) | 527d1188937738519c0375981fbe37016b35daecafc04cc669e1c1029c364ece | ADSP AMDB dynamic module registry
+audio/acdbdata/Forte/Forte_Speaker_cal.acdb | tablet /vendor/etc/acdbdata/Forte (Android) | 001884369a4dd6937719c4163e5b1e45f7c3d0fd7059474fe0681242e6777f0c | ADSP speaker/mic COPP topology & cal
+audio/acdbdata/Forte/Forte_Handset_cal.acdb | tablet /vendor/etc/acdbdata/Forte (Android) | 21445c802bbb24d8a4fa5bc5cab9954878a7587f6ce1c3788cf3b156e660c1c9 | ADSP handset/dual-mic COPP topology & cal
