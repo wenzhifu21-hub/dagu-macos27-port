@@ -93,7 +93,7 @@ jobs:
           p=Path('../device/board.toml'); s=p.read_text()
           s=s.replace('  "GopFramebuffer",\n','')
           s=s.replace('  "dagu/dagu-gop-display.py --with-presenter",\n','')
-          s=s.replace('  "dagu/dagu-make.py all",\n','  "dagu/dagu-make.py patches Common SysHook Board Qcom Power Performance Buttons Usb Backlight KeyStore Touch Sensors Audio Video Bluetooth Wifi Adreno650 SwPac UfsDisk",\n')
+          s=s.replace('  "dagu/dagu-make.py all",\n','  "dagu/dagu-make.py patches Common SysHook Board Qcom Power Performance Buttons Usb Backlight KeyStore Audio Video Bluetooth Wifi Adreno650 SwPac UfsDisk",\n')
           s=s.replace('  "kernel.embedded_components.VerifiedRoot",\n', '  "kernel.embedded_components.VerifiedRoot",\n  "kernel.embedded_components.GopFramebuffer",\n', 1)
           p.write_text(s)
           p=Path('../device/configs/dagu_macos_defconfig'); t=p.read_text()
