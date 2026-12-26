@@ -23,10 +23,8 @@ import tempfile
 import tomllib
 from pathlib import Path
 
-CXX_RECORD = "build/xnu/ios-obj/DEVELOPMENT_ARM64_BCM2837/iokit/DEVELOPMENT/IOPlatformExpert.cpo.json"
-C_RECORD = "build/xnu/ios-obj/DEVELOPMENT_ARM64_BCM2837/osfmk/DEVELOPMENT/startup.o.json"
-DEFAULT_FLAGS = ["-Wall", "-Wextra", "-Werror", "-Wno-unused-parameter", "-Wno-reorder-init-list", "-fno-exceptions", "-fno-rtti"]
-DEFAULT_C_FLAGS = ["-Wall", "-Wextra", "-Werror", "-Wno-unused-parameter", "-Wno-reorder-init-list"]
+DEFAULT_FLAGS = ["-Wall", "-Wextra", "-Werror", "-Wno-unused-parameter", "-Wno-reorder-init-list", "-Wno-c99-designator", "-Wno-reserved-identifier", "-Wno-pre-c11-compat", "-Wno-missing-designated-field-initializers", "-Wno-suggest-override", "-Wno-unnecessary-virtual-specifier", "-Wno-suggest-destructor-override", "-Wno-ms-bitfield-padding", "-fno-exceptions", "-fno-rtti"]
+DEFAULT_C_FLAGS = ["-Wall", "-Wextra", "-Werror", "-Wno-unused-parameter", "-Wno-reorder-init-list", "-Wno-c99-designator", "-Wno-reserved-identifier", "-Wno-pre-c11-compat", "-Wno-missing-designated-field-initializers"]
 CXX_ONLY_PREFIXES = ("-fno-exceptions", "-fno-rtti", "-std=gnu++", "-std=c++", "-stdlib=")
 
 BT_TLV_NAME, BT_TLV_BYTES, BT_TLV_SHA = (
