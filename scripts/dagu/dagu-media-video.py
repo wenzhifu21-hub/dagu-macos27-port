@@ -113,6 +113,10 @@ from pathlib import Path
 # the defines and the include paths come from, so the objects match the kernel's own conventions.
 CXX_RECORD = "build/xnu/ios-obj/DEVELOPMENT_ARM64_BCM2837/iokit/DEVELOPMENT/IOPlatformExpert.cpo.json"
 FLAGS = ["-Wall", "-Wextra", "-Werror", "-Wno-unused-parameter",
+         "-Wno-reorder-init-list", "-Wno-c99-designator", "-Wno-reserved-identifier",
+         "-Wno-pre-c11-compat", "-Wno-missing-designated-field-initializers",
+         "-Wno-suggest-override", "-Wno-unnecessary-virtual-specifier",
+         "-Wno-suggest-destructor-override", "-Wno-ms-bitfield-padding",
          "-fno-exceptions", "-fno-rtti"]
 
 ARCHIVE_NAME = "libVideo.a"
