@@ -3,7 +3,7 @@
 # Host tests: tests/SwPacTests.c and tests/SwPacPatcherTests.c (not part of the kernel archive).
 DEPS    := Common
 INCS    := $(TREE)/.cache/xnu-work/osfmk $(TREE)/.cache/xnu-work/pexpert
-SRCS    := PipaSwPacPatcher.cpp DaguSwPacBootstrap.cpp DaguVerifiedBlockStub.cpp
+SRCS    := PipaSwPacPatcher.cpp DaguSwPacBootstrap.cpp DaguVerifiedBlockStub.cpp DaguWeakProviderStubs.cpp
 STAGE_SRCS := PipaSwPac.cpp
 # Only the public ABI symbols are guaranteed to stay exported; add the other pipa_swpac_*
 # telemetry variables only when the runtime gate is being validated on a real boot.
