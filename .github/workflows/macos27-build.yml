@@ -44,7 +44,7 @@ jobs:
       - name: Attempt macOS27 kernel build
         working-directory: UniXNU
         run: |
-          set -x
+          set -xo pipefail
           python3 ./unixnu build kernel -D ../device --config ../device/unixnu.gha.toml --os macos-27 2>&1 | tee ../kernel-build.log
       - name: Upload build log
         if: always()

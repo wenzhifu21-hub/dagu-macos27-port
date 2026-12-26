@@ -198,6 +198,12 @@ CONFIG_XNU_SHENG_PMGR=n
 # with software emulation; HAS_SW_PAC is derived from this config.
 CONFIG_XNU_SW_PAC=y
 
+# GitHub macOS runner first build: XNU_NATIVE_VIRTIO_BLOCK (inherited from dagu iPadOS)
+# requires XNU_NATIVE_AES=1 in the current build-xnu-4k-baseline.sh preflight.
+# CRYPTO_BOOTSTRAP=prelinked + SOURCE_CORECRYPTO14=y are already set by dagu,
+# and build-software-aes-bindings.py already produces build/software-aes/libSoftwareAES.a.
+CONFIG_XNU_NATIVE_AES=y
+
 # Both upstream macOS 27.3 recipes (pipa and sheng) set these two for arm64e:
 # the board archive list is built by the UniXNU archive path, and the kernel
 # emits chained fixups. The old dagu iPhone/iPadOS defconfig did not need them.
