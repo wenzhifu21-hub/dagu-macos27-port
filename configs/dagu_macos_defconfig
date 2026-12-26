@@ -33,8 +33,9 @@ CONFIG_XNU_DT_PANIC_REGION=y
 # path. It stays =y because CONFIG_XNU_NATIVE_VIRTIO_BLOCK=y force-loads libVirtioMmioBlock.a, whose
 # NativeVirtioBlock references the _vr_* / _verified_root_* symbol set (measured: link fails with 7
 # undefined symbols when it is =n). Turning this off requires turning virtio block off first.
-# Re-enabled: macOS owner helpers still call native_verified_block_*. Only VirtioBlock is opted out.
-CONFIG_XNU_VERIFIED_ROOT_PROBE=y
+# macOS single-APFS: VerifiedRoot assets are not available; also disable the
+# boot-manifest/app-cryptex owner blocks that reference native_verified_block_*.
+CONFIG_XNU_VERIFIED_ROOT_PROBE=n
 CONFIG_XNU_OWNER_ROOT_AUDIT=y
 CONFIG_XNU_OWNER_ROOT_TRUST=y
 
@@ -63,7 +64,7 @@ CONFIG_XNU_EXTRA_CFLAGS="-Wno-reserved-identifier -Wno-pre-c11-compat -Wno-missi
 CONFIG_XNU_OWNER_CACHE_MOUNT=y
 CONFIG_XNU_OWNER_CACHE_STARTUP=y
 CONFIG_XNU_OWNER_UNION_SYSTEMOS=n
-CONFIG_XNU_OWNER_BOOT_MANIFEST=y
+CONFIG_XNU_OWNER_BOOT_MANIFEST=n
 # Owner Data: mount the packed scratch seed as /private/var through RamBlock. The
 # UUID is the APFS volume UUID inside UniXNU/.cache/firmware/data-21H461.dbr
 # (volume "Data"); rebuild the seed -> measure it again.

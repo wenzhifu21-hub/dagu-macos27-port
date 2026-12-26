@@ -217,7 +217,6 @@ archives = [
   "component:SoftwareAES",
   "build-software-aes-bindings.py",
   "component:RamBlock",
-  "build-verified-root-probe.py --component os --include-systemos",
   "build-libpthread-kernel.py",
   "component:AppleKeyStoreState",
   "dagu/dagu-gop-display.py --with-presenter",
@@ -232,9 +231,18 @@ include = [
   "XnuPrelink",
   "DarwinBoot",
   "RamBlock",
-  "VerifiedRoot",
   "GopFramebuffer",
   "AppleKeyStoreState",
+]
+
+# macOS single-APFS: VerifiedRoot is not buildable here (needs verified policy assets),
+# and the official macOS multi-volume owner paths must not reference it. Remove both
+# the embedded mapping and the App cryptex volume identity that would compile them.
+[os_overrides."macos-27.3-26C5035r"]
+remove = [
+  "kernel.embedded_components.VerifiedRoot",
+  "root.app_volume_uuid",
+  "root.app_image_sha256",
 ]
 
 [adt.chosen.u32]
