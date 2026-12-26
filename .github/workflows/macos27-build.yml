@@ -98,6 +98,8 @@ jobs:
           p.write_text(s)
           p=Path('../device/configs/dagu_macos_defconfig'); t=p.read_text()
           t=t.replace('CONFIG_XNU_NATIVE_LEGACY_DISPLAY=y','CONFIG_XNU_NATIVE_LEGACY_DISPLAY=n')
+          t=t.replace('-Wl,-force_load,{tree}/build/dagu/libTouch.a ', '')
+          t=t.replace('-Wl,-force_load,{tree}/build/dagu/libSensors.a ', '')
           p.write_text(t)
           PY
           python3 ./unixnu defconfig dagu_macos_defconfig -D ../device --config ../device/unixnu.gha.toml --os macos-27
