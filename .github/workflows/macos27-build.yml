@@ -5,7 +5,7 @@ on:
 
 jobs:
   kernel:
-    runs-on: macos-latest
+    runs-on: macos-26-intel
     timeout-minutes: 90
     steps:
       - name: Checkout dagu device repo
