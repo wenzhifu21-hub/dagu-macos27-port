@@ -44,14 +44,14 @@ def main() -> None:
     local = [REPO / 'patches/xnu-12377' / n for n in ('soc-series','series','swpac-series','storage-series')]
     for p in [arch, osx, *local]:
         if not p.is_file(): fail(f'missing series {p}')
-    counts = [len(read_series(arch)), 2, len(read_series(osx)), 1, 14, 1]
+    counts = [len(read_series(arch)), 2, len(read_series(osx)), 1, 14, 2]
     if counts[0] != 98: fail(f'arch series count is {counts[0]}, expected 98')
     if counts[2] != 77: fail(f'macos os series count is {counts[2]}, expected 77')
     for p in local:
         for e in read_series(p):
             if ':' not in e and not (p.parent / e).is_file(): fail(f'local patch missing: {e}')
     total = sum(counts)
-    if total != 193: fail(f'patch total is {total}, expected 193')
+    if total != 194: fail(f'patch total is {total}, expected 194')
     df = (REPO / 'configs/dagu_macos_defconfig').read_text(encoding='utf-8')
     for key in ('CONFIG_XNU_SW_PAC=y','CONFIG_XNU_BUILD_ARCHIVES=y','CONFIG_XNU_KERNEL_CHAINED_FIXUPS=y'):
         if key not in df: fail(f'{key} missing from dagu_macos_defconfig')
@@ -67,6 +67,6 @@ def main() -> None:
     files = [arch, osx, *local]
     for p in files: p.read_bytes().decode('utf-8')
     print(f'PASS macOS static gate: {total} patches; config flags, SwPac wiring, series order and UTF-8 checked')
-    print(f'  arch={counts[0]} soc=2 os={counts[2]} device=1 swpac=14 storage=1')
+    print(f'  arch={counts[0]} soc=2 os={counts[2]} device=1 swpac=14 storage=2')
 
 if __name__ == '__main__': main()

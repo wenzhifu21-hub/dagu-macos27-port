@@ -4,3 +4,4 @@
 # - native_owner_macos_data_prepare now selects dagu's UFS Data volume for XNU_DAGU_SINGLE_APFS
 # WARNING: static patch application only; the new macOS owner-volume window logic is not hardware-validated.
 dagu-macos27-storage-stage3.patch
+dagu-macos27-stack-shift.patch
