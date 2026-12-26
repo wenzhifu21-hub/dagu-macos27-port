@@ -1,0 +1,55 @@
+name: macOS 27 kernel build
+
+on:
+  workflow_dispatch:
+
+jobs:
+  kernel:
+    runs-on: macos-latest
+    timeout-minutes: 90
+    steps:
+      - name: Checkout dagu device repo
+        uses: actions/checkout@v4
+        with:
+          path: device
+      - name: Checkout official UniXNU at ccd2dc1
+        uses: actions/checkout@v4
+        with:
+          repository: UniXNU/UniXNU
+          ref: ccd2dc1b4e25d518e007812f39ce375164c8cebe
+          path: UniXNU
+          submodules: recursive
+          fetch-depth: 1
+      - name: Checkout uefi-dagu
+        uses: actions/checkout@v4
+        with:
+          repository: hysonli1/UniXNU-uefi-dagu
+          ref: dbfb86c09ec2
+          path: uefi-dagu
+          fetch-depth: 1
+      - name: Defconfig and fetch
+        working-directory: UniXNU
+        run: |
+          set -x
+          python3 --version
+          xcodebuild -version
+          python3 ./unixnu defconfig dagu_macos_defconfig -D ../device --config ../device/unixnu.gha.toml --os macos-27
+          python3 ./unixnu fetch -D ../device --config ../device/unixnu.gha.toml --os macos-27
+      - name: IPSW info and fetch
+        working-directory: UniXNU
+        run: |
+          set -x
+          python3 ./unixnu ipsw info -D ../device --config ../device/unixnu.gha.toml --os macos-27
+          python3 ./unixnu ipsw fetch -D ../device --config ../device/unixnu.gha.toml --os macos-27
+      - name: Attempt macOS27 kernel build
+        working-directory: UniXNU
+        run: |
+          set -x
+          python3 ./unixnu build kernel -D ../device --config ../device/unixnu.gha.toml --os macos-27 2>&1 | tee ../kernel-build.log
+      - name: Upload build log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: kernel-build-log
+          path: kernel-build.log
+          if-no-files-found: ignore

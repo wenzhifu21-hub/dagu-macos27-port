@@ -1,0 +1,6 @@
+[build]
+out = "out"
+target = "RELEASE"
+uefi = "../uefi-dagu"
+dtb = "../uefi-dagu/Resources/DTBs/dagu.dtb"
+jobs = 3
