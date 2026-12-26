@@ -49,70 +49,9 @@ index 25f40bbb866f217a0bf705111b1192fcc0f128a8..67d6d1520c155b7c0fe3faca7804f41a
  #endif
  			if (autherr && !owner_authorized) {
 diff --git a/bsd/kern/kern_exec.c b/bsd/kern/kern_exec.c
-index c5d0617f90272e7457e5a0e4cd6e7cc54cd373d8..13d4f0f8fed83429118778bfce58a1cb5453f4f0 100644
+index c5d0617f90272e7457e5a0e4cd6e7cc54cd373d8..46e348a96229fd1573c35c63e81e7b62a5d9ab85 100644
 --- a/bsd/kern/kern_exec.c
 +++ b/bsd/kern/kern_exec.c
-@@ -1419,34 +1419,34 @@ imgact_setup_has_checked_allocations_entitlement(struct image_params *imgp, load
-  * process is summarized here.
-  * For Rosetta binaries, only posix_spawn flags are supported.
-  *
-- *  â”Œâ”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”                               â”Œâ”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”
-- *  â”‚  Inheritance   â”‚       â”Œâ”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”       â”‚ Configure MTE â”‚
-- *  â”‚    enabled?    â”œâ”€YESâ”€â”€â–¶â”‚  Enable MTE   â”‚â”€â”€â”€â”€â”€â”€â–¶â”‚   mirroring   â”‚
-- *  â””â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”¬â”€â”€â”€â”€â”€â”˜       â””â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”˜       â”‚ parent state  â”‚
-- *             â”‚                                     â””â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”˜
-+ *  â”Œâ”€â”?â”?â”?â”?â”?â”?â”?â”?â”?â”?â”?â”?â”?â”?â”?â”?                               â”Œâ”€â”?â”?â”?â”?â”?â”?â”?â”?â”?â”?â”?â”?â”?â”?â”?
-+ *  â”?  Inheritance   â”?       â”Œâ”€â”?â”?â”?â”?â”?â”?â”?â”?â”?â”?â”?â”?â”?â”?â”?       â”? Configure MTE â”?
-+ *  â”?    enabled?    â”œâ”€YESâ”?â”?â–¶â”‚  Enable MTE   â”‚â”€â”?â”?â”?â”?â”?â–¶â”‚   mirroring   â”?
-+ *  â””â”€â”?â”?â”?â”?â”?â”?â”?â”?â”?â”?â”?â”?â”?â”?â”?â”?       â””â”€â”?â”?â”?â”?â”?â”?â”?â”?â”?â”?â”?â”?â”?â”?â”?       â”? parent state  â”?
-+ *             â”?                                     â””â”€â”?â”?â”?â”?â”?â”?â”?â”?â”?â”?â”?â”?â”?â”?â”?
-  *            NO
-- *             â”‚
-- *             â”‚      â”Œâ”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”
-- *             â””â”€â”€â”€â”€â”€â–¶â”‚posix_spawn explicit enable? â”‚
-- *                    â””â”€â”€â”¬â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”¬â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”˜
-- *                       â”‚             â”‚
-- *                       â”‚             â”‚
-+ *             â”?
-+ *             â”?      â”Œâ”€â”?â”?â”?â”?â”?â”?â”?â”?â”?â”?â”?â”?â”?â”?â”?â”?â”?â”?â”?â”?â”?â”?â”?â”?â”?â”?â”?â”?â”?
-+ *             â””â”€â”?â”?â”?â”?â–¶â”‚posix_spawn explicit enable? â”?
-+ *                    â””â”€â”?â”?â”?â”?â”?â”?â”?â”?â”?â”?â”?â”?â”?â”?â”?â”?â”?â”?â”?â”?â”?â”?â”?â”?â”?â”?â”?â”?â”?
-+ *                       â”?             â”?
-+ *                       â”?             â”?
-  *                     YES            NO
-- *                       â”‚             â”‚   â”Œâ”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”
-- * â”Œâ”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”     â”‚             â””â”€â”€â–¶â”‚ hardened-process entitlement or  â”‚
-- * â”‚  Enable MTE   â”‚â—€â”€â”€â”€â”€â”˜                 â”‚   (1p && DriverKit entitlement)? â”‚
-- * â””â”€â”€â”€â”€â”€â”€â”€â”¬â”€â”€â”€â”€â”€â”€â”€â”˜                       â””â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”¬â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”¬â”€â”€â”€â”€â”€â”€â”€â”€â”˜
-- *         â”‚                                          YES            NO
-- * â”Œâ”€â”€â”€â”€â”€â”€â”€â–¼â”€â”€â”€â”€â”€â”€â”€â”                                   â”‚             â”‚
-- * â”‚ Configure MTE â”‚                        â”Œâ”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â–¼â”€â”€â”€â”€â”   â”Œâ”€â”€â”€â”€â–¼â”€â”€â”€â”€â”€â”€â”€â”€â”€â”
-- * â”‚    through    â”‚                        â”‚  Enable MTE   â”‚   â”‚ Disable MTE  â”‚
-- * â”‚  posix_spawn  â”‚                        â””â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”¬â”€â”€â”€â”€â”˜   â””â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”˜
-- * â”‚     flags     â”‚                                   â”‚
-- * â””â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”˜                        â”Œâ”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â–¼â”€â”€â”€â”€â”
-- *                                          â”‚ Configure MTE â”‚
-- *                                          â”‚    through    â”‚
-- *                                          â”‚ entitlements  â”‚
-- *                                          â””â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”˜
-+ *                       â”?             â”?   â”Œâ”€â”?â”?â”?â”?â”?â”?â”?â”?â”?â”?â”?â”?â”?â”?â”?â”?â”?â”?â”?â”?â”?â”?â”?â”?â”?â”?â”?â”?â”?â”?â”?â”?â”?â”?
-+ * â”Œâ”€â”?â”?â”?â”?â”?â”?â”?â”?â”?â”?â”?â”?â”?â”?â”?     â”?             â””â”€â”?â–¶â”‚ hardened-process entitlement or  â”?
-+ * â”?  Enable MTE   â”‚â—€â”?â”?â”?â”?â”?                 â”?   (1p && DriverKit entitlement)? â”?
-+ * â””â”€â”?â”?â”?â”?â”?â”?â”?â”?â”?â”?â”?â”?â”?â”?â”?                       â””â”€â”?â”?â”?â”?â”?â”?â”?â”?â”?â”?â”?â”?â”?â”?â”?â”?â”?â”?â”?â”?â”?â”?â”?â”?â”?â”?â”?â”?â”?â”?â”?â”?â”?â”?
-+ *         â”?                                          YES            NO
-+ * â”Œâ”€â”?â”?â”?â”?â”?â”?â–¼â”€â”?â”?â”?â”?â”?â”?â”?                                   â”?             â”?
-+ * â”? Configure MTE â”?                        â”Œâ”€â”?â”?â”?â”?â”?â”?â”?â”?â”?â–¼â”€â”?â”?â”?â”?   â”Œâ”€â”?â”?â”?â–¼â”€â”?â”?â”?â”?â”?â”?â”?â”?â”?
-+ * â”?    through    â”?                        â”?  Enable MTE   â”?   â”? Disable MTE  â”?
-+ * â”?  posix_spawn  â”?                        â””â”€â”?â”?â”?â”?â”?â”?â”?â”?â”?â”?â”?â”?â”?â”?â”?   â””â”€â”?â”?â”?â”?â”?â”?â”?â”?â”?â”?â”?â”?â”?â”?
-+ * â”?     flags     â”?                                   â”?
-+ * â””â”€â”?â”?â”?â”?â”?â”?â”?â”?â”?â”?â”?â”?â”?â”?â”?                        â”Œâ”€â”?â”?â”?â”?â”?â”?â”?â”?â”?â–¼â”€â”?â”?â”?â”?
-+ *                                          â”? Configure MTE â”?
-+ *                                          â”?    through    â”?
-+ *                                          â”? entitlements  â”?
-+ *                                          â””â”€â”?â”?â”?â”?â”?â”?â”?â”?â”?â”?â”?â”?â”?â”?â”?
-  *
-  *
-  * The above algorithm covers the decision of enabling checked-allocations but doesn't
 @@ -8340,6 +8340,32 @@ native_owner_cache_checkpoint(int status, int authorized)
  static int
  native_owner_cache_prepare(proc_t p, user_addr_t scratch, user_addr_t *envp)
@@ -236,6 +175,15 @@ index c5d0617f90272e7457e5a0e4cd6e7cc54cd373d8..13d4f0f8fed83429118778bfce58a1cb
  	/* The typed provider supplies logical seed identity for both dense and
  	 * sparse media. A sparse disk has no contiguous logical-byte address. */
  	if (!native_ram_block_volume_seed(XNU_OWNER_DATA_VOLUME_UUID, &device, device_path,
+@@ -9682,7 +9755,7 @@ done:
+ }
+ #endif
+ 
+-#if defined(XNU_OWNER_DATA_MOUNT) && XNU_OWNER_DATA_MOUNT && defined(XNU_TARGET_OS_OSX) && XNU_TARGET_OS_OSX
++#if ((defined(XNU_OWNER_DATA_MOUNT) && XNU_OWNER_DATA_MOUNT) || (defined(XNU_DAGU_SINGLE_APFS) && XNU_DAGU_SINGLE_APFS)) && defined(XNU_TARGET_OS_OSX) && XNU_TARGET_OS_OSX
+ #if !CONFIG_FIRMLINKS
+ #error The macOS Data volume needs firmlinks
+ #endif
 @@ -10752,7 +10825,18 @@ native_owner_macos_data_prepare(proc_t p, user_addr_t scratch)
  	int error = EINVAL;
  	vnode_t data_root = NULLVP;
