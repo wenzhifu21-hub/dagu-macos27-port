@@ -64,3 +64,10 @@ macOS 26.7.3 (25G342), Xcode 26.6, iOS SDK 26.5, macOS SDK 26.5, clang 21.0, Pyt
 - Merged all fileset symtabs (207,442 defined symbols); `___cxa_pure_virtual` exists at 0xfffffff008645f20 (calc from run; verify uses it). With the new Legacy constants, `verify()` fails immediately at decode_vptr(LEGACY_CTOR+0x0c): `not an OSMetaClass constructor header`. The macOS 27.3 constructor bytes are 5f2403d5... (different from 21H461).
 - `__ZTV25IOMobileFramebufferLegacy` is at 0xfffffff0086232b8. Its first two slots are null (old audit required all 358 non-null); the 24 zero bytes after 358 entries check fails too. The vtable slot count/layout changed. SERVICE ctor/dtor: `IOServiceC2EPK11OSMetaClass` 0xfffffff00c20c6ac, `IOServiceD2Ev` 0xfffffff00c20c714.
 - Conclusion: dagu-gop-display's whole iPadOS 17/21H461 anchor audit (Legacy vtable 358, HID 207-slot anchors/extra, ALS anchors, signature bytes, pure-slot list) must be re-derived for 26C5035r fileset, not merely renumbered. Pipa's macOS27 build-gop-legacy-display.py uses candidate-derived symbol bindings and a 483-slot NativeLegacyDisplay vtable; adapting it is a possible direction but it has its own large reference candidates not present here. No new CI run dispatched after this finding.
+
+
+## 19:15 CST — macOS 27.3 Legacy vtable shape
+
+- `__ZTV25IOMobileFramebufferLegacy` 0xfffffff0086232b8 -> next symbol 0xfffffff0086241e8, so vtable payload = (0xf30-16)/8 = **484 slots** (old LEGACY_SLOTS=358 is wrong).
+- Slots [0,1] are null; the remaining 482 slots are nonzero and appear PAC-signed (top bits 0x8011...), so old `slot == ___cxa_pure_virtual` raw comparison finds 0 abstract slots (old compare also didn't mask PAC). No 24 zero bytes after slot 484 (the MetaClass vtable follows).
+- Constructors/vtable/abstract classification all changed => a real macOS 27.3 compatibility ABI audit is needed. This is independent of Stage A kernel build, which remains successful.
