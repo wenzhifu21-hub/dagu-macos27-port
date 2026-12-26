@@ -56,7 +56,7 @@ jobs:
           p=Path('../device/board.toml'); s=p.read_text()
           s=s.replace('  "GopFramebuffer",\n','')
           s=s.replace('  "dagu/dagu-gop-display.py --with-presenter",\n','')
-          s += '\n[os_overrides."macos-27.3-26C5035r"]\nremove = ["kernel.embedded_components.GopFramebuffer"]\n'
+          s=s.replace('  "kernel.embedded_components.VerifiedRoot",\n', '  "kernel.embedded_components.VerifiedRoot",\n  "kernel.embedded_components.GopFramebuffer",\n', 1)
           p.write_text(s)
           p=Path('../device/configs/dagu_macos_defconfig'); t=p.read_text()
           t=t.replace('CONFIG_XNU_NATIVE_LEGACY_DISPLAY=y','CONFIG_XNU_NATIVE_LEGACY_DISPLAY=n')
