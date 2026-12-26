@@ -71,3 +71,8 @@ macOS 26.7.3 (25G342), Xcode 26.6, iOS SDK 26.5, macOS SDK 26.5, clang 21.0, Pyt
 - `__ZTV25IOMobileFramebufferLegacy` 0xfffffff0086232b8 -> next symbol 0xfffffff0086241e8, so vtable payload = (0xf30-16)/8 = **484 slots** (old LEGACY_SLOTS=358 is wrong).
 - Slots [0,1] are null; the remaining 482 slots are nonzero and appear PAC-signed (top bits 0x8011...), so old `slot == ___cxa_pure_virtual` raw comparison finds 0 abstract slots (old compare also didn't mask PAC). No 24 zero bytes after slot 484 (the MetaClass vtable follows).
 - Constructors/vtable/abstract classification all changed => a real macOS 27.3 compatibility ABI audit is needed. This is independent of Stage A kernel build, which remains successful.
+
+
+## 19:20 CST — artifact/run hash correction
+
+- Run 51930797604 reported kernel.macho sha256 aa7683d5...; the artifact uploaded by the repeat run 51934368692 is 154,599,424 B and has sha256 4d7feb38293795bf463d6fe443e13a82ebdd0060f09e8cb55adb02c94ac97697 (both from the same source; build is not bit-reproducible across runners). All local fileset/vtable analysis used the 4d7f artifact. README_FOR_CODEX.md in the handoff zip has the corrected hash.
