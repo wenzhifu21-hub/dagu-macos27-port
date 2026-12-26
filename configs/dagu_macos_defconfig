@@ -64,7 +64,9 @@ CONFIG_XNU_EXTRA_CFLAGS="-Wno-reserved-identifier -Wno-pre-c11-compat -Wno-missi
 CONFIG_XNU_OWNER_CACHE_MOUNT=y
 CONFIG_XNU_OWNER_CACHE_STARTUP=y
 CONFIG_XNU_OWNER_UNION_SYSTEMOS=n
-CONFIG_XNU_OWNER_BOOT_MANIFEST=n
+# Keep y so IOKitBSDInit's boot-manifest block still compiles; the single
+# VerifiedRoot symbol it needs is provided by a failure-returning stub in SwPac.
+CONFIG_XNU_OWNER_BOOT_MANIFEST=y
 # Owner Data: mount the packed scratch seed as /private/var through RamBlock. The
 # UUID is the APFS volume UUID inside UniXNU/.cache/firmware/data-21H461.dbr
 # (volume "Data"); rebuild the seed -> measure it again.
