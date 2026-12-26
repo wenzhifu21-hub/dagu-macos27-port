@@ -39,3 +39,27 @@ __attribute__((weak)) long nw_wifi_stop(void) { return -1; }
 __attribute__((weak)) long nw_wifi_tx_packet(void) { return -1; }
 __attribute__((weak)) long nw_wifi_wait_ms(void) { return -1; }
 }
+
+/* Second wave exposed after the first weak providers were added. The IOAcceleratorES
+ * names use their Itanium asm labels because the template class comes from IOKit. */
+extern "C" {
+__attribute__((weak)) volatile unsigned long arm64_platform_idle_enter_hook = 0;
+__attribute__((weak)) volatile unsigned long arm64_platform_idle_resume_hook = 0;
+__attribute__((weak)) long dagu_hid_button_send(void) { return -1; }
+__attribute__((weak)) long dagu_sensors_handle_command(void) { return -1; }
+__attribute__((weak)) long dagu_sensors_probe(void) { return -1; }
+__attribute__((weak)) long dagu_touch_probe(void) { return -1; }
+__attribute__((weak)) void native_aks_call_detail(void) {}
+__attribute__((weak)) void native_aks_per_user_not_found(void) {}
+__attribute__((weak)) void native_aks_soft_screen_lock(void) {}
+long dagu_ioaccel_meta_stub(void) __asm__("__ZN15IOAcceleratorES10gMetaClassE");
+__attribute__((weak)) long dagu_ioaccel_meta_stub(void) { return 0; }
+long dagu_ioaccel_c1_stub(void) __asm__("__ZN15IOAcceleratorESC1EPK11OSMetaClass");
+__attribute__((weak)) long dagu_ioaccel_c1_stub(void) { return 0; }
+long dagu_ioaccel_c2_stub(void) __asm__("__ZN15IOAcceleratorESC2EPK11OSMetaClass");
+__attribute__((weak)) long dagu_ioaccel_c2_stub(void) { return 0; }
+long dagu_ioaccel_d1_stub(void) __asm__("__ZN15IOAcceleratorESD1Ev");
+__attribute__((weak)) long dagu_ioaccel_d1_stub(void) { return 0; }
+long dagu_ioaccel_d2_stub(void) __asm__("__ZN15IOAcceleratorESD2Ev");
+__attribute__((weak)) long dagu_ioaccel_d2_stub(void) { return 0; }
+}
