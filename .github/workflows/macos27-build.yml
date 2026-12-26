@@ -24,7 +24,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: hysonli1/UniXNU-uefi-dagu
-          ref: dbfb86c09ec2
+          ref: main
           path: uefi-dagu
           fetch-depth: 1
       - name: Defconfig and fetch
