@@ -32,3 +32,12 @@ macOS 26.7.3 (25G342), Xcode 26.6, iOS SDK 26.5, macOS SDK 26.5, clang 21.0, Pyt
 4. `payload.runtime`、kernel_args、ADT 等 board runtime 仍未接。
 
 最新 build run: 51886610023 (failure); commit 8ee1629 / main。
+
+## 后续 CI 迭代（截至 13:35 CST）
+
+- 对 `NativeVirtioBlock` 继续 opt-out；`VerifiedRoot` 尝试重启用后卡在 `build-verified-root-probe.py` 缺 `build/verified-root-os/verification.json`（需要不在仓库的 verified policy 资产），所以又 opt-out；同时移除 root.app_volume_uuid/app_image_sha256，去掉 app-cryptex 的 native_verified_block 引用。
+- 保留 `CONFIG_XNU_OWNER_BOOT_MANIFEST=y`，在 `package/drivers/SwPac/DaguVerifiedBlockStub.cpp` 为 `native_verified_block_manifest_sha384` 提供失败返回的 stub（仅此一符号）。
+- 两段构建：Stage A 临时去掉 GopFramebuffer/legacy display 生成 candidate（workflow 用字符串改造 board 并加入现有 remove 列表）；Stage B 恢复 display 重 build。修过 board overrides 重复表的错误。
+- 缺 Adreno650 firmware：workflow 下载 Debian `firmware-qcom-soc_20261019-1_all.deb`，解出并校验 gmu/sqe/zap 放 firmware/（`a650_zap.elf` 暂时用公共 .mbn）；`llvm@20` 预装路径用 `LLVM_OBJCOPY` + PATH；移除慢的 brew install llvm。
+- dagu-cc 编译 XNU 12377 headers 的 -Werror 警告：加入 `-Wno-reorder-init-list -Wno-c99-designator -Wno-reserved-identifier -Wno-pre-c11-compat -Wno-missing-designated-field-initializers -Wno-suggest-override -Wno-unnecessary-virtual-specifier -Wno-suggest-destructor-override -Wno-ms-bitfield-padding`。有一次编辑误删 `CXX_RECORD`/`C_RECORD` 定义，已 restore。
+- 目前最新 run `51903027800`（commit 10492fd）在跑 Stage A（`dagu-make all` 模块编译中）。
