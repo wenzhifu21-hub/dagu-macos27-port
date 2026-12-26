@@ -30,6 +30,8 @@
 
 ## 已过验证（宿主机，无 Xcode）
 
+- `python -X utf8 porting/macos27/check_macos_static.py` → PASS（193 patch/顺序/关键 config/SwPac 接线/UTF-8）；
+
 - `unixnu defconfig --os macos-27 dagu_macos_defconfig` → exit 0；生成 `.config` 含 SW_PAC 等；
 - `unixnu status --os macos-27` → exit 0，193 个 patch；
 - `unixnu release --check --no-deps --os macos-27` → exit 0，`check done: 193 patches`；
