@@ -1,0 +1,31 @@
+name: macOS 27 build probe
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ main ]
+
+jobs:
+  probe:
+    runs-on: macos-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Report runner environment
+        run: |
+          set -x
+          sw_vers
+          uname -a
+          xcodebuild -version
+          xcode-select -p
+          ls -d /Applications/Xcode*.app 2>/dev/null || true
+          xcodebuild -showsdks || true
+          clang --version || true
+          which python3 || true
+          python3 --version || true
+          which make ninja cmake lld unifdef lzfse || true
+          make --version | head -1 || true
+          sysctl -n hw.ncpu hw.memsize
+          df -h .
+          git --version
+          git submodule status || true
