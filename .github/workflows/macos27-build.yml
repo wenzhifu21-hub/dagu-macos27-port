@@ -45,8 +45,10 @@ jobs:
         working-directory: UniXNU
         run: |
           set -euo pipefail
-          HOMEBREW_NO_AUTO_UPDATE=1 brew install llvm
-          echo "LLVM_OBJCOPY=$(brew --prefix llvm)/bin/llvm-objcopy" >> "$GITHUB_ENV"
+          LLVM_DIR="$(brew --prefix llvm@20)"
+          test -x "$LLVM_DIR/bin/llvm-objcopy"
+          echo "$LLVM_DIR/bin" >> "$GITHUB_PATH"
+          echo "LLVM_OBJCOPY=$LLVM_DIR/bin/llvm-objcopy" >> "$GITHUB_ENV"
           python3 - <<'PY'
           import hashlib, io, tarfile, urllib.request
           from pathlib import Path
