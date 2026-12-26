@@ -36,7 +36,8 @@ extern "C" VOID dagu_video_module_init(VOID) __attribute__((weak_import));
  * VFS init, before DaguBoardInit's L3 services, so arm64e SW-PAC trap hooks and
  * the trap-once patcher are armed before the peripheral services wake. */
 extern "C" VOID pipa_swpac_patcher_init(VOID) __attribute__((weak_import));
-extern "C" VOID pipa_swpac_probe(VOID) __attribute__((weak_import));
+/* Registers PipaSwPac's OSMetaClass (staged ctor), then calls pipa_swpac_probe(). */
+extern "C" VOID dagu_swpac_probe_and_init(VOID) __attribute__((weak_import));
 #endif
 
 namespace {
@@ -164,8 +165,8 @@ extern "C" VOID dagu_board_init_run_bsd(VOID)
     if (pipa_swpac_patcher_init) {
         pipa_swpac_patcher_init();
     }
-    if (pipa_swpac_probe) {
-        pipa_swpac_probe();
+    if (dagu_swpac_probe_and_init) {
+        dagu_swpac_probe_and_init();
     }
 #endif
     dagu_board_init_register_all();
