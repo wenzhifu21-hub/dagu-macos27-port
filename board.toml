@@ -205,6 +205,38 @@ patch_series = [
   "device:patches/xnu-12377/swpac-series",
   "device:patches/xnu-12377/storage-series",
 ]
+# macOS 27.3 build-only opt-out: NativeVirtioBlock's xnu-10063-era API does not
+# compile against xnu-12377, and dagu's single-APFS path does not consume VerifiedRoot.
+# Remove both the component and its archive recipe, and drop the VerifiedRoot
+# embedded_components entry in the parent override below.
+archives = [
+  "build-corecrypto-14.py",
+  "build-corecrypto-14.py --namespace",
+  "component:ArmDTPlatform",
+  "component:ArmCpu",
+  "component:SoftwareAES",
+  "build-software-aes-bindings.py",
+  "component:RamBlock",
+  "build-libpthread-kernel.py",
+  "component:AppleKeyStoreState",
+  "dagu/dagu-gop-display.py --with-presenter",
+  "dagu/dagu-make.py all",
+]
+
+[os_overrides."macos-27.3-26C5035r".components]
+include = [
+  "ArmDTPlatform",
+  "ArmCpu",
+  "SoftwareAES",
+  "XnuPrelink",
+  "DarwinBoot",
+  "RamBlock",
+  "GopFramebuffer",
+  "AppleKeyStoreState",
+]
+
+[os_overrides."macos-27.3-26C5035r"]
+remove = ["kernel.embedded_components.VerifiedRoot"]
 
 [adt.chosen.u32]
 "certificate-production-status"  = 0
