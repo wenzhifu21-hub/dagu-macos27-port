@@ -41,10 +41,37 @@ jobs:
           set -x
           python3 ./unixnu ipsw info -D ../device --config ../device/unixnu.gha.toml --os macos-27
           python3 ./unixnu ipsw fetch -D ../device --config ../device/unixnu.gha.toml --os macos-27
-      - name: Attempt macOS27 kernel build
+      # Bootstrap workaround: the first XNU pass fails to link before archives exist, so the
+      # anchor-verifying dagu-gop-display.py has no kernel candidate. Stage A temporarily
+      # removes GopFramebuffer and legacy display, builds all other archives and links a
+      # candidate; Stage B restores display and rebuilds using the candidate.
+      - name: Bootstrap candidate without legacy display (Stage A)
         working-directory: UniXNU
         run: |
-          set -xo pipefail
+          set -eo pipefail
+          cp ../device/board.toml /tmp/dagu-board.orig.toml
+          cp ../device/configs/dagu_macos_defconfig /tmp/dagu-macos.orig.defconfig
+          python3 - <<'PY'
+          from pathlib import Path
+          p=Path('../device/board.toml'); s=p.read_text()
+          s=s.replace('  "GopFramebuffer",\n','')
+          s=s.replace('  "dagu/dagu-gop-display.py --with-presenter",\n','')
+          s += '\n[os_overrides."macos-27.3-26C5035r"]\nremove = ["kernel.embedded_components.GopFramebuffer"]\n'
+          p.write_text(s)
+          p=Path('../device/configs/dagu_macos_defconfig'); t=p.read_text()
+          t=t.replace('CONFIG_XNU_NATIVE_LEGACY_DISPLAY=y','CONFIG_XNU_NATIVE_LEGACY_DISPLAY=n')
+          p.write_text(t)
+          PY
+          python3 ./unixnu defconfig dagu_macos_defconfig -D ../device --config ../device/unixnu.gha.toml --os macos-27
+          python3 ./unixnu build kernel -D ../device --config ../device/unixnu.gha.toml --os macos-27 2>&1 | tee ../kernel-build.log
+      - name: Restore legacy display and final build (Stage B)
+        if: success()
+        working-directory: UniXNU
+        run: |
+          set -eo pipefail
+          cp /tmp/dagu-board.orig.toml ../device/board.toml
+          cp /tmp/dagu-macos.orig.defconfig ../device/configs/dagu_macos_defconfig
+          python3 ./unixnu defconfig dagu_macos_defconfig -D ../device --config ../device/unixnu.gha.toml --os macos-27
           python3 ./unixnu build kernel -D ../device --config ../device/unixnu.gha.toml --os macos-27 2>&1 | tee ../kernel-build.log
       - name: Upload build log
         if: always()

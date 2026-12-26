@@ -217,6 +217,7 @@ archives = [
   "component:SoftwareAES",
   "build-software-aes-bindings.py",
   "component:RamBlock",
+  "build-verified-root-probe.py --component os --include-systemos",
   "build-libpthread-kernel.py",
   "component:AppleKeyStoreState",
   "dagu/dagu-gop-display.py --with-presenter",
@@ -231,12 +232,10 @@ include = [
   "XnuPrelink",
   "DarwinBoot",
   "RamBlock",
+  "VerifiedRoot",
   "GopFramebuffer",
   "AppleKeyStoreState",
 ]
-
-[os_overrides."macos-27.3-26C5035r"]
-remove = ["kernel.embedded_components.VerifiedRoot"]
 
 [adt.chosen.u32]
 "certificate-production-status"  = 0

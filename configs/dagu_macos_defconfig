@@ -33,8 +33,8 @@ CONFIG_XNU_DT_PANIC_REGION=y
 # path. It stays =y because CONFIG_XNU_NATIVE_VIRTIO_BLOCK=y force-loads libVirtioMmioBlock.a, whose
 # NativeVirtioBlock references the _vr_* / _verified_root_* symbol set (measured: link fails with 7
 # undefined symbols when it is =n). Turning this off requires turning virtio block off first.
-# macOS 27.3: single-APFS path does not consume VerifiedRoot (see board archives opt-out).
-CONFIG_XNU_VERIFIED_ROOT_PROBE=n
+# Re-enabled: macOS owner helpers still call native_verified_block_*. Only VirtioBlock is opted out.
+CONFIG_XNU_VERIFIED_ROOT_PROBE=y
 CONFIG_XNU_OWNER_ROOT_AUDIT=y
 CONFIG_XNU_OWNER_ROOT_TRUST=y
 
