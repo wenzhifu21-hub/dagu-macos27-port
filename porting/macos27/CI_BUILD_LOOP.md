@@ -50,3 +50,10 @@ macOS 26.7.3 (25G342), Xcode 26.6, iOS SDK 26.5, macOS SDK 26.5, clang 21.0, Pyt
 - Stage B restores Display and all modules; it now fails early in dagu-gop-display.py: candidate address `0xfffffff0057865d8+0xc` is not uniquely backed. Those LEGACY_CTOR/DTOR/GLOBAL/VSYNC anchors are iPadOS 17 21H461 addresses (LEGACY_CTOR = 0xfffffff0057865cc). macOS 27.3 candidate needs rebinding to its own symbols (IOMobileFramebufferLegacy etc.) / re-derivation; verify() signatures too. This is the next blocker.
 - Workflow now also uploads `kernel-macho` artifact if present.
 - Repo visibility changed from private to public to make GitHub-hosted Actions minutes free after the private quota returned: 'job was not started because recent account payments have failed or your spending limit needs to be increased'. Repo has no obvious secrets; user was told in next status.
+
+
+## 18:50 CST — kernel.macho artifact inspected
+
+- Artifact `kernel-macho` (run 51934368692) downloaded: 154,599,424 B `D:\杂乱问答\_kernel_art\kernel.macho`, filetype 12 (MH_FILESET), 83 LC_FILESET_ENTRY, 12 top-level segments. The old anchor `0xfffffff0057865d8` has zero matching top-level segments → that is exactly why dagu-gop-display's ad-hoc MachO.offset() raised 'not uniquely backed'. The candidate is a fileset, not a flat MH_EXECUTE.
+- Found IOMobileGraphicsFamily entry at fileoff 0xa9c5c0; 1889 syms, 373 Legacy-related hits. macOS 27.3 addresses (from fileset symtab): Legacy C2 0xfffffff00ac244b4; D2 0xfffffff00ac244ec; gMetaClass 0xfffffff00cc2cdf0; swap_notify_dispatch_gated 0xfffffff00ac2e678; setDisplayRefreshProperties 0xfffffff00ac329d0; swap_info_notify_dispatch_gated 0xfffffff00ac2e8a0; hotPlug_notify 0xfffffff00ac2e954. These replace iPadOS17 values after re-verifying bytes/vtable via fileset-aware MachO; HID/ALS anchors also need re-derivation. Do not just swap numbers: signatures/slots need re-audit.
+- Remaining blocker: dagu-gop-display's 21H461 anchor ABI audit must be ported to the 26C5035r fileset (or display path restructured). Then Stage B can build Display/Touch/Sensors.
