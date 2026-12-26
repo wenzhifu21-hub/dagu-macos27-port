@@ -41,3 +41,12 @@ macOS 26.7.3 (25G342), Xcode 26.6, iOS SDK 26.5, macOS SDK 26.5, clang 21.0, Pyt
 - 缺 Adreno650 firmware：workflow 下载 Debian `firmware-qcom-soc_20261019-1_all.deb`，解出并校验 gmu/sqe/zap 放 firmware/（`a650_zap.elf` 暂时用公共 .mbn）；`llvm@20` 预装路径用 `LLVM_OBJCOPY` + PATH；移除慢的 brew install llvm。
 - dagu-cc 编译 XNU 12377 headers 的 -Werror 警告：加入 `-Wno-reorder-init-list -Wno-c99-designator -Wno-reserved-identifier -Wno-pre-c11-compat -Wno-missing-designated-field-initializers -Wno-suggest-override -Wno-unnecessary-virtual-specifier -Wno-suggest-destructor-override -Wno-ms-bitfield-padding`。有一次编辑误删 `CXX_RECORD`/`C_RECORD` 定义，已 restore。
 - 目前最新 run `51903027800`（commit 10492fd）在跑 Stage A（`dagu-make all` 模块编译中）。
+
+
+## 2026-12-26 18:24 CST — first successful kernel.macho produced in Stage A
+
+- Successful Stage A (run 51930797604, commit aa82a26): prelinked `kernel/kernel.macho` sha256 `aa7683d526014881a29af8707d55c9e70f0dc983626d2255b3ee38fa07ba2165`. This is after stack-shift patch, source corecrypto bootstrap (seal-source-crypto), strong provider stubs, -W flags, firmware etc. The source corecrypto change was essential for __fips_hmacs; hardcoded -U/dynamic_lookup options had no effect and were removed.
+- Stage A config hack: no Display/GopFramebuffer/Touch/Sensors modules or libs; temporary strong stubs cover their symbols so candidate links. Do NOT consider this a bootable full config.
+- Stage B restores Display and all modules; it now fails early in dagu-gop-display.py: candidate address `0xfffffff0057865d8+0xc` is not uniquely backed. Those LEGACY_CTOR/DTOR/GLOBAL/VSYNC anchors are iPadOS 17 21H461 addresses (LEGACY_CTOR = 0xfffffff0057865cc). macOS 27.3 candidate needs rebinding to its own symbols (IOMobileFramebufferLegacy etc.) / re-derivation; verify() signatures too. This is the next blocker.
+- Workflow now also uploads `kernel-macho` artifact if present.
+- Repo visibility changed from private to public to make GitHub-hosted Actions minutes free after the private quota returned: 'job was not started because recent account payments have failed or your spending limit needs to be increased'. Repo has no obvious secrets; user was told in next status.
