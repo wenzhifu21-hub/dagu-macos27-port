@@ -4,7 +4,7 @@ CONFIG_XNU_SOURCE_CORECRYPTO14=y
 CONFIG_XNU_SOURCE_PTHREAD=y
 CONFIG_XNU_ARM_DT_PLATFORM=y
 CONFIG_XNU_ARMCPU=y
-CONFIG_XNU_CRYPTO_BOOTSTRAP="prelinked"
+CONFIG_XNU_CRYPTO_BOOTSTRAP="source"
 # UFS transport: ShengUfs addresses the controller through compiled-in constants,
 # so no device tree interrupt is involved. The controller is already initialised by
 # ABL on this board (HCE=1, request list at 0x993AF000).
@@ -203,11 +203,12 @@ CONFIG_XNU_SHENG_PMGR=n
 # with software emulation; HAS_SW_PAC is derived from this config.
 CONFIG_XNU_SW_PAC=y
 
-# GitHub macOS runner first build: XNU_NATIVE_VIRTIO_BLOCK (inherited from dagu iPadOS)
-# requires XNU_NATIVE_AES=1 in the current build-xnu-4k-baseline.sh preflight.
-# CRYPTO_BOOTSTRAP=prelinked + SOURCE_CORECRYPTO14=y are already set by dagu,
-# and build-software-aes-bindings.py already produces build/software-aes/libSoftwareAES.a.
-CONFIG_XNU_NATIVE_AES=y
+# pipa macOS uses the source corecrypto bootstrap (CRYPTO_BOOTSTRAP=source);
+# build-xnu-4k-baseline.sh then calls seal-source-crypto-kernel.py, which creates
+# the __fips_hmacs field required by XnuPrelink. The inherited prelinked mode
+# never emitted that field. NATIVE_AES requires prelinked, and its only consumer
+# (NativeVirtioBlock) was opted out, so keep it off like pipa_macos_defconfig.
+CONFIG_XNU_NATIVE_AES=n
 
 # Both upstream macOS 27.3 recipes (pipa and sheng) set these two for arm64e:
 # the board archive list is built by the UniXNU archive path, and the kernel
