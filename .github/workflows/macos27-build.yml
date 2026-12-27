@@ -42,6 +42,9 @@ jobs:
           python3 scripts/dagu/check-modules.py --defconfig configs/dagu_macos_defconfig --check-unixnu-clean
           python3 porting/macos27/test_modules.py
           python3 porting/macos27/test_wifi_build.py
+          clang++ -std=c++17 -Wall -Wextra -Werror -Ipackage -Ipackage/core/Common -Ipackage/core/Common/mmio \
+            -Ipackage/soc/Qcom -Ipackage/soc/Qcom/geni package/drivers/Touch/tests/mac_pointer_test.cpp -o "$RUNNER_TEMP/dagu-pointer"
+          "$RUNNER_TEMP/dagu-pointer"
           python3 porting/macos27/test_macos_image.py
           python3 porting/macos27/test_storage_abi.py
           python3 porting/macos27/test_providers.py
@@ -128,6 +131,14 @@ jobs:
           python3 ../device/scripts/dagu/test_macos27_hid.py --candidate "$candidate"
           python3 ../device/porting/macos27/test_display_abi.py --candidate "$candidate"
           python3 ../device/scripts/dagu/macos27_accelerator.py --plan scripts/data/ioaccelerator-base-abi-26C5035r.json --candidate "$candidate"
+      - name: Rebuild with the pinned arm64e ath11k library
+        working-directory: device
+        env:
+          UNIXNU_XNU_TARGET: macosx
+        run: |
+          python3 scripts/dagu/prepare-ath11k-workspace.py --fetch
+          python3 scripts/dagu/build-dagu-ath11k-wifi.py --jobs 3
+          python3 scripts/dagu/dagu-wifi.py --checkout . --check-config
       - name: Restore legacy display and final build (Stage B)
         if: success()
         working-directory: UniXNU
@@ -145,6 +156,15 @@ jobs:
           python3 ../device/scripts/dagu/macos27_accelerator.py --plan scripts/data/ioaccelerator-base-abi-26C5035r.json --candidate "$candidate"
           python3 ../device/scripts/dagu/check-modules.py --device ../device --defconfig configs/dagu_macos_defconfig \
             --archives-dir "$(dirname "$candidate")/../tree/build/dagu"
+      - name: Inspect native link including any unresolved imports
+        if: always()
+        working-directory: device
+        run: |
+          xnu=out/dagu/macos-27.3-26C5035r/dagu_macos/tree/build/xnu/ios-obj/DEVELOPMENT_ARM64_BCM2837/mach.development.bcm2837.unstripped.noctf
+          if test -s "$xnu"; then
+            xcrun nm -um "$xnu"
+            python3 porting/macos27/check_native_imports.py "$xnu"
+          fi
       - name: Assemble test payload and verify boot container locally on runner
         working-directory: UniXNU
         run: |

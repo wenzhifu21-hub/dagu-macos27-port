@@ -28,7 +28,9 @@ CANDIDATE = os.environ.get('DAGU_MACOS27_CANDIDATE')
 
 
 def compile_probe(root, src, obj):
-    clang = [os.environ['ZIG'], 'clang'] if os.environ.get('ZIG') else ['clang++']
+    clang = ['xcrun', '--sdk', 'iphoneos', 'clang'] if sys.platform == 'darwin' else ['clang']
+    if os.environ.get('ZIG'):
+        clang = [os.environ['ZIG'], 'clang']
     subprocess.run([*clang, '-target', 'arm64e-apple-ios27.0', '-mkernel', '-ffreestanding',
                     '-nostdinc', '-fptrauth-calls', '-fno-rtti', '-fno-exceptions', '-std=c++17',
                     '-I', root, '-c', src, '-o', obj], check=True)

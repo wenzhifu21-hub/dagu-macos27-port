@@ -67,6 +67,9 @@ class WifiBuildTests(unittest.TestCase):
             zig = Path(os.environ['ZIG']).resolve(strict=True)
             clang = [zig, 'clang', '-isystem', zig.parent / 'lib/include']
             ar = [zig, 'ar']
+        elif sys.platform == 'darwin':
+            clang = ['xcrun', '--sdk', 'iphoneos', 'clang']
+            ar = ['xcrun', '--sdk', 'iphoneos', 'ar']
         else:
             clang, ar = ['clang'], ['ar']
         with patch.dict(os.environ, PROFILE):
