@@ -90,6 +90,7 @@ import argparse
 import json
 import os
 import runpy
+import struct
 import subprocess
 import tempfile
 from pathlib import Path
@@ -264,19 +265,20 @@ def toolchain_flags(record):
     as `--target=arm64-apple-ios17.0.0`, so a pass that only recognised `-target=` fell back to
     `arm64-apple-darwin`, the blob object came out with platform 1 (macOS) and ld refused it with
     "building for iOS, but linking in object file built for macOS". Keep every spelling and fall
-    back to the iOS triple, never to darwin -- this object only ever links into the iOS kernel.
+    back to the iOS triple. Both dagu iPadOS and macOS builds use an iOS kernel target.
     """
+    macos = os.environ.get("UNIXNU_XNU_TARGET") == "macosx"
     arch = os.environ.get("UNIXNU_XNU_ARCH", "arm64")
     ios = os.environ.get("UNIXNU_IOS_VERSION") or os.environ.get("IOS_VERSION") or "17.0"
-    fallback = ["-target", MACOS_TRIPLE if os.environ.get("UNIXNU_XNU_TARGET") == "macosx"
-                else f"{arch}-apple-ios{ios}"]
-    if record is None:
-        return fallback
-    values = record["arguments"]
+    fallback = ["-target", MACOS_TRIPLE if macos else f"{arch}-apple-ios{ios}"]
+    values = record["arguments"] if record else []
     kept = []
+    has_target = False
     index = 0
     while index < len(values):
         value = values[index]
+        if value in ("-target", "--target") or value.startswith(("-target=", "--target=")):
+            has_target = True
         if value in ("-target", "--target", "-isysroot", "--sysroot", "-march", "-arch",
                      "-miphoneos-version-min"):
             if index + 1 < len(values):
@@ -287,7 +289,12 @@ def toolchain_flags(record):
                              "-miphoneos-version-min=")):
             kept.append(value)
         index += 1
-    return kept or fallback
+    # Apple ClangAs uses -mkernel / -fapple-kext to select the arm64e kernel ABI.
+    # A data-only .S still contributes a Mach-O header to ranlib and libtool.
+    if not macos:
+        return kept or fallback
+    return (kept if has_target else fallback + kept) + ["-mkernel"]
+
 
 def assemble_blob(source, destination, record):
     """Assemble the generated .S. One `clang -c`, which is the whole reason this is assembler."""
@@ -467,6 +474,24 @@ def object_members(listing, library):
     return members
 
 
+def kernel_object_gate(record, check_object):
+    """Match the actual XNU C++ object's entire subtype, including arm64e ABI bits."""
+    reference = Path(record["directory"]) / "IOPlatformExpert.cpo"
+    data = reference.read_bytes()
+    check_object(data, reference.name)
+    expected = struct.unpack_from("<I", data, 8)[0]
+
+    def check(data, name):
+        check_object(data, name)
+        actual = struct.unpack_from("<I", data, 8)[0]
+        if actual != expected:
+            raise SystemExit(f"{name}: arm64e CPU subtype {actual:#010x}, "
+                             f"expected {expected:#010x} from {reference.name}")
+
+    print(f"DaguWifi: checking all objects against {reference.name} CPU subtype {expected:#010x}")
+    return check
+
+
 def check_library_target(library, check_object, ar=("xcrun", "ar")):
     """Validate every member, including ones with no public nw_wifi_* symbols."""
     library = library.resolve()
@@ -575,8 +600,9 @@ def main():
         target = runpy.run_path(str(tree / "scripts/kernel_target.py"))
         if target["TRIPLE"] != MACOS_TRIPLE:
             raise SystemExit(f"dagu macOS Wi-Fi needs {MACOS_TRIPLE}, got {target['TRIPLE']}")
+        check_target = kernel_object_gate(record, target["check_object"])
         if library:
-            check_library_target(library, target["check_object"])
+            check_library_target(library, check_target)
     # types.h resolves as "types.h" from package/core/Common, the logger as "debug/DebugUtil.h"; the
     # module's own headers come from package/drivers/Wifi. package/ itself is on the path so Wi-Fi includes
     # the shared Apps SMMU controller ("_Qcom/smmu/QcomAppsSmmu.h", linked once in libDaguQcom.a)
@@ -618,7 +644,7 @@ def main():
     CONSTRUCTOR_TUS = set() if macos else {"DaguWifiNet"}
     for obj in objects:
         if macos:
-            target["check_object"](obj.read_bytes(), obj.name)
+            check_target(obj.read_bytes(), obj.name)
         entries = section_sizes(obj).get(MOD_INIT_SECTION, 0)
         if entries and obj.stem not in CONSTRUCTOR_TUS:
             raise SystemExit(f"{obj.name}: unexpected __DATA,{MOD_INIT_SECTION} ({entries} bytes); "

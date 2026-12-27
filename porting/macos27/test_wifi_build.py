@@ -129,7 +129,36 @@ class WifiBuildTests(unittest.TestCase):
         (tree / 'include/nw_abi.h').touch()
         self.assertTrue(resolve(tree, checkout)[2])
         with patch.dict(os.environ, PROFILE):
-            self.assertEqual(driver['toolchain_flags'](None), ['-target', 'arm64e-apple-ios27.0'])
+            self.assertEqual(driver['toolchain_flags'](None),
+                             ['-target', 'arm64e-apple-ios27.0', '-mkernel'])
+
+    def test_firmware_assembly_flags(self):
+        flags = driver['toolchain_flags']
+        target = '--target=arm64e-apple-ios27.0.0'
+        record = {'arguments': ['clang++', '-std=gnu++2b', target, '-mkernel', '-fapple-kext',
+                                '-isysroot', '/sdk', '-Werror', '-DIGNORE=1']}
+        with patch.dict(os.environ, PROFILE):
+            self.assertEqual(flags(record), [target, '-isysroot', '/sdk', '-mkernel'])
+            self.assertEqual(flags({'arguments': ['-isysroot', '/sdk']}),
+                             ['-target', 'arm64e-apple-ios27.0', '-isysroot', '/sdk', '-mkernel'])
+        with patch.dict(os.environ, {'UNIXNU_XNU_TARGET': 'iphoneos'}):
+            ipad = '--target=arm64-apple-ios17.0.0'
+            self.assertEqual(flags({'arguments': [ipad, '-mkernel']}), [ipad])
+
+    def test_arm64e_abi_flags_must_match_xnu(self):
+        # Both headers have the same arm64e CPU, low subtype, platform and deployment.
+        # Only the kernel ABI bit differs. A subtype & 0xff comparison misses it.
+        def image(subtype):
+            header = struct.pack('<8I', 0xfeedfacf, 0x100000c, subtype, 1, 1, 24, 0, 0)
+            return header + struct.pack('<6I', 0x32, 24, 2, 27 << 16, 0, 0)
+        with patch.dict(os.environ, PROFILE):
+            target = runpy.run_path(str(DEVICE.parent / 'UniXNU/scripts/kernel_target.py'))
+        (self.work / 'IOPlatformExpert.cpo').write_bytes(image(0xc0000002))
+        gate = driver['kernel_object_gate']({'directory': self.work}, target['check_object'])
+        gate(image(0xc0000002), 'driver.o')
+        for wrong in (0x80000002, 0xc1000002):
+            with self.assertRaisesRegex(SystemExit, f'blob.o.*{wrong:#010x}.*0xc0000002'):
+                gate(image(wrong), 'blob.o')
 
     def test_bsd_and_llvm_archive_indexes(self):
         names = driver['object_members']
@@ -207,15 +236,34 @@ class WifiBuildTests(unittest.TestCase):
         self.assertEqual((mask, size), (0, 0))
         includes = [WIFI / 'tests/stubs', DEVICE / 'package', DEVICE / 'package/core/Common',
                     DEVICE / 'package/core', DEVICE / 'package/soc', DEVICE / 'package/drivers', WIFI]
-        cxx = ['-ffreestanding', '-fno-exceptions', '-fno-rtti', '-std=c++17',
+        cxx = ['-target', target['TRIPLE'], '-mkernel', '-ffreestanding',
+               '-fno-exceptions', '-fno-rtti', '-std=c++17',
                '-Wall', '-Wextra', '-Werror', '-Wno-unused-parameter',
                *(f'-I{path}' for path in includes), *flags]
+        record = {'directory': self.work, 'arguments': cxx}
+        with patch.dict(os.environ, PROFILE):
+            assembler = driver['toolchain_flags'](record)
+        reference = self.work / 'IOPlatformExpert.cpo'
+        subprocess.run([*clang, *cxx, '-x', 'c++', '-c', '-', '-o', reference],
+                       input=b'int probe(void) { return 1; }', check=True)
+        gate = driver['kernel_object_gate'](record, target['check_object'])
+        # The external library is C, compiled with its own flag list. Exercise
+        # those flags without needing a downloaded Linux tree for this probe.
+        builder = runpy.run_path(str(SCRIPTS / 'build-dagu-ath11k-wifi.py'))
+        (self.work / 'shim/include').mkdir(parents=True)
+        (self.work / 'shim/include/lx_pci.h').touch()
+        cflags = builder['compile_flags'](self.work, target['TRIPLE'], str(self.work))
+        self.assertIn('-mkernel', cflags)
+        c_probe = self.work / 'ath11k_probe.o'
+        subprocess.run([*clang, *cflags, '-x', 'c', '-c', '-', '-o', c_probe],
+                       input=b'int ath11k_probe(void) { return 1; }', check=True)
+        gate(c_probe.read_bytes(), c_probe.name)
         objects, listing, defined = [], [], set()
         for source in [*(WIFI / name for name in sources), assembly]:
             obj = self.work / (source.stem + '.o')
-            options = cxx if source.suffix == '.cpp' else []
-            subprocess.run([*clang, '-target', target['TRIPLE'], *options, '-c', source, '-o', obj],
-                           check=True)
+            options = cxx if source.suffix == '.cpp' else assembler
+            subprocess.run([*clang, *options, '-c', source, '-o', obj], check=True)
+            gate(obj.read_bytes(), obj.name)
             objects.append(obj)
             image = MachO(obj)
             if source.name == 'DaguWifiPhaseA.cpp':
@@ -229,8 +277,8 @@ class WifiBuildTests(unittest.TestCase):
         driver['check_network_symbols']('\n'.join(listing), True)
         self.assertFalse(set(required + driver['BLOB_SYMBOLS']) - defined)
         archive = self.work / 'probe.a'
-        subprocess.run([*ar, 'rcs', archive, *objects], check=True)
-        driver['check_library_target'](archive, target['check_object'], ar)
+        subprocess.run([*ar, 'rcs', archive, *objects, c_probe], check=True)
+        driver['check_library_target'](archive, gate, ar)
         # Even a single old iPadOS object at the end of an otherwise valid archive is rejected.
         old = self.work / 'old.o'
         subprocess.run([*clang, '-target', 'arm64-apple-ios17.0', '-c', assembly, '-o', old], check=True)
@@ -243,11 +291,11 @@ class WifiBuildTests(unittest.TestCase):
         with archive.open('ab') as stream:
             stream.write(header.encode('ascii') + data + b'\n' * (len(data) % 2))
         with self.assertRaisesRegex(SystemExit, 'old.o'):
-            driver['check_library_target'](archive, target['check_object'], ar)
+            driver['check_library_target'](archive, gate, ar)
 
         archive.write_bytes(bytes.fromhex('cafebabe00000002'))
         with self.assertRaisesRegex(SystemExit, 'single-architecture'):
-            driver['check_library_target'](archive, target['check_object'], ar)
+            driver['check_library_target'](archive, gate, ar)
 
 
 if __name__ == '__main__':
