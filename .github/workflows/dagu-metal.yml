@@ -13,8 +13,8 @@ permissions:
 
 jobs:
   metal:
-    # Current Homebrew LLVM and glslang only have arm64 macOS bottles.
-    runs-on: macos-26
+    # For the Intel host use the preinstalled LLVM and x86_64 shader tools.
+    runs-on: ${{ contains(github.event.head_commit.message, '[intel metal]') && 'macos-26-intel' || 'macos-26' }}
     timeout-minutes: 100
     env:
       HOMEBREW_NO_AUTO_UPDATE: 1
@@ -32,24 +32,37 @@ jobs:
           path: UniXNU
           submodules: recursive
           persist-credentials: false
+      - name: Prepare Intel tools for the same arm64e target
+        if: runner.arch == 'X64'
+        uses: mamba-org/setup-micromamba@add3a49764cedee8ee24e82dfde87f5bc2914462
+        with:
+          environment-name: dagu-tools
+          create-args: >-
+            -c conda-forge --override-channels
+            python=3.13 pip bison>=3.7 flex ninja glslang shaderc spirv-tools
+          init-shell: none
       - name: Install Mesa and Rust tools
         run: |
           set -euo pipefail
-          test "$(uname -m)" = arm64
-          brew install --force-bottle ninja bison flex glslang shaderc spirv-tools llvm python@3.13
-          for tool in glslangValidator glslc spirv-val ninja; do command -v "$tool"; done
-          "$(brew --prefix llvm)/bin/llvm-as" --version
-          "$(brew --prefix llvm)/bin/llvm-objcopy" --version
-          echo "$(brew --prefix llvm)/bin" >> "$GITHUB_PATH"
-          echo "$(brew --prefix bison)/bin" >> "$GITHUB_PATH"
-          echo "$(brew --prefix flex)/bin" >> "$GITHUB_PATH"
-          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          if test "$(uname -m)" = arm64; then
+            brew install --force-bottle ninja bison flex glslang shaderc spirv-tools llvm python@3.13
+            tools="$(brew --prefix llvm)/bin:$(brew --prefix bison)/bin:$(brew --prefix flex)/bin:$(brew --prefix python@3.13)/bin"
+          else
+            prefix="$(micromamba run -n dagu-tools python -c 'import sys; print(sys.prefix)')"
+            test -x "$prefix/bin/python3.13"
+            tools="$(brew --prefix llvm@20)/bin:$prefix/bin"
+          fi
+          export PATH="$tools:$HOME/.cargo/bin:$PATH"
+          for tool in glslangValidator glslc spirv-val ninja llvm-as llvm-objcopy python3.13; do command -v "$tool"; done
+          llvm-as --version
+          echo "DAGU_TOOL_PATH=$tools:$HOME/.cargo/bin" >> "$GITHUB_ENV"
           rustup toolchain install 1.98.0 --profile minimal --component rust-src
           df -h .
       - name: Build and verify macOS arm64e Turnip and AdrenoMetal
         run: |
           set -euo pipefail
-          "$(brew --prefix python@3.13)/bin/python3.13" -u device/scripts/dagu/macos27_metal.py --tree "$RUNNER_TEMP/dagu-metal"
-          DAGU_METAL_TREE="$RUNNER_TEMP/dagu-metal" python3 device/porting/macos27/test_macos_hooks.py ArtifactTests.test_xcode_desktop
+          export PATH="$DAGU_TOOL_PATH:$PATH"
+          python3.13 -u device/scripts/dagu/macos27_metal.py --tree "$RUNNER_TEMP/dagu-metal"
+          DAGU_METAL_TREE="$RUNNER_TEMP/dagu-metal" python3.13 device/porting/macos27/test_macos_hooks.py ArtifactTests.test_xcode_desktop
           git -C UniXNU diff --quiet HEAD
           echo "Signed macOS A650 build only. No GPU execution or files published." >> "$GITHUB_STEP_SUMMARY"
