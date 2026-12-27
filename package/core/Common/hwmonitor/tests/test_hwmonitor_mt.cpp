@@ -6,7 +6,7 @@
  *
  * 拓扑（全部是真 std::thread，不是模拟）：
  *   - 4 个读线程：句柄读 + 路径读 + 全表 hw_mon_read/format_kv；
- *   - 2 个写线程：单写者槽（multi_writer=0）+ 多写者槽（multi_writer=1）+ 字符串槽 + i64 槽；
+ *   - 3 个写线程：1 个单写者，另 2 个共享多写者槽、字符串槽和 i64 槽；
  *   - 1 个注册线程：同一个 path 反复 register/unregister（槽位复用 → generation 翻新），
  *     每次都用旧句柄尝试 publish，必须**永远失败**；
  *   - 1 个看门狗线程：超时还不收敛就判定死锁（_exit(3)），让门禁不会挂住。
@@ -55,14 +55,64 @@ const char *const kStrPath = "mt.str.multi";
 const char *const kI64Path = "mt.i64.multi";
 const char *const kChurnPath = "mt.churn";
 
-/* ---- 统计（原子，避免自己引入数据竞争） -------------------------------- */
-std::atomic<long> gReadOk{0};
-std::atomic<long> gReads{0};
+/* 读线程各自计数，join 后合并。每次带返回码的调用只进一个结果桶。
+ * BOOL 和文本 API 不返回 errno，不能把 false / 空文本算作 EBUSY。 */
+struct ReadCounts {
+    long calls = 0, ok = 0, busy = 0, stale = 0, missing = 0, other = 0;
+
+    constexpr bool Record(INT32 rc)
+    {
+        ++calls;
+        switch (rc) {
+        case HW_MON_OK:     ++ok; return true;
+        case HW_MON_EBUSY:  ++busy; break;
+        case HW_MON_ESTALE: ++stale; break;
+        case HW_MON_ENOENT: ++missing; break;
+        default:            ++other; break;
+        }
+        return false;
+    }
+
+    constexpr void Add(const ReadCounts &r)
+    {
+        calls += r.calls;
+        ok += r.ok;
+        busy += r.busy;
+        stale += r.stale;
+        missing += r.missing;
+        other += r.other;
+    }
+
+    constexpr bool Balanced(long expected) const
+    {
+        return calls == expected && calls == ok + busy + stale + missing + other;
+    }
+
+    constexpr bool TooBusy() const { return busy > calls / 50; }
+};
+
+/* 固定回归样本：2% 正好通过，多计一次 busy 必须破坏守恒。 */
+static_assert([] {
+    ReadCounts a{}, b{};
+    for (int i = 0; i < 96; ++i) a.Record(HW_MON_OK);
+    a.Record(HW_MON_EBUSY);
+    b.Record(HW_MON_ENOENT);
+    b.Record(HW_MON_ESTALE);
+    b.Record(HW_MON_EBUSY);
+    a.Add(b);
+    if (!a.Balanced(100) || a.TooBusy() || a.ok != 96 || a.stale != 1 || a.missing != 1) return false;
+    ++a.busy;
+    return !a.Balanced(100) && a.TooBusy();
+}());
+
+struct ReaderCounts {
+    ReadCounts handles, paths, churn;
+    long boolOk = 0, boolFalse = 0;
+    long textOk = 0, textEmpty = 0;
+};
+ReaderCounts gReaders[kReaderThreads]{};
+
 std::atomic<long> gTornReads{0};
-std::atomic<long> gBusyReads{0};
-std::atomic<long> gRcEstale{0};
-std::atomic<long> gRcEnoent{0};
-std::atomic<long> gRcOther{0};
 std::atomic<long> gStrTorn{0};
 std::atomic<long> gUnexpectedRc{0};
 std::atomic<long> gPublishOk{0};
@@ -71,8 +121,6 @@ std::atomic<long> gChurnRegistered{0};
 std::atomic<long> gChurnRegFail{0};
 std::atomic<long> gChurnUnregFail{0};
 std::atomic<long> gChurnStaleWrite{0};   /* 旧句柄写成功 = 严重 BUG */
-std::atomic<long> gChurnLiveRead{0};
-std::atomic<long> gChurnNotReady{0}; /* 刚注册未 publish：ESTALE 合法 */
 std::atomic<long> gSlowOps{0};
 std::atomic<bool> gStop{false};
 std::atomic<bool> gFinished{false};
@@ -113,55 +161,32 @@ BOOL PatternStringValid(const CHAR8 *s)
  *   - EBUSY         → 本槽 64 次 SeqLock 重试耗尽；6 个线程互抢同一槽时这是**合法**结果，
  *                     真实消费者下一帧再读即可。只要求"占比很小"，不要求 0；
  *   - 其它错误码    → 契约违背（节点明明注册着且掩码开着），硬断言 0。 */
-void VerifyU64(HwMonHandle handle, BOOL expectPresent)
+void VerifyU64(HwMonHandle handle, ReadCounts &counts)
 {
     UINT64 v = 0u;
     const INT32 rc = hw_mon_read_handle_u64(handle, 0u, &v, nullptr);
-    ++gReads;
-    if (rc == HW_MON_OK) {
-        ++gReadOk;
-        if (!PatternValid(v)) ++gTornReads;
-        return;
-    }
-    if (rc == HW_MON_EBUSY) {
-        ++gBusyReads;
-        return;
-    }
-    if (rc == HW_MON_ESTALE) ++gRcEstale;
-    else if (rc == HW_MON_ENOENT) ++gRcEnoent;
-    else ++gRcOther;
-    if (expectPresent) ++gUnexpectedRc;
+    if (counts.Record(rc) && !PatternValid(v)) ++gTornReads;
 }
 
 /* i64 槽单独校验：pub 的值是 -Pattern(k)，取反回幅值再看高半==低半。 */
-void VerifyI64(HwMonHandle handle, BOOL expectPresent)
+void VerifyI64(HwMonHandle handle, ReadCounts &counts)
 {
     INT64 iv = 0;
     const INT32 rc = hw_mon_read_handle_i64(handle, 0u, &iv, nullptr);
-    ++gReads;
-    if (rc == HW_MON_OK) {
-        ++gReadOk;
+    if (counts.Record(rc)) {
         const UINT64 mag = ~static_cast<UINT64>(iv) + 1ULL;
         if (iv > 0 || !PatternValid(mag)) ++gTornReads;
-        return;
     }
-    if (rc == HW_MON_EBUSY) {
-        ++gBusyReads;
-        return;
-    }
-    if (rc == HW_MON_ESTALE) ++gRcEstale;
-    else if (rc == HW_MON_ENOENT) ++gRcEnoent;
-    else ++gRcOther;
-    if (expectPresent) ++gUnexpectedRc;
 }
 
 /* ------------------------------------------------------------------ 读线程 -- */
-void ReaderThread()
+void ReaderThread(UINT32 reader)
 {
+    ReaderCounts counts{};
     for (UINT32 i = 0; i < kReaderIters && !gStop.load(std::memory_order_relaxed); ++i) {
-        VerifyU64(gSingleHandle, true);
-        VerifyU64(gMultiHandle, true);
-        VerifyI64(gI64Handle, true);
+        VerifyU64(gSingleHandle, counts.handles);
+        VerifyU64(gMultiHandle, counts.handles);
+        VerifyI64(gI64Handle, counts.handles);
 
         /* 字符串槽：64 个相同字符，一个字读错就是撕裂。TSV 是
          * "path\tgroup\tunit\tvalue\n"，取第 4 列。 */
@@ -169,6 +194,7 @@ void ReaderThread()
             CHAR8 text[256];
             const UINTN n = hw_mon_read(kStrPath, text, sizeof(text));
             if (n > 0u) {
+                ++counts.textOk;
                 std::string line(text);
                 while (!line.empty() && (line.back() == '\n' || line.back() == '\r')) {
                     line.pop_back();
@@ -184,7 +210,9 @@ void ReaderThread()
                     }
                     field.push_back(line[i]);
                 }
-                if (col == 3u && !PatternStringValid(field.c_str())) ++gStrTorn;
+                if (col != 3u || !PatternStringValid(field.c_str())) ++gStrTorn;
+            } else {
+                ++counts.textEmpty;
             }
         }
 
@@ -192,30 +220,14 @@ void ReaderThread()
         {
             UINT64 pv = 0u;
             const INT32 rc = hw_mon_read_u64_fresh(kMultiPath, 0u, &pv, nullptr);
-            if (rc == HW_MON_OK) {
-                if (!PatternValid(pv)) ++gTornReads;
-            } else if (rc == HW_MON_EBUSY) {
-                ++gBusyReads;
-            } else {
-                if (rc == HW_MON_ESTALE) ++gRcEstale;
-                else if (rc == HW_MON_ENOENT) ++gRcEnoent;
-                else ++gRcOther;
-                ++gUnexpectedRc;
-            }
+            if (counts.paths.Record(rc) && !PatternValid(pv)) ++gTornReads;
         }
         {
             INT64 iv = 0;
             const INT32 rc = hw_mon_read_i64_fresh(kI64Path, 0u, &iv, nullptr);
-            if (rc == HW_MON_OK) {
+            if (counts.paths.Record(rc)) {
                 const UINT64 mag = ~static_cast<UINT64>(iv) + 1ULL;
                 if (iv > 0 || !PatternValid(mag)) ++gTornReads;
-            } else if (rc == HW_MON_EBUSY) {
-                ++gBusyReads;
-            } else {
-                if (rc == HW_MON_ESTALE) ++gRcEstale;
-                else if (rc == HW_MON_ENOENT) ++gRcEnoent;
-                else ++gRcOther;
-                ++gUnexpectedRc;
             }
         }
 
@@ -223,29 +235,18 @@ void ReaderThread()
         {
             UINT64 bv = 0u;
             if (hw_mon_read_u64(kSinglePath, &bv)) {
+                ++counts.boolOk;
                 if (!PatternValid(bv)) ++gTornReads;
             } else {
-                ++gBusyReads; /* 只有 EBUSY/ESTALE 会走到这里，两者都算"下次再读" */
+                ++counts.boolFalse;
             }
         }
 
-        /* churn 槽：注册线程会反复注销/注册，这里允许 ENOENT。 */
+        /* churn 槽：允许注销后的 ENOENT 与首次发布前的 ESTALE。 */
         {
             UINT64 cv = 0u;
             const INT32 rc = hw_mon_read_u64_fresh(kChurnPath, 0u, &cv, nullptr);
-            if (rc == HW_MON_OK) {
-                ++gChurnLiveRead;
-                if (!PatternValid(cv)) ++gTornReads;
-            } else if (rc == HW_MON_ENOENT) {
-                /* 正常：此刻已被注销 */
-            } else if (rc == HW_MON_EBUSY) {
-                ++gBusyReads;
-            } else if (rc == HW_MON_ESTALE) {
-                /* 正常：刚注册还没第一次 publish（valid==0），或刚好被 invalidate。 */
-                ++gChurnNotReady;
-            } else {
-                ++gUnexpectedRc;
-            }
+            if (counts.churn.Record(rc) && !PatternValid(cv)) ++gTornReads;
         }
 
         /* 偶发的全表读：证明批量路径与并发结构变更共存不崩、不撕裂。 */
@@ -257,6 +258,7 @@ void ReaderThread()
             ++gSlowOps;
         }
     }
+    gReaders[reader] = counts;
 }
 
 /* ------------------------------------------------------------------ 写线程 -- */
@@ -360,6 +362,21 @@ void Report(const char *name, long value, bool must_be_zero, long *fails)
     std::printf("  %-22s %ld\n", name, value);
 }
 
+void CheckReads(const char *name, const ReadCounts &r, long expected, long *fails)
+{
+    std::printf("  %-8s reads=%ld reads_ok=%ld busy_reads(EBUSY)=%ld estale=%ld enoent=%ld other=%ld\n",
+                name, r.calls, r.ok, r.busy, r.stale, r.missing, r.other);
+    if (!r.Balanced(expected)) {
+        std::fprintf(stderr, "FAIL: %s read accounting, expected %ld calls and results\n", name, expected);
+        ++*fails;
+    }
+    /* 同一类调用的忙碌占比不能超过 2%。 */
+    if (r.TooBusy()) {
+        std::fprintf(stderr, "FAIL: %s EBUSY reads = %ld > 2%% of %ld\n", name, r.busy, r.calls);
+        ++*fails;
+    }
+}
+
 } /* namespace */
 
 int main()
@@ -411,8 +428,9 @@ int main()
         (VOID)hw_mon_publish_str(gStrHandle, text);
     }
 
-    std::printf("test_hwmonitor_mt: 4 readers x %u, 2 writers x %u, 1 churn x %u\n",
-                static_cast<unsigned>(kReaderIters), static_cast<unsigned>(kWriterIters),
+    std::printf("test_hwmonitor_mt: %u readers x %u, 3 writers x %u, 1 churn x %u\n",
+                static_cast<unsigned>(kReaderThreads), static_cast<unsigned>(kReaderIters),
+                static_cast<unsigned>(kWriterIters),
                 static_cast<unsigned>(kChurnIters));
 
     const auto started = std::chrono::steady_clock::now();
@@ -420,7 +438,7 @@ int main()
     watchdog.detach();
 
     std::vector<std::thread> threads;
-    for (UINT32 i = 0; i < kReaderThreads; ++i) threads.emplace_back(ReaderThread);
+    for (UINT32 i = 0; i < kReaderThreads; ++i) threads.emplace_back(ReaderThread, i);
     threads.emplace_back(WriterSingle);
     threads.emplace_back(WriterMulti, 0u);
     threads.emplace_back(WriterMulti, 0x40000000u); /* 两个写者用错开的值域 */
@@ -435,24 +453,42 @@ int main()
 
     long fails = 0;
     std::printf("  ---- results (%lld ms) ----\n", static_cast<long long>(elapsed));
-    Report("reads", gReads.load(), false, &fails);
-    Report("reads_ok", gReadOk.load(), false, &fails);
+    ReaderCounts totals{};
+    for (const auto &r : gReaders) {
+        totals.handles.Add(r.handles);
+        totals.paths.Add(r.paths);
+        totals.churn.Add(r.churn);
+        totals.boolOk += r.boolOk;
+        totals.boolFalse += r.boolFalse;
+        totals.textOk += r.textOk;
+        totals.textEmpty += r.textEmpty;
+    }
+    constexpr long rounds = static_cast<long>(kReaderThreads) * kReaderIters;
+    CheckReads("handle", totals.handles, 3 * rounds, &fails);
+    CheckReads("path", totals.paths, 2 * rounds, &fails);
+    CheckReads("churn", totals.churn, rounds, &fails);
+    Report("bool_ok", totals.boolOk, false, &fails);
+    Report("bool_false", totals.boolFalse, false, &fails);
+    Report("text_nonempty", totals.textOk, false, &fails);
+    Report("text_empty", totals.textEmpty, false, &fails);
+    if (totals.boolOk + totals.boolFalse != rounds || totals.textOk + totals.textEmpty != rounds ||
+        !totals.boolOk || !totals.textOk) {
+        std::fprintf(stderr, "FAIL: BOOL/text reads need %ld results each and at least one success\n", rounds);
+        ++fails;
+    }
+    const long unexpected = totals.handles.stale + totals.handles.missing + totals.handles.other +
+                            totals.paths.stale + totals.paths.missing + totals.paths.other +
+                            totals.churn.other;
     Report("torn_reads", gTornReads.load(), true, &fails);
-    Report("busy_reads(EBUSY)", gBusyReads.load(), false, &fails);
-    Report("  estale", gRcEstale.load(), false, &fails);
-    Report("  enoent", gRcEnoent.load(), false, &fails);
-    Report("  other", gRcOther.load(), false, &fails);
     Report("str_torn", gStrTorn.load(), true, &fails);
-    Report("unexpected_rc", gUnexpectedRc.load(), true, &fails);
+    Report("unexpected_rc", unexpected + gUnexpectedRc.load(), true, &fails);
     Report("live_publish_fail", gLivePublishFail.load(), true, &fails);
     Report("churn_stale_write", gChurnStaleWrite.load(), true, &fails);
-    Report("publish_ok", gPublishOk.load(), false, &fails);
+    Report("single_publish_ok", gPublishOk.load(), false, &fails);
     Report("churn_registered", gChurnRegistered.load(), false, &fails);
     Report("  churn_reg_fail", gChurnRegFail.load(), false, &fails);
     Report("  churn_unreg_fail", gChurnUnregFail.load(), false, &fails);
-    Report("churn_live_reads", gChurnLiveRead.load(), false, &fails);
-    Report("  churn_not_ready", gChurnNotReady.load(), false, &fails);
-    Report("slow_full_table_ops", gSlowOps.load(), false, &fails);
+    Report("full_table_batches", gSlowOps.load(), false, &fails);
 
     /* 硬性下限：证明压测真的跑了（不是空转）。 */
     if (gPublishOk.load() < static_cast<long>(kWriterIters)) {
@@ -465,22 +501,13 @@ int main()
                      static_cast<unsigned>(kChurnIters));
         ++fails;
     }
-    if (gChurnLiveRead.load() == 0) {
+    if (totals.churn.ok == 0) {
         std::fprintf(stderr, "FAIL: churn slot was never observed alive by readers\n");
         ++fails;
     }
-    /* EBUSY 是合法的"下次再读"，但必须是极少数：超过 2% 说明重试预算或写者太霸道。 */
-    if (gBusyReads.load() > gReads.load() / 50) {
-        std::fprintf(stderr, "FAIL: EBUSY reads = %ld > 2%% of %ld\n", gBusyReads.load(),
-                     gReads.load());
-        ++fails;
-    }
-    if (gReads.load() == 0) {
-        std::fprintf(stderr, "FAIL: no reads happened\n");
-        ++fails;
-    }
-    if (gSlowOps.load() == 0) {
-        std::fprintf(stderr, "FAIL: no full-table reads happened\n");
+    constexpr long batches = kReaderThreads * ((kReaderIters + kSlowEvery - 1) / kSlowEvery);
+    if (gSlowOps.load() != batches) {
+        std::fprintf(stderr, "FAIL: full-table batches = %ld, expected %ld\n", gSlowOps.load(), batches);
         ++fails;
     }
 
