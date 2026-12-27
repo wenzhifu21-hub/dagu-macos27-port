@@ -10,9 +10,35 @@ permissions:
   contents: read
 
 jobs:
+  probes:
+    runs-on: macos-26
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: device
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: UniXNU/UniXNU
+          ref: ccd2dc1b4e25d518e007812f39ce375164c8cebe
+          path: UniXNU
+          submodules: recursive
+          persist-credentials: false
+      - name: Cross-compile and run device-independent probes
+        working-directory: device
+        run: |
+          python3 porting/macos27/test_modules.py
+          python3 porting/macos27/test_wifi_build.py
+          clang++ -std=c++17 -Wall -Wextra -Werror -Ipackage -Ipackage/core/Common -Ipackage/core/Common/mmio \
+            -Ipackage/soc/Qcom -Ipackage/soc/Qcom/geni package/drivers/Touch/tests/mac_pointer_test.cpp -o "$RUNNER_TEMP/dagu-pointer"
+          "$RUNNER_TEMP/dagu-pointer"
+          python3 porting/macos27/test_macos_image.py
+          python3 porting/macos27/test_storage_abi.py
+          python3 porting/macos27/test_providers.py
   kernel:
     if: "!contains(github.event.head_commit.message, '[firmware only]')"
-    runs-on: macos-26-intel
+    runs-on: macos-26
     timeout-minutes: 90
     steps:
       - name: Checkout dagu device repo
@@ -40,14 +66,6 @@ jobs:
           python3 porting/macos27/check_macos_static.py
           python3 scripts/dagu/check-modules.py
           python3 scripts/dagu/check-modules.py --defconfig configs/dagu_macos_defconfig --check-unixnu-clean
-          python3 porting/macos27/test_modules.py
-          python3 porting/macos27/test_wifi_build.py
-          clang++ -std=c++17 -Wall -Wextra -Werror -Ipackage -Ipackage/core/Common -Ipackage/core/Common/mmio \
-            -Ipackage/soc/Qcom -Ipackage/soc/Qcom/geni package/drivers/Touch/tests/mac_pointer_test.cpp -o "$RUNNER_TEMP/dagu-pointer"
-          "$RUNNER_TEMP/dagu-pointer"
-          python3 porting/macos27/test_macos_image.py
-          python3 porting/macos27/test_storage_abi.py
-          python3 porting/macos27/test_providers.py
       - name: Defconfig and fetch
         working-directory: UniXNU
         run: |
@@ -67,6 +85,10 @@ jobs:
         run: |
           set -euo pipefail
           LLVM_DIR="$(brew --prefix llvm@20)"
+          if ! test -x "$LLVM_DIR/bin/llvm-objcopy"; then
+            LLVM_DIR="$(brew --prefix llvm)"
+            if ! test -x "$LLVM_DIR/bin/llvm-objcopy"; then HOMEBREW_NO_AUTO_UPDATE=1 brew install llvm; fi
+          fi
           test -x "$LLVM_DIR/bin/llvm-objcopy"
           echo "$LLVM_DIR/bin" >> "$GITHUB_PATH"
           echo "LLVM_OBJCOPY=$LLVM_DIR/bin/llvm-objcopy" >> "$GITHUB_ENV"
@@ -172,7 +194,7 @@ jobs:
           export HOMEBREW_NO_AUTO_UPDATE=1
           brew install mtools nasm acpica
           if ! command -v lld-link; then brew install llvm lld; fi
-          export PATH="$(brew --prefix llvm)/bin:$(brew --prefix lld)/bin:$PATH"
+          export PATH="$PATH:$(brew --prefix llvm)/bin:$(brew --prefix lld)/bin"
           opts=(-D ../device --config ../device/unixnu.gha.toml --os macos-27)
           # Each hosted runner is disposable. No real device ID, seed, firmware
           # or Apple binaries are uploaded. Bind a fresh volume to its own kernel.
