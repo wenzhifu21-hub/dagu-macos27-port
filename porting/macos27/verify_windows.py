@@ -48,6 +48,7 @@ def main():
         ['package/drivers/UfsDisk/experimental/test_usb_root.py'],
         ['package/drivers/UfsDisk/experimental/test_usb_bot.py'],
         ['package/drivers/UfsDisk/experimental/UsbStorage/tests/test_usb_storage.py'],
+        [HERE + 'check_usb_roundtrip.py'],
         [HERE + 'run_windows_drivers.py'],
     ]
     audio = [HERE + 'test_audio_abi.py']
