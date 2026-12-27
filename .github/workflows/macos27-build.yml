@@ -87,6 +87,7 @@ jobs:
         working-directory: device
         run: |
           python3 porting/macos27/check_macos_static.py
+          python3 porting/macos27/test_ram_firmware.py
           python3 scripts/dagu/check-modules.py
           python3 scripts/dagu/check-modules.py --defconfig configs/dagu_macos_defconfig --check-unixnu-clean
       - name: Defconfig and fetch
@@ -276,7 +277,12 @@ jobs:
           edk_path="$linker:$brew_bin:$PATH"
           (export PATH="$edk_path"; clang --version; lld-link --version)
           opts=(-D ../device --config ../device/unixnu.gha.toml --os macos-27)
-          PATH="$edk_path" python3 ./unixnu build firmware "${opts[@]}"
+          if [[ "$DAGU_REQUIRE_USB_ROOT" = 1 ]]; then
+            PATH="$edk_path" python3 ../device/porting/macos27/ram_firmware.py --build ../uefi-dagu -- python3 ./unixnu build firmware "${opts[@]}"
+            git -C ../uefi-dagu diff --exit-code -- Platforms/Xiaomi/daguPkg Silicon
+          else
+            PATH="$edk_path" python3 ./unixnu build firmware "${opts[@]}"
+          fi
           echo "DAGU_EDK_BIN=$linker:$brew_bin" >> "$GITHUB_ENV"
       - name: Build the desktop A650 bundle and verify its runtime on the same runner
         if: contains(github.event.head_commit.message, '[desktop]')
@@ -338,6 +344,9 @@ jobs:
           opts=(-D ../device --config ../device/unixnu.gha.toml --os macos-27)
           work=../device/out/dagu/macos-27.3-26C5035r/dagu_macos
           PATH="$DAGU_EDK_BIN:$PATH" python3 ./unixnu bootimg "${opts[@]}" --output "$RUNNER_TEMP/boot.img"
+          if [[ "$DAGU_REQUIRE_USB_ROOT" = 1 ]]; then
+            python3 ../device/porting/macos27/ram_firmware.py --boot "$RUNNER_TEMP/boot.img"
+          fi
           DAGU_REQUIRE_ROOT_HEADERS=1 python3 ../device/porting/macos27/check_handoff.py --boot "$RUNNER_TEMP/boot.img" --root-dir "$RUNNER_TEMP/root"
           python3 ../device/porting/macos27/windows_boot.py --boot "$RUNNER_TEMP/boot.img" --root-dir "$RUNNER_TEMP/root" --report "$work/payload/payload.json" --fat "$work/payload/payload.img"
           python3 - "$RUNNER_TEMP/boot.json" <<'PY'

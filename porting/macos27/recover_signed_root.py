@@ -118,11 +118,15 @@ def recover(boot_path, boot_sha256, images, output):
     checked_directory(output.parent)
     output = root.new_local(output)
     raw = boot.decode(boot.ramdisk(source), dagu=True)
+    firmware = source[:boot.PAGE + 8*boot.MIB]
     del source
     with tempfile.TemporaryDirectory(dir=output.parent, prefix='.dagu-recover-') as temporary:
         scratch = Path(temporary)
         payload = boot.check_fat(raw, scratch=scratch)
         del raw
+        if 'dagu-usb-root=1' in payload['kernel_args'].split():
+            from ram_firmware import check_boot
+            check_boot(firmware)
         report = root.image['plan']()
         key, pem, signed = credentials(scratch / 'kernel.macho', payload['payload_kernel_sha256'], report)
         public = scratch / 'owner-public.pem'

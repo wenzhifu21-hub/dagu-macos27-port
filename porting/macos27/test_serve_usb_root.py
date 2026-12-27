@@ -227,9 +227,11 @@ class SignedPairTests(unittest.TestCase):
         with patch.dict(fixtures.root.image, {'plan': lambda: deepcopy(self.report)}), \
                 patch.object(server, 'ROOT_BYTES', len(image)), \
                 patch.object(boot, 'check_runtime', return_value=1), \
+                patch('ram_firmware.check_boot', return_value='fixture') as firmware, \
                 patch('check_final_kernel.check'), patch.object(boot, 'check_seed', return_value='fixture'), \
                 patch.object(server, 'open_port', return_value=channel) as opened:
             result = server.run(self.source, digest, self.reference, serve=True, wait_device=True)
+        firmware.assert_called_once()
         opened.assert_called_once_with(None)
         self.assertTrue(channel.closed)
         self.assertTrue(result['pair_checked'] and result['serial_opened'])

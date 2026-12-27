@@ -42,7 +42,7 @@ def main():
         *[[HERE + 'test_' + name + '.py'] for name in (
             'modules', 'providers', 'ath11k_sources', 'wifi_build', 'macos_hooks',
             'macos_image', 'macos_root', 'local_root', 'windows_boot', 'windows_ipsw', 'recover_signed_root',
-            'receive_sealed_boot', 'serve_usb_root', 'storage_abi')],
+            'receive_sealed_boot', 'serve_usb_root', 'ram_firmware', 'storage_abi')],
         [UFS + 'test_mac_windows.py'],
         [UFS + 'test_data_cow.py'],
         ['package/drivers/UfsDisk/experimental/test_usb_root.py'],

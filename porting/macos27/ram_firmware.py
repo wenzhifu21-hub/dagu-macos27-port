@@ -186,7 +186,7 @@ def main():
         env = dict(os.environ, UNIXNU_FIRMWARE_DEFINES='DAGU_RAM_FIRMWARE=1')
         with staged(args.build):
             subprocess.run(command[1:], env=env, check=True)
-        check_fd((args.build / 'Build/daguPkg/DEBUG_CLANGPDB/FV/SILICIUM_UEFI.fd').read_bytes())
+        check_fd((args.build / 'Build/daguPkg/RELEASE_CLANGPDB/FV/SILICIUM_UEFI.fd').read_bytes())
     else:
         require(not command, 'unexpected arguments')
         from windows_boot import read_file

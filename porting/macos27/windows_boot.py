@@ -500,6 +500,7 @@ def verify(path, *, packed=False, report=None, original=None, transport_only=Fal
     expected = json.loads(read_file(report, MIB)) if report is not None else None
     require(report is None or isinstance(expected, dict), 'invalid payload.json')
     input_hash, input_size = hashlib.sha256(source).hexdigest(), len(source)
+    firmware = source[:PAGE + 8*MIB] if root_dir is not None and not packed else None
     del data, source
     staging = tempfile.TemporaryDirectory(prefix='dagu-pair-') if root_dir is not None else contextlib.nullcontext()
     with staging as temporary:
@@ -509,6 +510,10 @@ def verify(path, *, packed=False, report=None, original=None, transport_only=Fal
             require(raw == read_file(original, len(raw)), 'decoded FAT differs from supplied file')
         del raw
         if root_dir is not None:
+            if 'dagu-usb-root=1' in result['kernel_args'].split():
+                from ram_firmware import check_boot
+                require(firmware, 'USB root pairing requires the actual boot firmware')
+                result['ram_firmware_sha256'] = check_boot(firmware)
             result.update(check_installation(scratch, root_dir, result['kernel_args']))
     result.update(input_sha256=input_hash, input_bytes=input_size,
                   chunks=result['payload_bytes']//MIB, report_checked=report is not None,
