@@ -126,6 +126,9 @@ inline INT32 macReadVerified(const MacExtent &window, const vr_view &view, const
     return kUfsStatusOk;
 }
 
+#if DAGU_UFS_READ_ONLY
+BOOL macPrepareUsbRoot(MacLayout &layout);
+#endif
 BOOL macPrepareVerified(const MacLayout &layout);
 BOOL macVerifiedExtent(UINT64 first4k, UINT64 blocks4k, UINT64 *bytes);
 BOOL macVerifiedIdentity(UINT64 first4k, const CHAR8 *uuid, UINT8 *digest);

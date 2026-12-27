@@ -440,6 +440,13 @@ def check_addon_bounds(addon):
 def check_runtime(scratch, line, handoff, runtime, trust):
     args = line.split()
     handoff.check_adt(read_file(scratch / 'kernel.macho.adt', 16*MIB), args)
+    if 'dagu-usb-root=1' in args:
+        from macos27_fileset import Fileset
+        image = Fileset(scratch / 'kernel.macho')
+        syms = image.symbols('com.apple.kernel')
+        for name in ('_dagu_usb_root_read_pages', '__ZN12dagu_ufsdisk17macPrepareUsbRootERNS_9MacLayoutE'):
+            require(name in syms and image.executable(syms[name]), 'missing USB root implementation ' + name)
+        del image
     switches = {'dagu-gpu-start=1', 'dagu-metal=1', 'gpu-addon=1'}
     metal = switches.issubset(args)
     require(metal or switches.isdisjoint(args), 'incomplete desktop boot switches')

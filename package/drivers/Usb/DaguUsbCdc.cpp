@@ -57,6 +57,7 @@
 #include "soc/Qcom/smmu/QcomAppsSmmu.h"
 #if defined(DAGU_MACOS_USB_CDC)
 #include "DaguUsbReadOnly.h"
+#include "DaguUsbRoot.h"
 #include "init/DaguInitTable.h"
 extern "C" UINT32 dagu_ufs_macos_status_v1(VOID);
 extern "C" __attribute__((used, visibility("default"))) const CHAR8 dagu_usb_macos_read_only_v1[] =
@@ -1220,20 +1221,41 @@ static VOID daguEp0StartStatus(DaguUsbHw &hw, UINT32 dep)
 // ---------------------------------------------------------------------------------------------
 // Bulk endpoints (dep2 OUT = commands, dep3 IN = everything we send).
 
+#if defined(DAGU_MACOS_USB_CDC)
+static dagu_cdc::RootWire gWire;
+static bool gUsbRoot = false;
+// No vendor interface in this build. The unused upper 32 KiB can take
+// OUT bursts without aliasing the event ring, control TRBs or IN staging.
+constexpr UINT32 kRootRxOffset = DAGU_USB_DMA_TOTAL - dagu_cdc::bulkBytes;
+static_assert(kRootRxOffset >= DAGU_USB_DMA_EP3_BUF_OFF + DAGU_USB_TX_CHUNK);
+#endif
+
 static VOID daguArmBulkOut(DaguUsbHw &hw)
 {
     if (!hw.configured || hw.ep2Armed) return;
-    daguUsbCacheRange(hw.dmaVirt + DAGU_USB_DMA_EP2_BUF_OFF, hw.bulkMps, 1);
+#if defined(DAGU_MACOS_USB_CDC)
+    if (gUsbRoot && gWire.state() == dagu_cdc::RootWire::Failed) return;
+    const UINT32 rxOffset = gUsbRoot ? kRootRxOffset : DAGU_USB_DMA_EP2_BUF_OFF;
+    const UINT32 rxCapacity = gUsbRoot ? dagu_cdc::bulkBytes : hw.bulkMps;
+#else
+    const UINT32 rxOffset = DAGU_USB_DMA_EP2_BUF_OFF;
+    const UINT32 rxCapacity = hw.bulkMps;
+#endif
+    daguUsbCacheRange(hw.dmaVirt + rxOffset, rxCapacity, 1);
     volatile UINT32 *t = reinterpret_cast<volatile UINT32 *>(hw.dmaVirt + DAGU_USB_DMA_EP2_TRB_OFF);
-    const UINT64 bufPa = hw.dmaPhys + DAGU_USB_DMA_EP2_BUF_OFF;
+    const UINT64 bufPa = hw.dmaPhys + rxOffset;
     const UINT64 trbPa = hw.dmaPhys + DAGU_USB_DMA_EP2_TRB_OFF;
     t[0] = static_cast<UINT32>(bufPa);
     t[1] = static_cast<UINT32>(bufPa >> 32);
-    t[2] = hw.bulkMps;
+    t[2] = rxCapacity;
     // CSP: the controller writes the actual transfer size into the size field, which is how the
     // completion handler learns how many bytes the host sent.
     t[3] = DWC3_TRBCTL_NORMAL | DWC3_TRB_CTRL_CSP | DWC3_TRB_CTRL_ISP_IMI | DWC3_TRB_CTRL_IOC |
            DWC3_TRB_CTRL_LST;
+#if defined(DAGU_MACOS_USB_CDC)
+    // End an OUT burst on a short packet, e.g. the final echoed 24 bytes.
+    if (gUsbRoot) t[3] = t[3] & ~DWC3_TRB_CTRL_CSP;
+#endif
     __asm__ volatile("dsb sy" ::: "memory");
     t[3] |= DWC3_TRB_CTRL_HWO;
     daguUsbCacheRange(hw.dmaVirt + DAGU_USB_DMA_EP2_TRB_OFF, 64u, 1);
@@ -1243,6 +1265,9 @@ static VOID daguArmBulkOut(DaguUsbHw &hw)
         hw.ep2RscIdx = DWC3_DEPCMD_RSC_IDX(raw);
         hw.ep2Armed = true;
     }
+#if defined(DAGU_MACOS_USB_CDC)
+    else if (gUsbRoot) gWire.abort();
+#endif
 }
 
 static bool daguStartBulkIn(DaguUsbHw &hw, const UINT8 *data, UINT32 len)
@@ -3124,6 +3149,7 @@ struct DaguSession {
 
     VOID clearConsole()
     {
+        if (gUsbRoot) gWire.resetBus();
         input.reset();
         reply.reset();
         hw.lineState = 0;
@@ -5916,16 +5942,33 @@ static VOID daguHandleDepEvent(DaguSession &s, UINT32 ev)
         hw.ep2Armed = false;
         hw.ep2RscIdx = 0u;
         daguUsbCacheRange(hw.dmaVirt + DAGU_USB_DMA_EP2_TRB_OFF, 64u, 2);
-        daguUsbCacheRange(hw.dmaVirt + DAGU_USB_DMA_EP2_BUF_OFF, hw.bulkMps, 2);
+#if defined(DAGU_MACOS_USB_CDC)
+        const UINT32 rxOffset = gUsbRoot ? kRootRxOffset : DAGU_USB_DMA_EP2_BUF_OFF;
+        const UINT32 rxCapacity = gUsbRoot ? dagu_cdc::bulkBytes : hw.bulkMps;
+#else
+        const UINT32 rxOffset = DAGU_USB_DMA_EP2_BUF_OFF;
+        const UINT32 rxCapacity = hw.bulkMps;
+#endif
+        daguUsbCacheRange(hw.dmaVirt + rxOffset, rxCapacity, 2);
         volatile UINT32 *t = reinterpret_cast<volatile UINT32 *>(hw.dmaVirt + DAGU_USB_DMA_EP2_TRB_OFF);
         // CSP made the controller write the residual length into the TRB's size field.
+#if defined(DAGU_MACOS_USB_CDC)
+        if (gUsbRoot && !dagu_cdc::validCompletion(status, t[2], t[3], rxCapacity)) {
+            gWire.abort();
+            return;
+        }
+#endif
         const UINT32 rem = t[2] & DWC3_TRB_SIZE_MASK;
-        const UINT32 got = (rem <= hw.bulkMps) ? (hw.bulkMps - rem) : 0u;
-        const UINT8 *rx = hw.dmaVirt + DAGU_USB_DMA_EP2_BUF_OFF;
+        const UINT32 got = (rem <= rxCapacity) ? (rxCapacity - rem) : 0u;
+        const UINT8 *rx = hw.dmaVirt + rxOffset;
 #if defined(DAGU_MACOS_USB_CDC)
         if (hw.configured && got) {
             hw.hostReady = true;
-            for (UINT32 i = 0; i < got; ++i) daguMacReply(s, s.input.feed(rx[i]));
+            if (gUsbRoot) {
+                gWire.feed(rx, got);
+            } else {
+                for (UINT32 i = 0; i < got; ++i) daguMacReply(s, s.input.feed(rx[i]));
+            }
         }
 #else
         hw.hostReady = true;
@@ -5947,6 +5990,13 @@ static VOID daguHandleDepEvent(DaguSession &s, UINT32 ev)
     }
 
     if (dep == 3u && kind == DWC3_DEPEVT_XFERCOMPLETE) {
+#if defined(DAGU_MACOS_USB_CDC)
+        if (gUsbRoot) {
+            daguUsbCacheRange(hw.dmaVirt + DAGU_USB_DMA_EP3_TRB_OFF, 64u, 2);
+            const volatile UINT32 *t = reinterpret_cast<volatile UINT32 *>(hw.dmaVirt + DAGU_USB_DMA_EP3_TRB_OFF);
+            if (!dagu_cdc::validCompletion(status, t[2], t[3], 0)) gWire.abort();
+        }
+#endif
         hw.ep3Busy = false;
         hw.ep3RscIdx = 0u;
         return;
@@ -6627,7 +6677,7 @@ static VOID daguSelftestRecover(DaguSession &s)
 // ---------------------------------------------------------------------------------------------
 // The polled console thread.
 
-static VOID daguUsbThread(VOID *arg, wait_result_t waitResult)
+static VOID daguUsbThreadBody(VOID *arg, wait_result_t waitResult)
 {
     (void)arg;
     (void)waitResult;
@@ -6738,6 +6788,9 @@ static VOID daguUsbThread(VOID *arg, wait_result_t waitResult)
         // A Bulk IN that never completes would otherwise wedge the console forever; 2 s is far
         // longer than any 16 KiB transfer needs at high speed.
         if (s->hw.ep3Busy && now > s->hw.ep3ArmTick + 2000ULL) {
+#if defined(DAGU_MACOS_USB_CDC)
+            if (gUsbRoot) gWire.abort();
+#endif
             daguEndDepTransfer(s->hw, 3, s->hw.ep3RscIdx, s->hw.ep3Busy);
         }
 
@@ -6760,7 +6813,11 @@ static VOID daguUsbThread(VOID *arg, wait_result_t waitResult)
 
         if (s->hw.configured && s->hw.hostReady) {
 #if defined(DAGU_MACOS_USB_CDC)
-            if (!s->hw.ep3Busy && s->reply.used) {
+            if (gUsbRoot) {
+                using Wire = dagu_cdc::RootWire;
+                if (!s->hw.ep3Busy && gWire.advance(Wire::Pending, Wire::Receiving) &&
+                    !daguStartBulkIn(s->hw, gWire.request, dagu_cdc::requestBytes)) gWire.abort();
+            } else if (!s->hw.ep3Busy && s->reply.used) {
                 const UINT32 n = s->reply.pop(txScratch, DAGU_USB_TX_CHUNK);
                 (void)daguStartBulkIn(s->hw, txScratch, n);
             }
@@ -6821,7 +6878,11 @@ static VOID daguUsbThread(VOID *arg, wait_result_t waitResult)
                 IOSleep(10);
             }
 #if defined(DAGU_MACOS_USB_CDC)
-        } else if (s->hw.ep3Busy || s->reply.used > 0) {
+        } else if (gUsbRoot && gWire.state() == dagu_cdc::RootWire::Receiving) {
+            // Process a burst promptly. Yield regularly even if the PC stalls.
+            if (now % 8u == 0) IOSleep(1);
+            else IODelay(50);
+        } else if (gUsbRoot || s->hw.ep3Busy || s->reply.used > 0) {
 #else
         } else if (s->hw.ep3Busy || s->reply.used > 0 || s->screen.streaming ||
                    gMuxTxqCount > 0u) {
@@ -6833,6 +6894,14 @@ static VOID daguUsbThread(VOID *arg, wait_result_t waitResult)
             IOSleep(5);
         }
     }
+}
+
+static VOID daguUsbThread(VOID *arg, wait_result_t waitResult)
+{
+    daguUsbThreadBody(arg, waitResult);
+#if defined(DAGU_MACOS_USB_CDC)
+    if (gUsbRoot) gWire.abort();
+#endif
 }
 
 }  // namespace
@@ -6866,6 +6935,9 @@ extern "C" VOID dagu_usb_debug_probe(void)
     // `dagu-usb-id=apple` switches the descriptors only; anything else (including the argument
     // being absent, which is what board.toml ships) is the historic legacy identity. Parsed next
     // to the level so both keys are decided in the same place, before any descriptor can be read.
+    // The dedicated root can start at L2 and the console hook runs again
+    // at L4. Only the winning caller may write descriptor state.
+    if (__atomic_exchange_n(&started, 1, __ATOMIC_ACQ_REL)) return;
     CHAR8 idName[16] = {};
     gDaguUsbIdMode = DAGU_USB_ID_LEGACY;
     if (PE_parse_boot_argn("dagu-usb-id", idName, sizeof(idName))) {
@@ -6876,7 +6948,10 @@ extern "C" VOID dagu_usb_debug_probe(void)
             LOG_WARN(TAG_USB, USB_CORE, "dagu-usb-id=%s unknown, using legacy\n", idName);
         }
     }
-    if (__atomic_exchange_n(&started, 1, __ATOMIC_ACQ_REL)) return;
+#if defined(DAGU_MACOS_USB_CDC)
+    UINT32 rootMode = 0;
+    gUsbRoot = PE_parse_boot_argn("dagu-usb-root", &rootMode, sizeof(rootMode)) && rootMode == 1u;
+#endif
     gDaguUsbMode = mode;
     // DebugUtil v2 starts with every mask at zero: open this module's I/W/E bits for all three
     // USB sub-modules here, then let dagu-log-usb-{v,d,i,w,e} override per level/bitmask.
@@ -6894,4 +6969,32 @@ extern "C" VOID dagu_usb_debug_probe(void)
     if (kernel_thread_start(daguUsbThread, nullptr, &th) == KERN_SUCCESS && th) {
         thread_deallocate(th);
     }
+#if defined(DAGU_MACOS_USB_CDC)
+    else if (gUsbRoot) gWire.abort();
+#endif
 }
+
+#if defined(DAGU_MACOS_USB_CDC)
+// UfsMacVerified serializes all callers. The first request gives Windows
+// time to enumerate the port. Later transfers have a shorter deadline.
+extern "C" bool dagu_usb_root_read_pages(UINT64 first, UINT32 count, VOID *dst)
+{
+    using Wire = dagu_cdc::RootWire;
+    if (!gUsbRoot || !dst) return false;
+    if (gWire.state() == Wire::Waiting) {
+        const UINT64 start = nowMs();
+        while (gWire.state() == Wire::Waiting && nowMs() - start < 120000u) IOSleep(10);
+    }
+    if (gWire.begin(first, count)) {
+        const UINT64 start = nowMs();
+        while (nowMs() - start < 15000u) {
+            const auto state = gWire.state();
+            if (state == Wire::Done) return gWire.take(dst, count);
+            if (state == Wire::Failed) break;
+            IOSleep(1);
+        }
+    }
+    gWire.abort();
+    return false;
+}
+#endif

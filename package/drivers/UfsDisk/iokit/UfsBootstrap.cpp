@@ -328,6 +328,27 @@ extern "C" VOID native_source_storage_start(VOID)
     __atomic_store_n(&gClassesRegistered, 1u, __ATOMIC_RELEASE);
     LOG_INFO(TAG_UFS, UFS_CORE, "classes registered\n");
 
+#if DAGU_MACOS_VERIFIED_ROOT && DAGU_UFS_READ_ONLY
+    // Explicit selection is exclusive even when enumeration or verification fails.
+    UINT32 usbRoot = 0;
+    if (PE_parse_boot_argn("dagu-usb-root", &usbRoot, sizeof(usbRoot)) && usbRoot) {
+        dagu_ufsdisk::MacLayout layout{};
+        if (usbRoot != 1 || !dagu_ufsdisk::macPrepareUsbRoot(layout)) {
+            setLastError("USB root connection or authentication failed");
+            LOG_ERROR(TAG_UFS, UFS_CORE, "USB root unavailable, stopping before internal UFS\n");
+            return;
+        }
+        __atomic_store_n(&gGeometryValid, 1u, __ATOMIC_RELEASE);
+        if (!publishRootWindows(layout)) {
+            setLastError("USB root publication failed");
+            return;
+        }
+        loadApfs();
+        startNativeRamBlock();
+        return;
+    }
+#endif
+
     /* 3. Controller, display scan-out bridge, then the two GPTs. Nothing is written here. */
     const CHAR8 *why = "not attempted";
     if (!dagu_ufsdisk::halBringUp(&why)) {

@@ -44,6 +44,12 @@ fi
 
 COMMON_FLAGS="-Wall -Wextra -Werror -fsanitize=address,undefined -fno-omit-frame-pointer -O1"
 
+echo "== usb: dedicated read-only root transport"
+# shellcheck disable=SC2086
+$CXX $SYSROOT_FLAG $COMMON_FLAGS $CODESIGN_FLAG -std=c++17 \
+    -I"$COMMON" -I"$USBDAGU" "$USBDAGU/tests/usb_root_test.cpp" -o "$OUT/usb-root-test"
+"$OUT/usb-root-test"
+
 echo "== usb: macOS read-only CDC parser, replies and enumeration"
 # shellcheck disable=SC2086
 $CXX $SYSROOT_FLAG $COMMON_FLAGS $CODESIGN_FLAG -std=c++17 \

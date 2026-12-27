@@ -41,11 +41,13 @@ def main():
         [HERE + 'test_gpu_abi.py', '--unixnu', '../UniXNU'],
         *[[HERE + 'test_' + name + '.py'] for name in (
             'modules', 'providers', 'ath11k_sources', 'wifi_build', 'macos_hooks',
-            'macos_image', 'macos_root', 'local_root', 'windows_boot', 'windows_ipsw', 'recover_signed_root', 'storage_abi')],
+            'macos_image', 'macos_root', 'local_root', 'windows_boot', 'windows_ipsw', 'recover_signed_root',
+            'receive_sealed_boot', 'serve_usb_root', 'storage_abi')],
         [UFS + 'test_mac_windows.py'],
         [UFS + 'test_data_cow.py'],
         ['package/drivers/UfsDisk/experimental/test_usb_root.py'],
         ['package/drivers/UfsDisk/experimental/test_usb_bot.py'],
+        ['package/drivers/UfsDisk/experimental/UsbStorage/tests/test_usb_storage.py'],
         [HERE + 'run_windows_drivers.py'],
     ]
     audio = [HERE + 'test_audio_abi.py']
@@ -55,7 +57,8 @@ def main():
         audio += ['--candidate', kernel]
         jobs += [[DAGU + 'test_macos27_hid.py', '--candidate', kernel],
                  [HERE + 'test_display_abi.py', '--candidate', kernel],
-                 [HERE + 'test_usb_host.py', '--candidate', kernel]]
+                 [HERE + 'test_usb_host.py', '--candidate', kernel],
+                 ['package/drivers/UfsDisk/experimental/UsbStorage/tests/check_usb_components.py', kernel]]
         if args.final:
             jobs += [[HERE + 'test_storage_abi.py', '--candidate', kernel],
                      [HERE + 'check_final_kernel.py', '--wifi', '--read-only', kernel]]

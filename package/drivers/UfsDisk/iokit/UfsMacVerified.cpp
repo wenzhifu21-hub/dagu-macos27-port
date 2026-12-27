@@ -2,6 +2,11 @@
 #include "UfsDiskAbi.h"
 #if DAGU_MACOS_VERIFIED_ROOT
 #include "UfsMacWindows.h"
+#if DAGU_UFS_READ_ONLY
+#include "../../Usb/DaguUsbRoot.h"
+extern "C" bool dagu_usb_root_read_pages(UINT64, UINT32, VOID *);
+extern "C" VOID dagu_usb_debug_probe(VOID);
+#endif
 #include "UfsDmaPool.h"
 #include "dagu_root_pins.h"
 #include <libkern/crypto/sha2.h>
@@ -33,6 +38,24 @@ BOOL gVerified;
 UfsDmaPool gTransport;
 UfsDmaPool gSnapshot;
 
+#if DAGU_UFS_READ_ONLY
+// Synthetic nonzero base used only to reuse the six-extent bounds checks.
+// File offset zero is the SHNGROOT header, never a GPT or a UFS address.
+constexpr UINT64 kUsbBase = 256;
+IOLock *gSerialLock;
+INT32 readUsb(UINT8 lun, UINT64 first, UINT32 count, VOID *dst)
+{
+    if (lun || !dst || first < kUsbBase || !gSerialLock) return kUfsStatusBadArgument;
+    IOLockLock(gSerialLock);
+    const bool ok = dagu_usb_root_read_pages(first - kUsbBase, count, dst);
+    IOLockUnlock(gSerialLock);
+    return ok ? kUfsStatusOk : kUfsStatusIoError;
+}
+#endif
+
+// Selected once before any policy is authenticated or any device is published.
+MacRead gReader;
+
 /* Only trusted compile-time pins identify a slot. Verify the complete envelope
  * before serving a single block. Its wired pages live for the life of the kernel. */
 BOOL preparePolicy(unsigned i, UINT8 *dma)
@@ -49,7 +72,7 @@ BOOL preparePolicy(unsigned i, UINT8 *dma)
     for (UINT64 offset = 0; offset < extent.bytes;) {
         const UINT64 left = extent.bytes - offset;
         const UINTN chunk = left < UfsDmaPool::kBufferBytes ? left : UfsDmaPool::kBufferBytes;
-        if (halRead4k(0, extent.first4k + offset / 4096, static_cast<UINT32>(macBlocks(chunk)),
+        if (gReader(0, extent.first4k + offset / 4096, static_cast<UINT32>(macBlocks(chunk)),
                       dma) != kUfsStatusOk) return FALSE;
         memcpy(data + offset, dma, chunk);
         offset += chunk;
@@ -80,9 +103,32 @@ int indexOf(UINT64 first)
 }
 } // namespace
 
+#if DAGU_UFS_READ_ONLY
+BOOL macPrepareUsbRoot(MacLayout &layout)
+{
+    if (gReader || gSerialLock) return FALSE;
+    gSerialLock = IOLockAlloc();
+    if (!gSerialLock) return FALSE;
+    gReader = readUsb;
+    dagu_usb_debug_probe();
+    static UINT8 header[4096];
+    UnixnuDiskGeometry geom{};
+    geom.valid = TRUE;
+    geom.unixnuFirst4k = kUsbBase;
+    geom.unixnuBlocks4k = UFSDISK_UNIXNU_TOTAL_BLOCKS_4K;
+    geom.logReserveBlocks4k = UFSDISK_LOGRESERVE_BLOCKS_4K;
+    geom.logReserveFirst4k = kUsbBase + geom.unixnuBlocks4k - geom.logReserveBlocks4k;
+    const bool ok = readUsb(0, kUsbBase, 1, header) == kUfsStatusOk &&
+                    macParseLayout(header, 4096, geom, vr_xnu_crypto, layout) &&
+                    layout.imageBytes == dagu_cdc::rootBytes;
+    return ok && macPrepareVerified(layout);
+}
+#endif
+
 BOOL macPrepareVerified(const MacLayout &layout)
 {
     if (__atomic_load_n(&gVerified, __ATOMIC_ACQUIRE) || !gTransport.init()) return FALSE;
+    if (!gReader) gReader = halRead4k;
     gLayout = layout;
     UINT8 *dma = gTransport.acquire();
     BOOL ok = dma && gSnapshot.init();
@@ -131,7 +177,7 @@ INT32 macWindowRead(UINT64 first, UINT64 sector, UINT64 count, const UfsUserBuff
     if (!dma) return kUfsStatusNotReady;
     UINT8 *snapshot = gSnapshot.acquire();
     const INT32 status = macReadVerified(gLayout.root[i], gPolicies[i].view, vr_xnu_crypto, sector,
-                                        count, ops, done, halRead4k, dma, snapshot);
+                                        count, ops, done, gReader, dma, snapshot);
     if (snapshot) gSnapshot.release(snapshot);
     gTransport.release(dma);
     return status;

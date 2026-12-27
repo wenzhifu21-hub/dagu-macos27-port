@@ -95,6 +95,8 @@ def check_adt(blob, args):
                   'window-auto=0', 'memory-outside=0', 'arm64_maxoffset=0x7ffe000000',
                   'timebase-hz=24000000', 'timebase-user=1', 'apfs-boot-shim=1'):
         require(value in args, 'missing ' + value)
+    if 'dagu-usb-root' in keys:
+        require({'dagu-usb-root=1', 'dagu-usb=1', 'dagu-usb-id=apple'}.issubset(args), 'wrong USB root mode')
     require(not set(keys).intersection({'data-persist', 'data-reset', 'native-ufs-root-noverify'}),
             'unexpected persistent or unverified boot')
     print('PASS ADT and boot arguments:', len(tree), 'nodes,', len(payload.check_args(args)), 'argument bytes')
@@ -183,7 +185,11 @@ def check_boot(ctx, boot, scratch, transport_only, root_dir):
     from macos27_trust import validate_bundle
     args = set(entry['args'].split())
     switches = {'dagu-gpu-start=1', 'dagu-metal=1', 'gpu-addon=1'}
+    if os.getenv('DAGU_REQUIRE_USB_ROOT') == '1':
+        require('dagu-usb-root=1' in args, 'missing dedicated USB root argument')
     metal = switches.issubset(args)
+    if os.getenv('DAGU_METAL_TREE'):
+        require(metal, 'missing desktop arguments')
     require(metal or args.isdisjoint(switches), 'incomplete desktop boot switches')
     count = macos27_runtime.check_addon((scratch / 'kernel.macho.gpuaddon').read_bytes(), metal=metal)
     validate_bundle((scratch / 'kernel.macho.trustcache').read_bytes(), count)

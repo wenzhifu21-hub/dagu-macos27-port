@@ -13,9 +13,9 @@ FLAGS := -Wno-c99-designator -Wno-reorder-init-list -Wno-deprecated-declarations
 STRIP_SRCS := DaguUsbCdc.cpp
 EXPORTS    := dagu_usb_debug_probe
 ifeq ($(UNIXNU_XNU_TARGET),macosx)
-# First boot: CDC summaries only. No usbmux traffic or host marker classes.
+# CDC summaries or an explicitly selected, exclusive read-only root link. No usbmux traffic or host marker classes.
 DEFINES += DAGU_MACOS_USB_CDC=1
-EXPORTS += dagu_usb_macos_read_only_v1
+EXPORTS += dagu_usb_macos_read_only_v1 dagu_usb_root_read_pages
 STRINGS := DAGU_USB_MACOS_READ_ONLY_V1
 EXPECT_SLOTS := 0
 FORBID_IMPORTS := dagu_cmd_dispatch dagu_board_cmds_register_all msgbufp \
