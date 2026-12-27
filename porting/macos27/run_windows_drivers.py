@@ -1,4 +1,4 @@
-"""Run the device-free HWMonitor, SysHook, Touch, Sensors and Display tests on Windows x64.
+"""Run the device-free HWMonitor, SysHook, Audio, Touch, Sensors and Display tests on Windows x64.
 
 Set ZIG to zig.exe (tested with 0.15.2), and install the MSVC x64 tools
 and Windows 10/11 SDK. This runner uses Zig's Clang frontend and lld-link.
@@ -114,6 +114,14 @@ static inline int clock_gettime(int clock, struct timespec *ts) {
     suite('syshook_mac', *hook_core, macos, profiles, args=['macos-27.3-26C5035r'])
     suite('syshook_ipad', *hook_core, ipados, profiles, args=['ipados-17.7.11-21H461'])
 
+    audio = PKG / 'drivers/Audio'
+    audio_headers = [COMMON, audio / 'board', audio / 'dsp']
+    def audio_unit(path):
+        return compile_unit(audio / path, 'c++17', audio_headers, '-include', out / 'win_clock.h')
+
+    suite('audio_abi', audio_unit('tests/audio_abi_test.cpp'))
+    suite('audio_stream', audio_unit('tests/audio_stream_test.cpp'), audio_unit('dsp/DaguAudioStream.cpp'))
+
     for suffix, std in [('c', 'c11'), ('cpp', 'c++20')]:
         probe = out / ('fps.' + suffix)
         probe.write_text('''#include "DaguDispFpsTracker.h"
@@ -157,7 +165,7 @@ int fps(DaguDispFpsTracker *tracker, UINT64 now) {
                           encoding='ascii')
         suite(source.stem, compile_unit(source, 'c++17', includes, *opts), registry, *debug)
     print('PASS: Windows logic tests (HWMonitor concurrency, SysHook including both OS profiles, '
-          'Display, macOS pointer, Touch, 11 Sensors suites). No sanitizers or IOKit runtime.')
+          'Audio ABI and stream, Display, macOS pointer, Touch, 11 Sensors suites). No sanitizers or IOKit runtime.')
 
 
 if __name__ == '__main__':

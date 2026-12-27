@@ -46,8 +46,11 @@ def main():
         [UFS + 'test_data_cow.py'],
         [HERE + 'run_windows_drivers.py'],
     ]
+    audio = [HERE + 'test_audio_abi.py']
+    jobs.append(audio)
     if args.candidate:
         kernel = args.candidate.resolve(strict=True)
+        audio += ['--candidate', kernel]
         jobs += [[DAGU + 'test_macos27_hid.py', '--candidate', kernel],
                  [HERE + 'test_display_abi.py', '--candidate', kernel],
                  [HERE + 'test_usb_host.py', '--candidate', kernel]]
