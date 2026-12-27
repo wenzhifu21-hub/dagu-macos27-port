@@ -446,13 +446,22 @@ def check_network_symbols(listing, probe_only):
                 raise SystemExit(f"{ARCHIVE_NAME}: {name} has invalid definitions {types}")
 
 
+def object_members(listing, library):
+    # Apple cctools ar -t includes the BSD symbol index. LLVM ar hides it.
+    indexes = {"__.SYMDEF", "__.SYMDEF SORTED", "__.SYMDEF_64", "__.SYMDEF_64 SORTED"}
+    members = listing.splitlines()
+    if members and members[0] in indexes:
+        members.pop(0)
+    if not members or len(set(members)) != len(members) or any(
+            not n.endswith(".o") or Path(n).name != n or "\\" in n or ":" in n for n in members):
+        raise SystemExit(f"{library}: expected unique object basenames, got {members!r}")
+    return members
+
+
 def check_library_target(library, check_object, ar=("xcrun", "ar")):
     """Validate every member, including ones with no public nw_wifi_* symbols."""
     library = library.resolve()
-    members = subprocess.check_output([*ar, "-t", library], text=True).splitlines()
-    if not members or len(set(members)) != len(members) or any(
-            Path(n).name != n or not n.endswith(".o") for n in members):
-        raise SystemExit(f"{library}: expected unique object basenames")
+    members = object_members(subprocess.check_output([*ar, "-t", library], text=True), library)
     with tempfile.TemporaryDirectory() as scratch:
         subprocess.run([*ar, "-x", library], cwd=scratch, check=True)
         for name in members:

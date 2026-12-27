@@ -49,6 +49,14 @@ class WifiBuildTests(unittest.TestCase):
         with patch.dict(os.environ, PROFILE):
             self.assertEqual(driver['toolchain_flags'](None), ['-target', 'arm64e-apple-ios27.0'])
 
+    def test_bsd_and_llvm_archive_indexes(self):
+        names = driver['object_members']
+        for index in ("", "__.SYMDEF\n", "__.SYMDEF SORTED\n", "__.SYMDEF_64 SORTED\n"):
+            self.assertEqual(names(index + "a.o\nb.o\n", "probe.a"), ["a.o", "b.o"])
+        for bad in ("", "__.SYMDEF", "a.o\na.o", "a.o\n__.SYMDEF", "other", "../a.o", "a\\b.o"):
+            with self.assertRaises(SystemExit):
+                names(bad, "probe.a")
+
     def test_network_contract(self):
         audit = driver['check_network_symbols']
         valid = 'U _nw_wifi_start\n0 T _nw_wifi_start\n0 S _nw_wifi_stats\nU _nw_wifi_stats'
