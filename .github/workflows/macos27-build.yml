@@ -44,6 +44,7 @@ jobs:
           python3 porting/macos27/test_gpu_abi.py --unixnu ../UniXNU
           python3 -m venv "$RUNNER_TEMP/dagu-verifier"
           "$RUNNER_TEMP/dagu-verifier/bin/python" -m pip install cryptography
+          "$RUNNER_TEMP/dagu-verifier/bin/python" porting/macos27/test_recover_signed_root.py
           "$RUNNER_TEMP/dagu-verifier/bin/python" package/drivers/UfsDisk/tests/test_mac_windows.py
           "$RUNNER_TEMP/dagu-verifier/bin/python" package/drivers/UfsDisk/experimental/test_usb_root.py
           "$RUNNER_TEMP/dagu-verifier/bin/python" package/drivers/UfsDisk/experimental/test_usb_bot.py
@@ -51,9 +52,10 @@ jobs:
           python3 porting/macos27/test_storage_abi.py
           python3 porting/macos27/test_providers.py
   kernel:
+    needs: probes
     if: "!contains(github.event.head_commit.message, '[host only]') && !contains(github.event.head_commit.message, '[firmware only]') && !contains(github.event.head_commit.message, '[media only]')"
-    runs-on: macos-26-intel
-    timeout-minutes: 180
+    runs-on: ${{ contains(github.event.head_commit.message, '[desktop]') && 'macos-26' || 'macos-26-intel' }}
+    timeout-minutes: 210
     env:
       DAGU_UFS_READ_ONLY: "1"
     steps:
@@ -93,6 +95,26 @@ jobs:
           xcodebuild -version
           python3 ./unixnu defconfig dagu_macos_defconfig -D ../device --config ../device/unixnu.gha.toml --os macos-27
           python3 ./unixnu fetch -D ../device --config ../device/unixnu.gha.toml --os macos-27
+      - name: Require all board host suites and offline HAL tests before sealed builds
+        if: contains(github.event.head_commit.message, '[sealed boot]')
+        working-directory: device
+        env:
+          UNIXNU_XNU_TARGET: macosx
+        run: |
+          set -euo pipefail
+          llvm_bin="$(brew --prefix llvm@20)/bin"
+          if ! test -x "$llvm_bin/llvm-objcopy"; then
+            llvm_bin="$(brew --prefix llvm)/bin"
+            if ! test -x "$llvm_bin/llvm-objcopy"; then HOMEBREW_NO_AUTO_UPDATE=1 brew install --force-bottle llvm; fi
+          fi
+          export PATH="$PATH:$llvm_bin"
+          export SDKROOT="$(xcrun --sdk macosx --show-sdk-path)"
+          export CC="$(xcrun -f clang)"
+          export CXX="$(xcrun -f clang++)"
+          bash scripts/check-device.sh
+          python3 porting/macos27/test_audio_abi.py
+          python3 package/drivers/Audio/macos27/build-hal.py --build
+          python3 package/drivers/Audio/macos27/build-hal.py --verify-only
       - name: IPSW info and fetch
         working-directory: UniXNU
         run: |
@@ -234,13 +256,19 @@ jobs:
           brew install mtools nasm acpica dtc blacktop/tap/ipsw openssl@3
           export PATH="$(brew --prefix openssl@3)/bin:$PATH"
           echo "$(brew --prefix openssl@3)/bin" >> "$GITHUB_PATH"
-          # The Intel runner provides LLVM 20 but not the COFF linker.
-          # Zig 0.15.2 distributes LLD 20.1.2 in its macOS x86_64 wheel.
-          brew_bin="$(brew --prefix llvm@20)/bin"
-          linker="$RUNNER_TEMP/edk2-lld"
-          python3 -m pip install --only-binary=:all: --no-deps --target "$linker" ziglang==0.15.2
-          printf '%s\n' '#!/bin/sh' 'exec "$RUNNER_TEMP/edk2-lld/ziglang/zig" lld-link "$@"' > "$linker/lld-link"
-          chmod +x "$linker/lld-link"
+          if [[ "$(uname -m)" == arm64 ]]; then
+            brew install --force-bottle llvm lld
+            brew_bin="$(brew --prefix llvm)/bin"
+            linker="$(brew --prefix lld)/bin"
+          else
+            # The Intel runner provides LLVM 20 but not the COFF linker.
+            # Zig 0.15.2 distributes LLD 20.1.2 in its macOS x86_64 wheel.
+            brew_bin="$(brew --prefix llvm@20)/bin"
+            linker="$RUNNER_TEMP/edk2-lld"
+            python3 -m pip install --only-binary=:all: --no-deps --target "$linker" ziglang==0.15.2
+            printf '%s\n' '#!/bin/sh' 'exec "$RUNNER_TEMP/edk2-lld/ziglang/zig" lld-link "$@"' > "$linker/lld-link"
+            chmod +x "$linker/lld-link"
+          fi
           "$brew_bin/clang" --version
           "$linker/lld-link" --version
           edk_path="$linker:$brew_bin:$PATH"
@@ -248,6 +276,23 @@ jobs:
           opts=(-D ../device --config ../device/unixnu.gha.toml --os macos-27)
           PATH="$edk_path" python3 ./unixnu build firmware "${opts[@]}"
           echo "DAGU_EDK_BIN=$linker:$brew_bin" >> "$GITHUB_ENV"
+      - name: Build the desktop A650 bundle and verify its runtime on the same runner
+        if: contains(github.event.head_commit.message, '[desktop]')
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = arm64
+          export HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_CLEANUP=1 UNIXNU_PAGE_SIZE=4096
+          brew install --force-bottle ninja bison flex glslang shaderc spirv-tools llvm python@3.13
+          export PATH="$(brew --prefix llvm)/bin:$(brew --prefix bison)/bin:$(brew --prefix flex)/bin:$HOME/.cargo/bin:$PATH"
+          for tool in glslangValidator glslc spirv-val ninja llvm-as llvm-objcopy; do command -v "$tool"; done
+          rustup toolchain install 1.98.0 --profile minimal --component rust-src
+          py="$(brew --prefix python@3.13)/bin/python3.13"
+          "$py" -u device/scripts/dagu/macos27_metal.py --tree "$RUNNER_TEMP/dagu-metal"
+          DAGU_METAL_TREE="$RUNNER_TEMP/dagu-metal" "$py" device/porting/macos27/test_macos_hooks.py ArtifactTests.test_xcode_desktop
+          git -C UniXNU diff --quiet HEAD
+          echo "DAGU_METAL_TREE=$RUNNER_TEMP/dagu-metal" >> "$GITHUB_ENV"
+          df -h .
       - name: Extract and authenticate all three system volumes
         working-directory: UniXNU
         run: |
@@ -263,18 +308,26 @@ jobs:
         run: |
           set -euo pipefail
           opts=(-D ../device --config ../device/unixnu.gha.toml --os macos-27)
-          # Temporary media only. Never use a device ID or upload images or installation keys.
+          # Synthetic identity. No device identifiers or private keys leave the runner.
           export UNIXNU_UNIQUE_CHIP_ID="$(python3 -c 'import secrets; print(secrets.token_hex(8))')"
+          export DAGU_ROOT_POLICY_DIR="$RUNNER_TEMP/installation/headers"
           export DAGU_ROOT_PUBLIC_PEM="$RUNNER_TEMP/installation/build/verified-root-host/keys/owner-public.pem"
           work=../device/out/dagu/macos-27.3-26C5035r/dagu_macos
           # Force dependencies to notice the owner-Data header even on incremental XNU builds.
           test -f "$work/tree/build/xnu/owner-data-volume.h"
           touch "$work/tree/build/xnu/owner-data-volume.h"
+          if [[ -n "${DAGU_METAL_TREE:-}" ]]; then
+            opts+=(--kernel-arg dagu-gpu-start=1 --kernel-arg dagu-metal=1 --kernel-arg gpu-addon=1)
+          fi
           python3 ./unixnu build kernel payload --init-data "${opts[@]}"
           python3 ../device/porting/macos27/check_final_kernel.py --wifi --read-only "$work/kernel/kernel.macho"
           python3 ../device/porting/macos27/test_storage_abi.py --candidate "$work/kernel/kernel.macho"
           python3 ../device/porting/macos27/test_audio_abi.py --candidate "$work/kernel/kernel.macho" AudioTests.test_candidate
-          python3 ../device/porting/macos27/test_macos_hooks.py --archive "$work/tree/build/dagu/libSysHook.a" --runtime-dir "$work/runtime"
+          if [[ -n "${DAGU_METAL_TREE:-}" ]]; then
+            python3 ../device/porting/macos27/test_macos_hooks.py --archive "$work/tree/build/dagu/libSysHook.a" --runtime-dir "$work/runtime" --metal
+          else
+            python3 ../device/porting/macos27/test_macos_hooks.py --archive "$work/tree/build/dagu/libSysHook.a" --runtime-dir "$work/runtime"
+          fi
       - name: Assemble boot v1 and read back the paired kernel, trust, Data and root disks
         working-directory: UniXNU
         run: |
@@ -282,8 +335,8 @@ jobs:
           opts=(-D ../device --config ../device/unixnu.gha.toml --os macos-27)
           work=../device/out/dagu/macos-27.3-26C5035r/dagu_macos
           PATH="$DAGU_EDK_BIN:$PATH" python3 ./unixnu bootimg "${opts[@]}" --output "$RUNNER_TEMP/boot.img"
-          python3 ../device/porting/macos27/check_handoff.py --boot "$RUNNER_TEMP/boot.img" --root-dir "$RUNNER_TEMP/root"
-          python3 ../device/porting/macos27/windows_boot.py --boot "$RUNNER_TEMP/boot.img" --report "$work/payload/payload.json" --fat "$work/payload/payload.img"
+          DAGU_REQUIRE_ROOT_HEADERS=1 python3 ../device/porting/macos27/check_handoff.py --boot "$RUNNER_TEMP/boot.img" --root-dir "$RUNNER_TEMP/root"
+          python3 ../device/porting/macos27/windows_boot.py --boot "$RUNNER_TEMP/boot.img" --root-dir "$RUNNER_TEMP/root" --report "$work/payload/payload.json" --fat "$work/payload/payload.img"
           python3 - "$RUNNER_TEMP/boot.json" <<'PY'
           import json, sys
           from pathlib import Path
@@ -300,6 +353,34 @@ jobs:
           python3 package/drivers/Wifi/macos27/build-supplicant.py --verify-only
           python3 package/drivers/Wifi/macos27/build-addon.py --build
           python3 package/drivers/Wifi/macos27/build-addon.py --verify-only
+      - name: Encrypt only the validated Android v1 container for this recipient
+        id: seal
+        if: >-
+          success() && github.event_name == 'push' && github.run_attempt == 1 &&
+          github.repository == 'wenzhifu21-hub/dagu-macos27-port' &&
+          github.ref == 'refs/heads/codex/dagu-26c5035r' &&
+          contains(github.event.head_commit.message, '[sealed boot]')
+        run: |
+          set -euo pipefail
+          umask 077
+          cd "$RUNNER_TEMP"
+          pem="$GITHUB_WORKSPACE/device/porting/macos27/boot-recipient.pem"
+          test "$(shasum -a 256 "$pem" | cut -d' ' -f1)" = 3aef5b9470f65be135c3e852e77395d98e4b75fcb9c861efd1f5f9315a78f88b
+          test -f boot.img && test ! -L boot.img && test ! -e boot.img.cms
+          openssl cms -encrypt -binary -in boot.img -out boot.img.cms -outform DER \
+            -aes-256-gcm -recip "$pem" -keyopt rsa_padding_mode:oaep \
+            -keyopt rsa_oaep_md:sha256 -keyopt rsa_mgf1_md:sha256
+          test -s boot.img.cms
+          shasum -a 256 boot.img boot.img.cms
+      - name: Retain the encrypted boot container for one day
+        if: success() && steps.seal.outcome == 'success'
+        uses: actions/upload-artifact@v4
+        with:
+          name: dagu-sealed-boot-${{ github.run_id }}
+          path: ${{ runner.temp }}/boot.img.cms
+          compression-level: 0
+          retention-days: 1
+          if-no-files-found: error
       - name: Upload build diagnostics
         if: always()
         uses: actions/upload-artifact@v4
