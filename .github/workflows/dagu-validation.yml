@@ -14,7 +14,7 @@ permissions:
 
 jobs:
   host:
-    runs-on: macos-26
+    runs-on: macos-26-intel
     env:
       UNIXNU_XNU_TARGET: macosx
     timeout-minutes: 45
@@ -43,6 +43,8 @@ jobs:
           llvm_bin="$(brew --prefix llvm@20)/bin"
           if ! test -x "$llvm_bin/llvm-objcopy"; then llvm_bin="$(brew --prefix llvm)/bin"; fi
           export PATH="$PATH:$llvm_bin"
+          export CC="$(xcrun -f clang)"
+          export CXX="$(xcrun -f clang++)"
           xcrun clang --version
           uname -m
           bash scripts/check-device.sh
