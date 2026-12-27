@@ -40,7 +40,10 @@ class WifiBuildTests(unittest.TestCase):
         for name in driver['ATH11K_PROBE_HEADERS']:
             (include / name).touch()
         self.assertEqual(resolve(tree, checkout), (include, archive, []))
-        self.assertEqual(plan(True, archive), plan(False, None))
+        self.assertEqual(plan(True, archive)[:2], plan(False, None)[:2])
+        self.assertEqual(plan(True, archive)[2], ['-DDAGU_WIFI_MACOS_IFNET_ONLY=1'])
+        self.assertEqual(plan(False, archive)[2], [])
+        self.assertEqual(plan(False, None)[2], [])
         self.assertIn('DaguWifiNet.cpp', plan(True, archive)[0])
         self.assertIn('DaguWifiStack.cpp', plan(False, None)[0])
         (tree / 'include').mkdir(parents=True)
@@ -68,6 +71,39 @@ class WifiBuildTests(unittest.TestCase):
         for network in ('U _nw_wifi_step', '0 T _dagu_wifi_stack_start', 'U _dagu_wifi_net_stop'):
             with self.assertRaises(SystemExit):
                 audit(network, True)
+        for name in driver['IPADOS_SHELLS']:
+            for symbol in (f'__ZN{len(name)}{name}10gMetaClassE', f'__ZTV{len(name)}{name}'):
+                with self.assertRaisesRegex(SystemExit, 'iPadOS networking class'):
+                    audit(valid + f'\n0 S {symbol}', False)
+
+    def test_ifnet_without_duplicate_macos_services(self):
+        # Exercise conditional compilation of the entire TU. The BSD/XNU headers
+        # are not in a host SDK, so this is a preprocessing test only.
+        source = (WIFI / 'DaguWifiNet.cpp').read_text(encoding='utf-8')
+        source = '\n'.join(line for line in source.splitlines() if not line.lstrip().startswith('#include'))
+        if os.environ.get('ZIG'):
+            clang = [os.environ['ZIG'], 'clang']
+        else:
+            clang = ['clang']
+
+        def preprocess(macos):
+            sources, _, flags = driver['build_plan'](macos, self.work / 'ath11k.a')
+            self.assertIn('DaguWifiNet.cpp', sources)
+            return subprocess.check_output([*clang, '-E', '-P', '-x', 'c++', *flags, '-'],
+                                           text=True, input=source)
+
+        mac, ipad = preprocess(True), preprocess(False)
+        self.assertEqual(ipad.count('OSDefineMetaClassAndStructors('), 5)
+        self.assertNotIn('OSDefineMetaClassAndStructors(', mac)
+        for name in (*driver['IPADOS_SHELLS'], 'publishRegistry(', 'registerService(',
+                     'DaguWLANController', 'DaguWLAN"'):
+            self.assertIn(name, ipad)
+            self.assertNotIn(name, mac)
+        for network in ('ifnet_allocate_extended(', 'ifnet_attach(', 'ifnet_input(',
+                        'nw_wifi_tx_packet(', 'nw_wifi_set_events(', 'params.ioctl = ifIoctl',
+                        'dagu_wifi_net_start(', 'dagu_wifi_net_stop('):
+            self.assertIn(network, mac)
+            self.assertIn(network, ipad)
 
     def test_arm64e_probe_objects(self):
         # Real diagnostics and generated firmware assembly. Only IOKit APIs are test headers.

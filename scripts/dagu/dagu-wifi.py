@@ -47,7 +47,8 @@ The library itself -- `libDaguAth11kWifi.a`, built by the ath11k builder from
 is present (`libtool -static`), because board.toml can only name one archive and both halves have to
 be force-loaded together. macOS kernel prelink requires definitions even for weak imports.
 Without ath11k the macOS archive retains A/B/C/C2 hardware diagnostics only, omits both
-network translation units and declines network commands. iPadOS keeps its weak-import path.
+network translation units and declines network commands. With ath11k, macOS uses BSD ifnet
+without registering the iPadOS compatibility classes. iPadOS keeps its weak-import path.
 
 Nine entry points, all plain C linkage so the archive links without C++ mangling:
 
@@ -111,6 +112,8 @@ OUTPUT_DIR = "build/dagu/obj/Wifi"
 PROBE_SOURCES = ["DaguWifiPhaseA.cpp", "DaguWifiPhaseB.cpp", "DaguWifiPhaseC.cpp",
                  "DaguWifiPhaseC2.cpp"]
 RUNTIME_SOURCES = ["DaguWifiStack.cpp", "DaguWifiNet.cpp"]
+IPADOS_SHELLS = ("IO80211Controller", "IO80211Interface", "IONetworkInterface",
+                 "IONetworkStack", "IONetworkStackUserClient")
 
 # The board/core/phase headers are part of the contract even though the compile does not emit them:
 # a stale header next to a fresh .cpp is the one failure mode an object-only gate cannot see.
@@ -326,7 +329,7 @@ def section_sizes(obj):
     The section table is the only reliable statement about __DATA,__mod_init_func: nm does not print
     section names for an object, so a stray initializer slot would be invisible to a symbol-only check.
     """
-    result = subprocess.run(["xcrun", "otool", "-l", str(obj)], capture_output=True, text=True)
+    result = subprocess.run(["xcrun", "otool", "-l", str(obj)], check=True, capture_output=True, text=True)
     sizes, current = {}, None
     for line in result.stdout.splitlines():
         fields = line.split()
@@ -341,7 +344,7 @@ def section_sizes(obj):
 
 def symbols(target, global_only=True):
     command = ["xcrun", "nm"] + (["-g"] if global_only else []) + [str(target)]
-    return subprocess.run(command, capture_output=True, text=True).stdout
+    return subprocess.run(command, check=True, capture_output=True, text=True).stdout
 
 
 def undefined_symbols(target):
@@ -420,17 +423,23 @@ def resolve_abi(wifi_out, device_build=None):
 def build_plan(macos, library):
     if macos and library is None:
         return PROBE_SOURCES, PROBE_REQUIRED, ["-DDAGU_WIFI_PROBE_ONLY=1"]
-    return PROBE_SOURCES + RUNTIME_SOURCES, PROBE_REQUIRED + RUNTIME_REQUIRED, []
+    options = ["-DDAGU_WIFI_MACOS_IFNET_ONLY=1"] if macos else []
+    return PROBE_SOURCES + RUNTIME_SOURCES, PROBE_REQUIRED + RUNTIME_REQUIRED, options
 
 
 def check_network_symbols(listing, probe_only):
-    """Audit all actual references, including weak imports. nw_wifi_stats is a struct."""
+    """Check macOS definitions and all network references, including weak imports."""
     definitions = {}
+    # Mach-O adds one underscore to the C++ ABI. Match members, vtables and RTTI.
+    shell_prefixes = tuple(f"__Z{tag}{len(cls)}{cls}" for cls in IPADOS_SHELLS
+                           for tag in ("N", "NK", "TV", "TI", "TS"))
     for line in listing.splitlines():
         fields = line.split()
         if len(fields) < 2:
             continue
         kind, name = fields[-2:]
+        if kind != "U" and name.startswith(shell_prefixes):
+            raise SystemExit(f"{ARCHIVE_NAME}: macOS cannot define iPadOS networking class {name}")
         if probe_only and name.startswith(("_nw_wifi_", "_dagu_wifi_stack_", "_dagu_wifi_net_")):
             raise SystemExit(f"{ARCHIVE_NAME}: probe-only build contains {name}")
         if name.startswith("_nw_wifi_"):
@@ -478,6 +487,8 @@ def print_config(wifi, sources, include_dir, archive, probe_only):
     if probe_only:
         print("DaguWifi: probe only (no ath11k). Networking and en0 unavailable.")
     elif archive is not None:
+        if os.environ.get("UNIXNU_XNU_TARGET") == "macosx":
+            print("DaguWifi: BSD ifnet only. Native macOS Wi-Fi service integration is unverified.")
         print(f"ABI headers: {include_dir}")
         print(f"link plan: xcrun libtool -static -o {ARCHIVE_NAME} <ours>.a {archive}")
     else:
@@ -603,15 +614,8 @@ def main():
 
     # ---- gates -----------------------------------------------------------------------------------
     # ---- gates -----------------------------------------------------------------------------------
-    # DaguWifiNet is the one TU allowed to carry a __mod_init_func entry: the five
-    # OSDefineMetaClassAndStructors shells (IO80211Controller / IONetworkInterface / IO80211Interface /
-    # IONetworkStack / IONetworkStackUserClient) each contribute a meta-class constructor, and that
-    # constructor is what registers the class -- without it IOServiceMatching("IO80211Interface")
-    # finds nothing and wifid/configd never recognise en0. This mirrors package/drivers/Wifi/tests/run-host-tests.sh,
-    # which exempts exactly the same object. The kernel does run these: OSRuntime.cpp:148 calls
-    # OSRuntimeInitializeCPP(NULL) for the kernel image's own mod-init section (OSRuntime.cpp:132 maps
-    # SECT_MODINITFUNC), so the constructors execute during kernel init, not before memory exists.
-    CONSTRUCTOR_TUS = {"DaguWifiNet"}
+    # Only iPadOS 17 needs the compatibility metaclasses. macOS already owns them.
+    CONSTRUCTOR_TUS = set() if macos else {"DaguWifiNet"}
     for obj in objects:
         if macos:
             target["check_object"](obj.read_bytes(), obj.name)

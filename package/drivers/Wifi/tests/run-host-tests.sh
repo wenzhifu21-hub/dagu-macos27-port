@@ -562,19 +562,20 @@ done
 
 echo "== wifi: the new runtime TUs type-check against Apple's own kernel headers"
 # DaguWifiStack.cpp and DaguWifiNet.cpp use ifnet, kern_ctl, kev, mbuf and OSMetaClass. There is no
-# honest hand-written stub for that surface, so this gate uses the real headers: the 21H461
-# Kernel.framework this device's kernel is built from when the tree is present, and the SDK's
-# otherwise. It is a *type* check (an object is produced, never linked), which is exactly what catches
-# the mistakes a host cannot execute.
+# honest hand-written stub for that surface. Check against the selected XNU
+# tree, or the actual macOS SDK when running outside a kernel build.
 XNU_FW=
-for CAND in "$REPO/out/dagu/ipados-17.7.11-21H461/dagu/tree/.cache/fakeroot/System/Library/Frameworks/Kernel.framework/Versions/A" \
+for CAND in "${DAGU_KERNEL_FRAMEWORK:-}" \
+            "$REPO/out/dagu/macos-27.3-26C5035r/dagu_macos/tree/.cache/fakeroot/System/Library/Frameworks/Kernel.framework/Versions/A" \
+            "$REPO/out/dagu/ipados-17.7.11-21H461/dagu/tree/.cache/fakeroot/System/Library/Frameworks/Kernel.framework/Versions/A" \
             "$SDK/System/Library/Frameworks/Kernel.framework/Versions/A"; do
-    if [ -n "$CAND" ] && [ -d "$CAND/PrivateHeaders" ] && [ -f "$CAND/PrivateHeaders/net/kpi_interface.h" ]; then
+    if [ -n "$CAND" ] && { [ -f "$CAND/PrivateHeaders/net/kpi_interface.h" ] || [ -f "$CAND/Headers/net/kpi_interface.h" ]; }; then
         XNU_FW=$CAND
         break
     fi
+    if [ -n "${DAGU_KERNEL_FRAMEWORK:-}" ]; then fail "selected Kernel.framework lacks net/kpi_interface.h"; fi
 done
-[ -n "$XNU_FW" ] || fail "no Kernel.framework headers found: the new TUs need Apple's kernel headers to type-check"
+[ -n "$XNU_FW" ] || fail "no Kernel.framework headers found: build the matching XNU headers first"
 echo "   using $XNU_FW"
 for TU in DaguWifiStack DaguWifiNet; do
     # shellcheck disable=SC2086

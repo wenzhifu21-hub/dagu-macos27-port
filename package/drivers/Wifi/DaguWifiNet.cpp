@@ -13,9 +13,8 @@
 //                link, which is what Settings reads for "connected".
 //   kev          class 6 / subclass 1 / KEV_VENDOR_APPLE for the Apple80211 family, and
 //                KEV_NETWORK_CLASS/KEV_DL_SUBCLASS for configd's link notifications.
-//   registry     the three shell classes this kernel can inherit from (IO80211Controller,
-//                IONetworkInterface/IO80211Interface, IONetworkStack) plus the interface's properties;
-//                without them `wifid` meets an interface it cannot classify.
+//   registry     iPadOS 17 compatibility services only. On macOS 27 the native
+//                networking families own these classes. This driver attaches a BSD ifnet.
 //   console      `wifi.net` (counters) and the identity publication the stack's early path calls.
 //
 // Everything the radio does is the library's: this file never touches a register. Its receive path is
@@ -32,12 +31,14 @@
 #include <IOKit/IODeviceTreeSupport.h>
 #include <IOKit/IOLib.h>
 #include <IOKit/IORegistryEntry.h>
+#if !defined(DAGU_WIFI_MACOS_IFNET_ONLY)
 #include <IOKit/IOUserClient.h>
 #include <IOKit/IOService.h>
 #include <IOKit/IOPlatformExpert.h>
 #include <libkern/c++/OSData.h>
 #include <libkern/c++/OSMetaClass.h>
 #include <libkern/c++/OSNumber.h>
+#endif
 /* bsd/net/bpf.h and bsd/sys/kern_event.h are plain C headers with no __BEGIN_DECLS, so a C++ TU
  * that includes them gets bpf_attach()/bpf_tap_in()/bpf_tap_out()/kev_post_msg() with C++ linkage
  * and the kernel link fails with "declaration possibly missing extern \"C\"". They are wrapped
@@ -109,10 +110,12 @@ struct NetState {
     UINT32  rxPendingBytes;
     UINT32  rxSpare;
 
+#if !defined(DAGU_WIFI_MACOS_IFNET_ONLY)
     // The registry services, kept only so a stop can publish nothing twice.
     IOService *controller;
     IOService *interface;
     IOService *stack;
+#endif
 };
 
 NetState gNet;
@@ -1078,33 +1081,9 @@ errno_t ifIoctl(ifnet_t, unsigned long cmd, void *data)
 }
 
 // ---------------------------------------------------------------------------------------------
-// The IOKit shells. This kernel's component list has no IO80211Family and no IONetworkFamily, so
-// these classes are declared here with the framework's own names: `wifid` matches on the class name
-// of the interface's provider, and the properties below are what makes the interface a built-in
-// Wi-Fi controller rather than a generic one.
-
-// The registry nodes are published as *plain* IOService instances and not as the framework's shell
-// classes, and that is a deliberate deviation from the reference board with one hard reason:
-//
-//   `OSDefineMetaClassAndStructors` -- the only way to declare an IOService subclass -- creates a
-//   `MetaClass` object whose constructor registers it with OSMetaClass's registry. A dynamic global
-//   constructor is exactly what this package forbids in every archive member (the archive is
-//   *force-loaded* into the kernel, so its initialisers land in `__DATA,__mod_init_func` of the kernel
-//   image and run at a point nothing here can vouch for). Both build gates enforce that red line, and
-//   the right response to "the framework's class names need a constructor" is not to weaken the gate
-//   for one file.
-//
-// What the nodes still carry is everything Settings and `configd` read *by property and by name*: the
-// interface's name/unit/type, IOBuiltin/IOPrimaryInterface, the MAC, and the role string. What they do
-// not carry is the meta-class identity `IO80211Controller` / `IO80211Interface`, which is precisely
-// what the settings-interface audit flagged as unproven (`_work/modules/wifi/settings-interface-audit.md`
-// §3/U1: the ifnet + ioctl path is what `wifid` drives; the shells were never isolated).
-//
-// So the sequence to try on the next boot is already written down: if Settings shows no Wi-Fi row
-// while `wifi.net` shows en0 up and `wifid` is issuing SIOCGA80211, the shells *are* load-bearing and
-// the fix is to move these three nodes into a kext-loaded translation unit, where OSMetaClass's
-// constructor is invoked by the kext loader (late, in the only context where it is safe) instead of by
-// the kernel's own static-initialiser sweep.
+// 26C5035r prelinks IO80211Family and IONetworkingFamily. Exclude both the
+// compatibility services and their global metaclass constructors on that target.
+#if !defined(DAGU_WIFI_MACOS_IFNET_ONLY)
 
 IOService *publishService(IOService *service, IOService *provider, const CHAR8 *name)
 {
@@ -1276,6 +1255,7 @@ VOID publishRegistry(const CHAR8 *ifname)
         gNet.interface->release();
     }
 }
+#endif /* !DAGU_WIFI_MACOS_IFNET_ONLY */
 
 // ---------------------------------------------------------------------------------------------
 // ifnet.
@@ -1334,7 +1314,9 @@ errno_t ifnetAttach(VOID)
     if (&nw_wifi_set_events) {
         nw_wifi_set_events(&kEvents);
     }
+#if !defined(DAGU_WIFI_MACOS_IFNET_ONLY)
     publishRegistry("en0");
+#endif
     return 0;
 }
 
