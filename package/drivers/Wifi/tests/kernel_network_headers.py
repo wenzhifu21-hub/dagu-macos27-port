@@ -10,6 +10,7 @@ import argparse
 import hashlib
 import os
 from pathlib import Path
+import re
 import sys
 
 
@@ -34,6 +35,16 @@ def verified_headers(source):
         digest.update(name.encode("ascii") + b"\0" + hashlib.sha256(data).digest())
     if digest.hexdigest() != SHA256:
         raise ValueError(f"{source}: expected unmodified networking headers from XNU {REVISION}")
+    # Keep the exact private posting API. The rest of this raw kernel header
+    # declares the socket PCB, whose embedded lock is opaque in the public SDK.
+    # Never replace kev_post_msg with the public, vendor-restricted kev_msg_post.
+    name = "sys/kern_event_private.h"
+    declarations = [line for line in payload[name].splitlines()
+                    if re.fullmatch(rb"int\s+kev_post_msg\(struct kev_msg \*event\);", line)]
+    if len(declarations) != 1:
+        raise ValueError(f"{source}: missing or ambiguous XNU kev_post_msg declaration")
+    payload[name] = (b"#pragma once\n#include <sys/kern_event.h>\n__BEGIN_DECLS\n"
+                     + declarations[0] + b"\n__END_DECLS\n")
     return payload
 
 

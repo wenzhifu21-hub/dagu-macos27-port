@@ -1,10 +1,12 @@
 """Wi-Fi profile, network symbol and arm64e compile checks. Uses clang/ar or ZIG."""
 from __future__ import annotations
 
-import os
 import hashlib
+import os
 from pathlib import Path
+import plistlib
 import runpy
+import struct
 import subprocess
 import sys
 import tempfile
@@ -18,6 +20,7 @@ SCRIPTS = DEVICE / 'scripts/dagu'
 sys.path.insert(0, str(SCRIPTS))
 driver = runpy.run_path(str(SCRIPTS / 'dagu-wifi.py'))
 headers = runpy.run_path(str(WIFI / 'tests/kernel_network_headers.py'))
+supplicant = runpy.run_path(str(WIFI / 'macos27/build-supplicant.py'))
 MachO = runpy.run_path(str(SCRIPTS / 'dagu-gop-display.py'))['MachO']
 PROFILE = {'UNIXNU_XNU_TARGET': 'macosx', 'UNIXNU_XNU_ARCH': 'arm64e', 'UNIXNU_IOS_VERSION': '27.0'}
 
@@ -39,6 +42,9 @@ class WifiBuildTests(unittest.TestCase):
             path = source / 'bsd' / name
             path.parent.mkdir(parents=True, exist_ok=True)
             data = name.encode() + b'\n'
+            if name == 'sys/kern_event_private.h':
+                data = (b'int\tkev_post_msg(struct kev_msg *event);\n'
+                        b'struct kern_event_pcb { lck_mtx_t evp_mtx; };\n')
             path.write_bytes(data)
             digest.update(name.encode() + b'\0' + hashlib.sha256(data).digest())
         select = headers['select']
@@ -48,12 +54,56 @@ class WifiBuildTests(unittest.TestCase):
         with patch.dict(select.__globals__, SHA256=digest.hexdigest()):
             self.assertEqual(select(framework, fallback, [source]), fallback)
             self.assertTrue((fallback / 'sys/kern_control_private.h').is_file())
+            events = (fallback / 'sys/kern_event_private.h').read_bytes()
+            self.assertIn(b'int\tkev_post_msg(struct kev_msg *event);', events)
+            self.assertNotIn(b'kern_event_pcb', events)
+            self.assertNotIn(b'lck_mtx_t', events)
             (source / 'bsd/sys/kpi_mbuf.h').write_bytes(b'drift')
             with self.assertRaisesRegex(SystemExit, 'public SDK alone'):
                 select(framework, self.work / 'bad', [source])
         framework.mkdir()
         fallback.rename(private)
         self.assertEqual(select(framework, fallback, []), private)
+
+    def test_supplicant_control_contract(self):
+        check = supplicant['check_contract']
+        mirror = (WIFI / 'DaguWifiAbiMirror.h').read_text(encoding='utf-8')
+        driver_source = 'os_strcmp(ifname, "en0"); .name = "sheng"'
+        check(mirror, driver_source)
+        with self.assertRaisesRegex(SystemExit, 'NW_CONTROL_VERSION'):
+            check(mirror.replace('NW_CONTROL_VERSION 1', 'NW_CONTROL_VERSION 9'), driver_source)
+        with self.assertRaisesRegex(SystemExit, 'en0'):
+            check(mirror, driver_source.replace('en0', 'en1'))
+
+    def test_supplicant_target(self):
+        def image(subtype=2, platform=1):
+            header = struct.pack('<8I', 0xfeedfacf, 0x100000c, subtype, 2, 1, 24, 0, 0)
+            return header + struct.pack('<6I', 0x32, 24, platform, 27 << 16, 0, 0)
+        check = supplicant['check_macho']
+        check(image())
+        for failure in (image(subtype=0), image(platform=2), image()[:-1], b''):
+            with self.assertRaises(SystemExit):
+                check(failure)
+
+    def test_supplicant_staging_is_inactive_and_has_no_networks(self):
+        spec = supplicant['daemon']()
+        self.assertTrue(spec['Disabled'])
+        self.assertFalse(spec['RunAtLoad'])
+        self.assertEqual(spec['ProgramArguments'], [
+            '/' + supplicant['PROGRAM'], '-i', 'en0', '-D', 'sheng', '-c',
+            '/' + supplicant['CONFIG'], '-s'])
+        self.assertEqual(supplicant['SETTINGS'], b'ap_scan=1\n')
+        for key in ('PROGRAM', 'CONFIG', 'PLIST'):
+            path = self.work / supplicant[key]
+            path.parent.mkdir(exist_ok=True, parents=True)
+            path.touch()
+        (self.work / supplicant['PLIST']).write_bytes(plistlib.dumps(spec))
+        (self.work / supplicant['CONFIG']).write_bytes(b'ap_scan=2\n')
+        with self.assertRaisesRegex(SystemExit, 'network configuration'):
+            supplicant['verify'](self.work)
+        (self.work / 'unexpected').touch()
+        with self.assertRaisesRegex(SystemExit, 'unexpected staged files'):
+            supplicant['verify'](self.work)
 
     def test_profile_selection_and_partial_abi(self):
         tree, checkout = self.work / 'tree', self.work / 'checkout'
