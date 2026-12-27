@@ -34,6 +34,8 @@ typedef struct SysHookProfile {
     /* 内置挂载硬表：hooks.manifest 读不到 / 魔数非法时用它兜底（与今日 6 条挂载等价）。 */
     const SysHookManifestEntry *mounts;
     UINTN mount_count;
+    /* 禁止挂载时也不读外部清单，避免复用另一系统遗留的用户态文件。 */
+    BOOL allow_overlays;
 } SysHookProfile;
 
 /* 当前编译进来的 OS Profile。iPadOS 归档里由 SysHookProfileIpados17.cpp 定义；换 OS 时由新的

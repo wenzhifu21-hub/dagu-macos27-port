@@ -5,7 +5,7 @@
  * 固定薄钩子（kern_exec.c 里 ~45 行）弱调用 `dagu_syshook_mount_all()`，把
  * `SysHookKernelOps` 递进来；本文件负责：
  *
- *   1. 判断全局闸：`syshook=0` 一律不挂（记录模式 "disabled"）；
+ *   1. 当前 OS 禁止叠挂或 `syshook=0` 时不读清单，不挂载（模式 "disabled"）；
  *   2. 取清单 `/private/var/ngpu/hooks.manifest`：
  *        - 读到且魔数合法      → 用清单条目（模式 "manifest"）；
  *        - 读不到 / 没有回调    → 回退编译进 Profile 的内置 6 条硬表（模式 "builtin"）；
@@ -281,6 +281,25 @@ BOOL LoadManifest(VOID *procCtx, const SysHookKernelOps *ops,
 
 }  // namespace
 
+extern "C" const CHAR8 *dagu_syshook_sandbox_clients(SysHookSandboxRole role)
+{
+    const SysHookProfile *profile = SysHookProfileActive();
+    if (!profile || (UINTN)role >= (UINTN)SYSHOOK_ROLE_COUNT) return nullptr;
+    return profile->sandbox_clients[(UINTN)role];
+}
+
+extern "C" const CHAR8 *dagu_syshook_gpu_metal_plugin_name(VOID)
+{
+    const SysHookProfile *profile = SysHookProfileActive();
+    return profile ? profile->metal_plugin_name : nullptr;
+}
+
+extern "C" const CHAR8 *dagu_syshook_gpu_metal_plugin_class(VOID)
+{
+    const SysHookProfile *profile = SysHookProfileActive();
+    return profile ? profile->metal_plugin_class : nullptr;
+}
+
 extern "C" INT32 dagu_syshook_mount_all(VOID *proc_ctx, UINT64 scratch,
                                         const SysHookKernelOps *ops)
 {
@@ -291,6 +310,8 @@ extern "C" INT32 dagu_syshook_mount_all(VOID *proc_ctx, UINT64 scratch,
     UINTN i;
     UINT32 hookArg = 1u;
 
+    const SysHookProfile *profile = SysHookProfileActive();
+    if (!profile || !profile->allow_overlays) return 0;
     ResetState();
     if (ops == (const SysHookKernelOps *)0) {
         SetMode("noops");
@@ -312,12 +333,9 @@ extern "C" INT32 dagu_syshook_mount_all(VOID *proc_ctx, UINT64 scratch,
     if (LoadManifest(proc_ctx, ops, &table, &tableCount)) {
         SetMode("manifest");
     } else {
-        const SysHookProfile *profile = SysHookProfileActive();
-
         SetMode("builtin");
-        table = (profile != (const SysHookProfile *)0) ? profile->mounts
-                                                       : (const SysHookManifestEntry *)0;
-        tableCount = (profile != (const SysHookProfile *)0) ? profile->mount_count : 0u;
+        table = profile->mounts;
+        tableCount = profile->mount_count;
         if (table == (const SysHookManifestEntry *)0) {
             tableCount = 0u;
         }
@@ -422,7 +440,8 @@ extern "C" UINTN SysHookMountRecordCount(VOID)
 
 extern "C" const CHAR8 *SysHookMountMode(VOID)
 {
-    return gMode;
+    const SysHookProfile *profile = SysHookProfileActive();
+    return profile && profile->allow_overlays ? gMode : "disabled";
 }
 
 extern "C" BOOL SysHookMountRecordAt(UINTN index, const CHAR8 **out_name,

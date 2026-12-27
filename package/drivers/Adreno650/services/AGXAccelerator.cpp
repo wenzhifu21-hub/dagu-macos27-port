@@ -29,7 +29,7 @@
 /* OS-coupled Metal plugin names and sandbox whitelist (package/_SysHook profiles): which bundle
  * name the OS looks for, and which processes may open the accelerator. force-loaded into the
  * kernel, so a strong reference always resolves. */
-#include "core/SysHook/SysHook.h"
+#include "core/SysHook/SysHookGpu.h"
 
 #include <IOKit/IOLib.h>
 #include <IOKit/IOUserClient.h>
@@ -91,10 +91,7 @@ bool AGXAccelerator::start(IOService *provider)
 		return false;
 	}
 	setName("AGXAccelerator");
-	setProperty("MetalPluginName", dagu_syshook_gpu_metal_plugin_name());
-	setProperty("MetalPluginClassName", dagu_syshook_gpu_metal_plugin_class());
-	setProperty("NativeSandboxGrantProcess",
-	    dagu_syshook_sandbox_clients(SYSHOOK_ROLE_GPU));
+	dagu_syshook_publish_gpu_properties(this, true);
 	setProperty("AGXAccelerator", kOSBooleanTrue);
 	LOG_INFO(TAG_GPU, GPU_PROBE, "AGXAccelerator::start(provider=%s)\n",
 	    provider && provider->getName() ? provider->getName() : "-");

@@ -128,6 +128,7 @@ const SysHookProfile gIpados17Profile = {
     "NativeAdrenoMetalDevice",
     gBuiltinMounts,
     sizeof(gBuiltinMounts) / sizeof(gBuiltinMounts[0]),
+    TRUE,
 };
 
 }  // namespace
@@ -135,28 +136,4 @@ const SysHookProfile gIpados17Profile = {
 extern "C" const SysHookProfile *SysHookProfileActive(VOID)
 {
     return &gIpados17Profile;
-}
-
-extern "C" const CHAR8 *dagu_syshook_sandbox_clients(SysHookSandboxRole role)
-{
-    const SysHookProfile *profile = SysHookProfileActive();
-
-    if (profile == (const SysHookProfile *)0 || (UINTN)role >= (UINTN)SYSHOOK_ROLE_COUNT) {
-        return (const CHAR8 *)0;
-    }
-    return profile->sandbox_clients[(UINTN)role];
-}
-
-extern "C" const CHAR8 *dagu_syshook_gpu_metal_plugin_name(VOID)
-{
-    const SysHookProfile *profile = SysHookProfileActive();
-
-    return (profile != (const SysHookProfile *)0) ? profile->metal_plugin_name : (const CHAR8 *)0;
-}
-
-extern "C" const CHAR8 *dagu_syshook_gpu_metal_plugin_class(VOID)
-{
-    const SysHookProfile *profile = SysHookProfileActive();
-
-    return (profile != (const SysHookProfile *)0) ? profile->metal_plugin_class : (const CHAR8 *)0;
 }

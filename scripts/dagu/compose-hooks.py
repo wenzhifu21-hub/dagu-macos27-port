@@ -30,6 +30,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import os
 import plistlib
 import re
 import struct
@@ -757,10 +758,21 @@ def board_config():
     return load_toml(path)
 
 
+def reject_macos_target(profile):
+    """Never select the board's default iPadOS hooks for a macOS kernel build."""
+    os_profile = Path(os.environ.get('UNIXNU_OS_PROFILE', ''))
+    if (os.environ.get('UNIXNU_XNU_TARGET') == 'macosx'
+            or (profile or '').startswith('macos-')
+            or os_profile.parent.name.startswith('macos-')
+            or os_profile.name.startswith('macos-')):
+        die('macOS uses the UniXNU boot runtime, iPadOS hooks and launchd cache are disabled')
+
+
 def compose(profile_name=None):
     board = board_config()
     board_profile = (board.get('board') or {}).get('os_profile')
     profile = profile_name or board_profile
+    reject_macos_target(profile)
     if not profile:
         die('board.toml has no [board].os_profile and --profile was not passed')
     hooks_cfg = (((board.get('os_overrides') or {}).get(profile) or {}).get('hooks') or {})
@@ -1205,6 +1217,7 @@ def main(argv=None):
                         default=DEFAULT_GOLDEN_TRUST,
                         help='owner trust bundle to compare against (default %(default)s)')
     args = parser.parse_args(argv)
+    reject_macos_target(args.profile)
 
     if args.out_dir != DEFAULT_OUT_DIR:
         DEFAULT_OUT_DIR = args.out_dir

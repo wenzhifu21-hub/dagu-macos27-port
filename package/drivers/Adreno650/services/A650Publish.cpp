@@ -37,7 +37,7 @@
 #include "hwmonitor/HWMonitor.h"
 /* OS-coupled Metal plugin names and sandbox whitelist (package/_SysHook profiles)：同一个
  * IORegistry 实例在 AGXAccelerator.cpp 与这里两处发布，属性值只有这一份真源。 */
-#include "core/SysHook/SysHook.h"
+#include "core/SysHook/SysHookGpu.h"
 /* v116：退休线程与等待者的阻塞原语（assert_wait_timeout / thread_block /
  * kernel_thread_start / IOLockSleep）。风格照 cp/A650Submit.cpp 的 FenceSleepOnce。 */
 #include <kern/sched_prim.h>                    /* assert_wait_timeout / thread_block */
@@ -1694,10 +1694,7 @@ Result PublishAccelerator(GpuDevice *device)
     service->setProperty("NativeAdrenoInputBits", (UINT64)32, 32);
     service->setProperty("NativeAdrenoOutputBits", (UINT64)36, 32);
     service->setProperty("AGXAccelerator", kOSBooleanTrue);
-    /* Metal 的发现流程：匹配 IOAcceleratorES → 读 MetalPluginName → 加载该 bundle。
-     * 值先指向我们计划中的插件名；真正的插件还没写，这只用于"是否有人来探测"的观测。 */
-    service->setProperty("MetalPluginName", "NativeAdrenoMetal");
-    service->setProperty("MetalPluginClassName", "NativeAdrenoMetalDevice");
+    dagu_syshook_publish_gpu_properties(service, false);
 
     /* 探测 + **发布一个真正的 `IOAcceleratorES` 子类实例**（Metal 发现目标）。
      *
@@ -1743,10 +1740,7 @@ Result PublishAccelerator(GpuDevice *device)
              * "not registry member at registerService()"（该实例当时还不是注册表成员）。 */
             if (agx && agx->init() && agx->attach(IOService::getPlatform())) {
                 agx->setName("AGXAccelerator");
-                agx->setProperty("MetalPluginName", dagu_syshook_gpu_metal_plugin_name());
-                agx->setProperty("MetalPluginClassName", dagu_syshook_gpu_metal_plugin_class());
-                agx->setProperty("NativeSandboxGrantProcess",
-                                 dagu_syshook_sandbox_clients(SYSHOOK_ROLE_GPU));
+                dagu_syshook_publish_gpu_properties(agx, true);
                 agx->setProperty("AGXAccelerator", kOSBooleanTrue);
                 agx->registerService();
                 gAgxService = agx;

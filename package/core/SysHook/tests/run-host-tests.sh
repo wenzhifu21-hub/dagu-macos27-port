@@ -87,6 +87,21 @@ if [ -z "$count" ] || [ "$count" -lt 150 ]; then
     fail "the suite printed no plausible check count (got '$count'; expected >= 150)"
 fi
 
+echo "== syshook: independent macOS and iPadOS policies and GPU properties"
+compile profiles/SysHookProfileMacos.cpp "$OUT/SysHookProfileMacos.o"
+compile tests/test_profiles.cpp "$OUT/test_profiles.o"
+for variant in Macos Ipados17; do
+    case "$variant" in
+        Macos) profile=macos-27.3-26C5035r ;;
+        Ipados17) profile=ipados-17.7.11-21H461 ;;
+    esac
+    # shellcheck disable=SC2086
+    $CXX $COMMON_FLAGS "$OUT/test_profiles.o" "$OUT/SysHookMount.o" "$OUT/SysHookConsole.o" \
+        "$OUT/SysHookProfile$variant.o" "$OUT/HwMonRegistry.o" $LINKFLAGS \
+        -o "$OUT/test_$variant" || fail "link failed: $profile"
+    "$OUT/test_$variant" "$profile" || fail "profile isolation failed: $profile"
+done
+
 echo "== syshook: dynamic trust cache core (TSV parser + v2 module bytes + table + chain, ASan/UBSan clean)"
 compile tests/test_trust_cache.cpp "$OUT/test_trust_cache.o"
 
