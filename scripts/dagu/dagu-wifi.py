@@ -461,6 +461,9 @@ def object_members(listing, library):
 def check_library_target(library, check_object, ar=("xcrun", "ar")):
     """Validate every member, including ones with no public nw_wifi_* symbols."""
     library = library.resolve()
+    with library.open("rb") as stream:
+        if stream.read(8) != b"!<arch>\n":
+            raise SystemExit(f"{library}: expected a single-architecture archive")
     members = object_members(subprocess.check_output([*ar, "-t", library], text=True), library)
     with tempfile.TemporaryDirectory() as scratch:
         subprocess.run([*ar, "-x", library], cwd=scratch, check=True)

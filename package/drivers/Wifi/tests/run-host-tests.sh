@@ -79,7 +79,14 @@ echo "== wifi: Phase A core + Phase B core and sequences (host fake device)"
 # adding one field to DaguWifiPhaseBResult was enough to turn the suite into a stack-overflow abort.
 # None of this is shipped code, so give the test process the room instead of keeping the suite one
 # field away from a crash that says nothing about the driver.
-ulimit -s 65532 2>/dev/null || true
+STACK_FLAGS=
+if [ "$(uname -s)" = Darwin ]; then
+    # macOS reserves the main stack when loading the Mach-O. An inherited
+    # RLIMIT_STACK alone did not grow that allocation on the Apple Silicon CI.
+    STACK_FLAGS="-Wl,-stack_size,0x4000000"
+else
+    ulimit -s 65532 || fail "unable to reserve ASan fixture stack"
+fi
 # shellcheck disable=SC2086
 "$CXX" $SYSROOT_FLAG $COMMON_FLAGS -std=c++17 -DDAGU_WIFI_HOSTED \
     -DDAGU_MMIO_HOST=1 \
@@ -95,7 +102,7 @@ ulimit -s 65532 2>/dev/null || true
     "$QCOM/smmu/IoSmmuPgtable.cpp" \
     "$QCOM/smmu/QcomAppsSmmu.cpp" \
     "$COMMON/mmio/DaguMmio.cpp" \
-    -o "$OUT/wifi-host-test"
+    $STACK_FLAGS -o "$OUT/wifi-host-test"
 
 if ! "$OUT/wifi-host-test" > "$OUT/suite.log" 2>&1; then
     cat "$OUT/suite.log"

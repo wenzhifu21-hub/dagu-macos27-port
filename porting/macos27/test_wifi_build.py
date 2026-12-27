@@ -115,8 +115,19 @@ class WifiBuildTests(unittest.TestCase):
         # Even a single old iPadOS object at the end of an otherwise valid archive is rejected.
         old = self.work / 'old.o'
         subprocess.run([*clang, '-target', 'arm64-apple-ios17.0', '-c', assembly, '-o', old], check=True)
-        subprocess.run([*ar, 'rcs', archive, old], check=True)
+        # cctools ranlib would automatically convert a mixed archive to a
+        # universal binary. Append a standard ar member without rebuilding
+        # the index so that we exercise validation of the actual object.
+        data = old.read_bytes()
+        header = f"{'old.o':16}{0:<12}{0:<6}{0:<6}{'100644':8}{len(data):<10}`\n"
+        self.assertEqual(len(header), 60)
+        with archive.open('ab') as stream:
+            stream.write(header.encode('ascii') + data + b'\n' * (len(data) % 2))
         with self.assertRaisesRegex(SystemExit, 'old.o'):
+            driver['check_library_target'](archive, target['check_object'], ar)
+
+        archive.write_bytes(bytes.fromhex('cafebabe00000002'))
+        with self.assertRaisesRegex(SystemExit, 'single-architecture'):
             driver['check_library_target'](archive, target['check_object'], ar)
 
 
