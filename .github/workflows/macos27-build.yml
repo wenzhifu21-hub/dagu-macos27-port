@@ -21,7 +21,9 @@ permissions:
 jobs:
   probes:
     if: "!contains(github.event.head_commit.message, '[media only]')"
-    runs-on: ${{ (inputs.desktop || contains(github.event.head_commit.message, '[desktop]')) && 'macos-26' || 'macos-26-intel' }}
+    # Only the desktop kernel job needs Apple Silicon and the graphics bottles.
+    # Avoid waiting twice for the constrained arm64 runner pool.
+    runs-on: macos-26-intel
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
@@ -47,6 +49,7 @@ jobs:
           "$RUNNER_TEMP/dagu-pointer"
           python3 porting/macos27/test_macos_image.py
           python3 porting/macos27/test_darwinboot_parser.py
+          python3 porting/macos27/check_usb_roundtrip.py
           python3 porting/macos27/test_macos_root.py
           python3 porting/macos27/test_macos_hooks.py
           python3 porting/macos27/test_trust.py
