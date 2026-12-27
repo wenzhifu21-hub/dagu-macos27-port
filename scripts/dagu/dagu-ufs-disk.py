@@ -289,7 +289,15 @@ def main():
             missing.append(layer)
         sources += found
 
-    objects = [build(source) for source in sources]
+    # Show independent diagnostics together. Never archive a partially built driver.
+    objects, failures = [], []
+    for source in sources:
+        try:
+            objects.append(build(source))
+        except SystemExit as error:
+            failures.append(str(error))
+    if failures:
+        raise SystemExit("\n".join(failures))
     if verified:
         objects += [root / name for name in ("verified_root.o", "xnu_crypto.o", "root_anchor.o")]
 

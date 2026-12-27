@@ -7,7 +7,12 @@
 #include <libkern/crypto/sha2.h>
 #include <sys/param.h>
 #include <vm/vm_kern.h>
+/* xnu-12377 vm_kern_xnu.h:753 combines kmr_flags_t and kmem_flags_t.
+ * Keep the C++20 diagnostic active for all device code. */
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-enum-enum-conversion"
 #include <vm/vm_kern_xnu.h>
+#pragma clang diagnostic pop
 #include <mach/mach_vm.h>
 
 extern "C" const struct vr_crypto vr_xnu_crypto;
