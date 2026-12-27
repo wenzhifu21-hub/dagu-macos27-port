@@ -10,6 +10,7 @@ import sys
 import tomllib
 from types import SimpleNamespace
 import unittest
+import uuid as guid
 from unittest.mock import patch
 
 
@@ -22,7 +23,16 @@ from storage_abi import target_flags
 
 MACOS_UUID = "84581E99-85BE-4957-AC53-2947E887B3E4"
 IPADOS_UUID = "04769D26-2CA0-4825-B443-E2E5F88300F2"
-ROOT_SYMBOL = "__ZZ39native_ufs_publish_single_boot_manifestE8rootUUID"
+ROOT_SYMBOL = "_dagu_root_uuid"
+HASH_SYMBOL = "_dagu_root_sha256"
+
+
+def profile_pins():
+    path = REPO.parent / "UniXNU/profiles/os/macos-27.3-26C5035r/profile.toml"
+    root = tomllib.loads(path.read_text(encoding="utf-8"))["root"]
+    names = ("os", "systemos", "app")
+    return (b"".join(guid.UUID(root[n + "_volume_uuid"]).bytes for n in names),
+            b"".join(bytes.fromhex(root[n + "_image_sha256"]) for n in names))
 
 
 # Zero-based indices from the vtable address point. Check both sides of the
@@ -54,8 +64,13 @@ CLASSES = (
 def audit_candidate(image):
     problems = []
     kernel = image.symbols("com.apple.kernel")
-    if ROOT_SYMBOL not in kernel or image.read(kernel[ROOT_SYMBOL], 37) != MACOS_UUID.encode() + b"\0":
-        problems.append("single-APFS root UUID does not match the 26C5035r OS volume")
+    ids, pins = profile_pins()
+    if ROOT_SYMBOL not in kernel or image.read(kernel[ROOT_SYMBOL], len(ids)) != ids:
+        problems.append("verified UUID list does not match the 26C5035r OS volume set")
+    if HASH_SYMBOL not in kernel or image.read(kernel[HASH_SYMBOL], len(pins)) != pins:
+        problems.append("verified SHA-256 list does not match the 26C5035r OS volume set")
+    if "_native_ufs_publish_single_boot_manifest" in kernel:
+        problems.append("obsolete single-APFS manifest still active")
     if IPADOS_UUID.encode() + b"\0" in image.blob:
         problems.append("kernel still contains the iPadOS 21H461 root UUID")
     for entry, cls in CLASSES:
@@ -153,7 +168,9 @@ class StorageLayoutTests(unittest.TestCase):
                     name = f"__ZN{owner}{len(method)}{method}E{args}"
                     self.tables[i][index] = names.setdefault(name, len(names) + 100)
         self.names["com.apple.kernel"][ROOT_SYMBOL] = 0
-        self.blob = MACOS_UUID.encode() + b"\0"
+        ids, pins = profile_pins()
+        self.names["com.apple.kernel"][HASH_SYMBOL] = len(ids)
+        self.blob = ids + pins
 
     def read(self, address, count):
         return self.blob[address:address + count]
@@ -202,12 +219,17 @@ class VolumeProfileTests(unittest.TestCase):
         lookup = (REPO / "package/drivers/UfsDisk/iokit/UfsVolumeLookup.cpp").read_text(encoding="utf-8")
         self.assertEqual(self.builder.OS_UUID, IPADOS_UUID)
         for profile, uuid, source in (
-            ("macos-27.3-26C5035r", MACOS_UUID, "xnu-12377/dagu-macos27-storage-stage3.patch"),
+            ("macos-27.3-26C5035r", MACOS_UUID, None),
             ("ipados-17.7.11-21H461", IPADOS_UUID, "xnu/dagu-single-apfs-mount.patch"),
         ):
             with self.subTest(profile=profile):
                 override = board["os_overrides"][profile].get("payload", {}).get("adt", {})
                 self.assertEqual(override.get("root_match_volume_uuid", board["payload"]["adt"]["root_match_volume_uuid"]), uuid)
+                if source is None:
+                    self.assertEqual(profile_pins()[0][:16], guid.UUID(uuid).bytes)
+                    self.assertNotIn("dagu-macos27-storage-stage3.patch",
+                                     (REPO / "patches/xnu-12377/storage-series").read_text())
+                    continue
                 self.assertIn(f'kRootVolumeUuid = "{uuid}"', lookup)
                 self.assertIn(f'rootUUID[] = "{uuid}"', (REPO / "patches" / source).read_text(encoding="utf-8"))
 

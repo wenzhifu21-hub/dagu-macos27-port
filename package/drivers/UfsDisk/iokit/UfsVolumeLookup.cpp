@@ -44,6 +44,102 @@
 
 #include <sys/types.h>
 
+#if DAGU_MACOS_VERIFIED_ROOT
+#include "UfsMacWindows.h"
+#include <sys/param.h>
+
+extern "C" INT32 native_ufs_block_authenticates(IOService *provider, const CHAR8 *uuid, UINT8 *digest)
+{
+    UfsWholeDiskDevice *disk = OSDynamicCast(UfsWholeDiskDevice, provider);
+    if (!disk) return -1;
+    return disk->isOnline() && dagu_ufsdisk::macVerifiedIdentity(disk->firstBlock4k(), uuid, digest);
+}
+
+namespace {
+/* The UUID and BSD identity must both belong to the same unique IOMedia.
+ * A signed envelope on a different provider cannot authorize this media. */
+bool verifiedMedia(dev_t wanted, const char *uuid, UINT8 *digest,
+                   dev_t *outDevice, char *outPath, size_t capacity)
+{
+    const bool lookup = outDevice != nullptr;
+    OSDictionary *matching = IOService::serviceMatching(kIOMediaClass);
+    OSIterator *it = matching ? IOService::getMatchingServices(matching) : nullptr;
+    OSSafeReleaseNULL(matching);
+    if (!it) return false;
+    bool authorized = false;
+    unsigned matches = 0;
+    while (OSObject *object = it->getNextObject()) {
+        IOService *media = OSDynamicCast(IOService, object);
+        if (!media) continue;
+        OSString *identity = OSDynamicCast(OSString, media->getProperty("UUID"));
+        const char *actual = identity && identity->getLength() == 36 ? identity->getCStringNoCopy() : nullptr;
+        OSNumber *mj = OSDynamicCast(OSNumber, media->getProperty(kIOBSDMajorKey));
+        OSNumber *mn = OSDynamicCast(OSNumber, media->getProperty(kIOBSDMinorKey));
+        const bool ready = mj && mn && mj->unsigned64BitValue() <= 255 && mn->unsigned64BitValue() <= 0xffffff;
+        const dev_t device = ready ? static_cast<dev_t>(makedev(mj->unsigned32BitValue(),
+                                                                mn->unsigned32BitValue())) : NODEV;
+        if (lookup ? (!actual || strcmp(actual, uuid)) : device != wanted) continue;
+        if (++matches != 1 || !ready || device == NODEV || !actual || (uuid && strcmp(actual, uuid))) break;
+        IOService *provider = media;
+        for (unsigned depth = 0; provider && depth < 64; ++depth, provider = provider->getProvider()) {
+            const int result = native_ufs_block_authenticates(provider, actual, digest);
+            if (result < 0) continue;
+            authorized = result == 1;
+            break;
+        }
+        if (lookup && authorized) {
+            OSString *name = OSDynamicCast(OSString, media->getProperty(kIOBSDNameKey));
+            if (!name || !name->getLength() || name->getLength() >= capacity - 5 ||
+                !name->getCStringNoCopy() || strchr(name->getCStringNoCopy(), '/')) {
+                authorized = false;
+                break;
+            }
+            snprintf(outPath, capacity, "/dev/%s", name->getCStringNoCopy());
+            *outDevice = device;
+        }
+    }
+    const bool ok = authorized && matches == 1 && it->isValid();
+    it->release();
+    return ok;
+}
+} // namespace
+
+extern "C" int native_verified_block_root_authorized(dev_t device)
+{
+    return device != NODEV && verifiedMedia(device, nullptr, nullptr, nullptr, nullptr, 0);
+}
+
+extern "C" int native_verified_block_manifest_sha384(dev_t device, const char *uuid, UINT8 digest[48])
+{
+    if (!digest) return 0;
+    UINT8 temp[48] = {};
+    memset(digest, 0, 48);
+    if (!uuid || strlen(uuid) != 36 || device == NODEV ||
+        !verifiedMedia(device, uuid, temp, nullptr, nullptr, 0)) return 0;
+    memcpy(digest, temp, 48);
+    return 1;
+}
+
+extern "C" int native_verified_block_volume_device(const char *uuid, dev_t *device, char *path, size_t size)
+{
+    if (!device || !path || size < 6) return 0;
+    *device = NODEV;
+    path[0] = 0;
+    if (!uuid || strlen(uuid) != 36) return 0;
+    dev_t candidate = NODEV;
+    char temporary[64] = {};
+    if (!verifiedMedia(NODEV, uuid, nullptr, &candidate, temporary, sizeof(temporary)) ||
+        strlen(temporary) >= size || !verifiedMedia(candidate, uuid, nullptr, nullptr, nullptr, 0)) return 0;
+    memcpy(path, temporary, strlen(temporary) + 1);
+    *device = candidate;
+    return 1;
+}
+
+/* Disable both single-container selectors unconditionally in verified mode. */
+extern "C" INT32 native_ufs_single_disk_root_authorized(INT32) { return 0; }
+extern "C" INT32 native_ufs_volume_device(const CHAR8 *, CHAR8 *, UINTN, INT32 *, UINT64 *) { return 0; }
+
+#else
 namespace {
 
 /* 100 attempts x 100 ms = 10 s: the ceiling chosen in the design book for the Data volume to show
@@ -376,3 +472,4 @@ extern "C" INT32 native_ufs_block_authenticates(IOService *provider, const CHAR8
     (void)digest;
     return 0;
 }
+#endif

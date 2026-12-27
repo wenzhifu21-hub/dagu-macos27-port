@@ -1,7 +1,2 @@
-# dagu macOS 27.3 single-APFS storage adaptation for xnu-12377.
-# Rebased from dagu-single-apfs-mount.patch after SW-PAC and official macOS27 owner code:
-# - 2 formerly rejected kern_exec hunks relocated to xnu-12377 anchors
-# - native_owner_macos_data_prepare now selects dagu's UFS Data volume for XNU_DAGU_SINGLE_APFS
-# WARNING: static patch application only; the new macOS owner-volume window logic is not hardware-validated.
-dagu-macos27-storage-stage3.patch
+# Keep upstream verified SystemOS/App/Data paths. No single-APFS mount patch.
 dagu-macos27-stack-shift.patch

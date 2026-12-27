@@ -1,4 +1,43 @@
-# UfsDisk: single 47 GiB APFS container over UFS LUN 0 `unixnu`
+# UfsDisk on the dedicated UFS LUN 0 `unixnu` partition
+
+## macOS 27.3 (26C5035r)
+
+`DAGU_MACOS_VERIFIED_ROOT=1` selects the macOS storage path. It requires exactly one
+48 GiB `unixnu` partition on LUN 0. The scanner never falls back to Android `userdata`.
+The 4096-byte SHNGROOT v2 directory lists six contiguous, 1 MiB-aligned extents in
+the order OS, SystemOS, App, OS.vroot, SystemOS.vroot, App.vroot. The first three are
+the complete raw disk images. Each policy object contains its full signed 544-byte
+header and the ordered SHA-256 block table. This format is specific to dagu.
+An upstream image that stores only detached tables will be refused.
+
+The directory digest detects damage. The authority is a separate public anchor in
+the kernel and the three volume UUID and image SHA-256 pins from the OS profile.
+All three generation-1 policies must pass UniXNU's `vr_open` before IOKit publishes
+any window. Each policy consumes wired kernel memory for the lifetime of the boot
+(roughly one byte per 128 bytes of image data). The driver publishes three read-only
+512-byte-sector disks. It verifies each 4096-byte block or exact shorter tail using
+`vr_verify_block` on a snapshot before copying any bytes from that batch. Registry
+lookups bind the requested BSD identity to a unique signed volume through its actual
+provider. The manifest digest returned to XNU covers the full envelope.
+
+Data uses the separate NativeRamBlock seed. Persistence defaults to off. Its possible
+store occupies 4,194,433 physical blocks for the 16 GiB configuration, ending 1 GiB
+before the partition ends. At least 4 MiB must separate the signed image from that
+store. Mode 1 permits restoring existing pages from the store. Mode 2 permits writes
+only in that range and is rejected in read-only diagnostic builds. Log and export
+windows are disabled in all macOS builds. There is no in-place conversion from the
+iPadOS single-container disk or the compact host GPT experiment.
+
+Run `python package/drivers/UfsDisk/tests/test_mac_windows.py` with the sibling UniXNU
+checkout, Python cryptography and a C/C++ toolchain. Windows uses the `ZIG` executable,
+MSVC x64 tools and Windows SDK. The fixture checks the board image writer's directory,
+the production GPT scanner, the official VerifiedRoot C verifier, simulated reads
+and the persistence bridge with a fresh in-memory test key. It does not exercise
+the real UFS controller, XNU memory protection or IOKit publication.
+
+## iPadOS 17.7.11 single-container design
+
+Sections 1–7 below describe this older profile. Its ABI measurements are specific to iPadOS.
 
 `libUfsDisk.a` replaces the legacy three-container driver, now archived at
 `package/_NO_USE/NativeUfs/` (outside the build path: `scripts/dagu/dagu.mk` no longer includes its
@@ -208,12 +247,12 @@ export UNIXNU_XNU_TARGET=macosx
 export DAGU_UFS_READ_ONLY=1
 ```
 
-Unset or `0` keeps normal read/write behaviour. The diagnostic mode rejects writes and cache
+Unset or `0` permits the profile's normal behavior. The diagnostic mode rejects writes and cache
 flushes before they reach the block backend. Both physical write windows stay closed even
 with `log=1`. BootLog, export and panic writes fail. The controller accepts only READ(10),
 TEST UNIT READY and the wake command used during bring-up. The UFS disk reports write
-protection to IOKit. Normal macOS startup requires a writable Data volume and can stop at
-that mount. This mode covers only the dagu UfsDisk driver. Firmware, other drivers and other
+protection to IOKit. A volatile Data seed may still be writable in RAM.
+This mode covers only the dagu UfsDisk driver. Firmware, other drivers and other
 boot stages have separate behaviour. It gives no assurance that booting a device is safe.
 
 The make rule always rebuilds the UFS archive from the selected mode, using separate

@@ -313,6 +313,11 @@ def archive_plan(board: dict, config: dict[str, str], modules: dict[str, Module]
     macos = board["board"]["os_profile"].startswith("macos-")
     if macos and (config.get(SWPAC_KEY) != "y" or "SwPac" not in selected):
         raise Failure(f"{SWPAC_KEY}=y is required for macOS on dagu")
+    if macos:
+        ufs = selected["UfsDisk"]
+        selected["UfsDisk"] = Module(ufs.archive, ufs.exports + (
+            "native_verified_block_manifest_sha384", "native_verified_block_volume_device",
+            "native_verified_block_root_authorized", "vr_open", "vr_verify_block", "verified_root_key"))
     if config.get(SWPAC_KEY) != "y":
         selected.pop("SwPac", None)
     if config.get("CONFIG_XNU_NATIVE_UFS") != "y":

@@ -14,6 +14,10 @@
 
 #include "types.h"
 
+#ifndef DAGU_MACOS_VERIFIED_ROOT
+#define DAGU_MACOS_VERIFIED_ROOT 0
+#endif
+
 /* Compile-time policy. There is deliberately no kernel-argument override. */
 #ifndef DAGU_UFS_READ_ONLY
 #define DAGU_UFS_READ_ONLY 0

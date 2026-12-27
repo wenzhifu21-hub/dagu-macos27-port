@@ -35,7 +35,9 @@ class ModuleTests(unittest.TestCase):
 
     def test_selected_overrides_and_outputs(self):
         self.assertEqual(self.board["board"]["os_profile"], PROFILE)
-        self.assertNotIn("VerifiedRoot", self.board["kernel"]["embedded_components"])
+        self.assertEqual(self.board["kernel"]["embedded_components"]["VerifiedRoot"], "dagu/dagu-root.py")
+        self.assertIn("vr_verify_block", self.plan["UfsDisk"].exports)
+        self.assertNotIn("native_verified_block_manifest_sha384", self.plan["SwPac"].exports)
         self.assertNotIn("component:VirtioMmioBlock", self.board["kernel"]["archives"])
         self.assertEqual(len(self.plan), 20)
         self.assertIn("dagu_cpu_dvfs_format_status", self.plan["Performance"].exports)

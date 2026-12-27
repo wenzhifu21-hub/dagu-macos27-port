@@ -30,6 +30,9 @@
 #include "UfsDiskAbi.h"
 #include "UfsEngineContract.h"
 #include "UfsWholeDiskDevice.h"
+#if DAGU_MACOS_VERIFIED_ROOT
+#include "UfsPartitionTable.h"
+#endif
 
 #include "debug/DebugUtil.h"
 
@@ -97,7 +100,11 @@ volatile UINT32 gRamBlockState = 0; /* 0 = not tried, 1 = started, 2 = unavailab
 volatile UINT64 gPublishedBytes = 0;
 dagu_ufsdisk::UnixnuDiskGeometry gGeometry = {};
 CHAR8 gLastError[128] = "not started";
+#if DAGU_MACOS_VERIFIED_ROOT
+UfsWholeDiskDevice *gRootDisks[3] = {};
+#else
 UfsWholeDiskDevice *gWholeDisk = nullptr;
+#endif
 
 VOID setLastError(const CHAR8 *reason)
 {
@@ -106,6 +113,29 @@ VOID setLastError(const CHAR8 *reason)
 
 /* Publish the single whole disk under the platform expert, the way a kext-attached storage device
  * would be. Keeps the reference: exactly one UfsWholeDiskDevice may ever exist on this board. */
+#if DAGU_MACOS_VERIFIED_ROOT
+BOOL publishRootWindows(const dagu_ufsdisk::MacLayout &layout)
+{
+    OSDictionary *matching = IOService::serviceMatching("IOPlatformExpertDevice");
+    IOService *provider = matching ? IOService::waitForMatchingService(matching, 5000000000ULL) : nullptr;
+    OSSafeReleaseNULL(matching);
+    if (!provider) return FALSE;
+    /* Publish the OS last. A missing cryptex device must never expose a candidate root. */
+    for (int i = 2; i >= 0; --i) {
+        const auto &part = layout.root[i];
+        gRootDisks[i] = UfsWholeDiskDevice::publish(provider, part.first4k,
+                                                   dagu_ufsdisk::macBlocks(part.bytes));
+        if (!gRootDisks[i]) {
+            provider->release();
+            return FALSE;
+        }
+        gPublishedBytes = gPublishedBytes + part.bytes;
+    }
+    provider->release();
+    __atomic_store_n(&gPublished, 3U, __ATOMIC_RELEASE);
+    return TRUE;
+}
+#else
 IOService *publishWholeDisk(UINT64 firstLba4k, UINT64 blocks4k)
 {
     OSDictionary *matching = IOService::serviceMatching("IOPlatformExpertDevice");
@@ -129,6 +159,7 @@ IOService *publishWholeDisk(UINT64 firstLba4k, UINT64 blocks4k)
     return gWholeDisk;
 }
 
+#endif
 /* NativeRamBlock: nothing here reads or writes the disk. It stays because the UEFI payload hands the
  * GPU add-on and the _SysHook manifest through the RAM block, and those consumers are still live on
  * this board even though the Data seed no longer exists in the single-container world. */
@@ -186,7 +217,7 @@ VOID loadApfs(VOID)
     LOG_INFO(TAG_UFS, UFS_CORE, "APFS loaded\n");
 }
 
-#if !DAGU_UFS_READ_ONLY
+#if !DAGU_UFS_READ_ONLY && !DAGU_MACOS_VERIFIED_ROOT
 VOID refreshStoreTelemetry(VOID)
 {
     if (__atomic_load_n(&gEngineReady, __ATOMIC_ACQUIRE) == 0) {
@@ -221,6 +252,9 @@ VOID startStoreTelemetry(VOID)
 
 extern "C" IOService *native_ufs_source_create(VOID)
 {
+#if DAGU_MACOS_VERIFIED_ROOT
+    return nullptr;
+#else
     /* Compatibility export for the legacy source-storage API. The single-container boot path
      * publishes the device from native_source_storage_start(); returning a second instance here
      * would give the system two disk0 candidates, so after publication this reports nothing. */
@@ -236,6 +270,7 @@ extern "C" IOService *native_ufs_source_create(VOID)
         return nullptr;
     }
     return device;
+#endif
 }
 
 extern "C" VOID native_source_storage_start(VOID)
@@ -308,6 +343,18 @@ extern "C" VOID native_source_storage_start(VOID)
              static_cast<unsigned long long>(gGeometry.disk0Blocks4k),
              static_cast<unsigned long long>(gGeometry.disk0First4k));
 
+#if DAGU_MACOS_VERIFIED_ROOT
+    const auto *layout = dagu_ufsdisk::partitionTableInstance()->macLayout();
+    if (!layout || !dagu_ufsdisk::macPrepareVerified(*layout)) {
+        setLastError("macOS root policy verification failed");
+        LOG_ERROR(TAG_UFS, UFS_CORE, "macOS root policy verification failed\n");
+        return;
+    }
+    if (!publishRootWindows(*layout)) {
+        setLastError("macOS verified root publication failed");
+        return;
+    }
+#else
 #if !DAGU_UFS_READ_ONLY
     /* 4. Write fences and the log hook. Order is mandatory: the tail log window is opened first,
      *    then the 47 GiB data window, so the data fence never has to be relaxed to let the log out.
@@ -347,6 +394,7 @@ extern "C" VOID native_source_storage_start(VOID)
     if (!publishWholeDisk(gGeometry.disk0First4k, gGeometry.disk0Blocks4k)) {
         return;
     }
+#endif
     loadApfs();
 
     /* 6. RAM block last: it is independent of the disk and must not delay disk0. */

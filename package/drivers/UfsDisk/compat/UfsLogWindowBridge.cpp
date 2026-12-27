@@ -26,7 +26,7 @@
 #include "types.h"
 #include "UfsDiskAbi.h"
 
-#if DAGU_UFS_READ_ONLY
+#if DAGU_UFS_READ_ONLY || DAGU_MACOS_VERIFIED_ROOT
 /* All legacy log/export calls use 0 for refusal. Keep even panic handling
  * independent of the controller. No boot argument can activate this path. */
 extern "C" INT32 native_ufs_log_open(UINT64 *firstLba, UINT64 *blocks, const CHAR8 **why)

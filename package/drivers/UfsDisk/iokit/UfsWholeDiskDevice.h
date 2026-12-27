@@ -71,6 +71,7 @@ public:
 
     /* True once start() has published the service and I/O may be issued. */
     bool isOnline() const { return fOnline; }
+    UINT64 firstBlock4k() const { return fFirstLba4k; }
 
 private:
     UINT64 fFirstLba4k = 0;

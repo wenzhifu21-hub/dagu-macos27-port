@@ -36,6 +36,9 @@
 #include "UfsWriteFence.h"
 #include "UfsScsi.h"
 #include "UfsController.h"
+#if DAGU_MACOS_VERIFIED_ROOT
+#include "UfsMacWindows.h"
+#endif
 
 namespace dagu_ufsdisk {
 namespace {
@@ -183,6 +186,7 @@ namespace hal {
 
 BOOL registerLogFence(UINT64 firstLba4k, UINT64 blocks4k)
 {
+    if (DAGU_MACOS_VERIFIED_ROOT) return FALSE;
     const BOOL opened = gWriteFence.openLog(firstLba4k, blocks4k);
     if (opened) {
         LOG_INFO(TAG_UFS, UFS_IO, "log/export write window [%llx, +%llu) 4k blocks\n",
@@ -198,6 +202,10 @@ BOOL registerLogFence(UINT64 firstLba4k, UINT64 blocks4k)
 
 BOOL registerDiskFence(UINT64 firstLba4k, UINT64 blocks4k)
 {
+#if DAGU_MACOS_VERIFIED_ROOT
+    const auto *layout = macVerifiedLayout();
+    if (!layout || firstLba4k != layout->dataFirst4k || blocks4k != layout->dataBlocks4k) return FALSE;
+#endif
     const BOOL opened = gWriteFence.openDisk(firstLba4k, blocks4k);
     if (opened) {
         LOG_INFO(TAG_UFS, UFS_IO, "disk0 write window [%llx, +%llu) 4k blocks\n",

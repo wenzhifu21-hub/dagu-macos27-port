@@ -47,7 +47,7 @@ def main() -> None:
         return p
 
     counts, seen = [], set()
-    for reference, expected_count in zip(series, [98, 2, 77, 1, 14, 2], strict=True):
+    for reference, expected_count in zip(series, [98, 2, 77, 1, 14, 1], strict=True):
         manifest = resolve(reference, REPO)
         entries = read_series(manifest)
         counts.append(len(entries))
@@ -59,7 +59,7 @@ def main() -> None:
                 fail(f'duplicate patch: {p}')
             seen.add(p)
     total = len(seen)
-    if total != 194: fail(f'patch total is {total}, expected 194')
+    if total != 193: fail(f'patch total is {total}, expected 193')
     df = (REPO / 'configs/dagu_macos_defconfig').read_text(encoding='utf-8')
     for key in ('CONFIG_XNU_SW_PAC=y','CONFIG_XNU_BUILD_ARCHIVES=y','CONFIG_XNU_KERNEL_CHAINED_FIXUPS=y'):
         if key not in df: fail(f'{key} missing from dagu_macos_defconfig')

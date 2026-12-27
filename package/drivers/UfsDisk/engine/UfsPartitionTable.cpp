@@ -4,6 +4,10 @@
 
 #include <string.h>
 
+#if DAGU_MACOS_VERIFIED_ROOT
+extern "C" const struct vr_crypto vr_xnu_crypto;
+#endif
+
 namespace dagu_ufsdisk {
 
 namespace {
@@ -13,6 +17,10 @@ namespace {
 alignas(UFSDISK_PHYS_BLOCK_BYTES) UINT8 gGptSector[UFSDISK_PHYS_BLOCK_BYTES];
 alignas(UFSDISK_PHYS_BLOCK_BYTES) UINT8 gGptEntries[32U * 1024U];
 alignas(UFSDISK_PHYS_BLOCK_BYTES) UINT8 gInnerPrelude[5U * UFSDISK_PHYS_BLOCK_BYTES];
+#if DAGU_MACOS_VERIFIED_ROOT
+UINT32 gLun0HeaderCrc;
+BOOL gChecking;
+#endif
 
 #if !defined(UFSDISK_HOST_TEST)
 INT32 halLunRead4k(VOID *ctx, UINT32 lun, UINT64 lba4k, UINT32 blocks4k, VOID *dst)
@@ -95,6 +103,17 @@ BOOL UfsPartitionTable::parseLunGpt(UINT32 lun, const UfsPartitionIo &io, Partit
     }
     const UINT32 tableBlocks = static_cast<UINT32>((tableBytes + UFSDISK_PHYS_BLOCK_BYTES - 1U) /
                                                    UFSDISK_PHYS_BLOCK_BYTES);
+#if DAGU_MACOS_VERIFIED_ROOT
+    if (lun == 0) {
+        if (hdr.entryCount > maxRecords || hdr.backupLba > 0xffffffffULL ||
+            hdr.entriesLba > hdr.firstUsableLba || tableBlocks > hdr.firstUsableLba - hdr.entriesLba ||
+            hdr.backupLba - hdr.lastUsableLba <= tableBlocks) {
+            if (why) *why = "macOS LUN 0 GPT bounds";
+            return FALSE;
+        }
+        gLun0HeaderCrc = hdr.headerCrc;
+    }
+#endif
     if (io.read4kLun(io.ctx, lun, hdr.entriesLba, tableBlocks, gGptEntries) != kUfsStatusOk) {
         if (why != nullptr) {
             *why = "outer GPT entries read failed";
@@ -224,6 +243,17 @@ BOOL UfsPartitionTable::scan(const UfsPartitionIo *io, UnixnuDiskGeometry *outGe
     geom.logReserveFirst4k = geom.disk0First4k + geom.disk0Blocks4k;
     geom.logReserveBlocks4k = UFSDISK_LOGRESERVE_BLOCKS_4K;
 
+#if DAGU_MACOS_VERIFIED_ROOT
+    /* No whole-disk fallback. Only the signed windows can become block devices. */
+    if (rd->read4kLun(rd->ctx, 0, unixnuFirst, 1, gInnerPrelude) != kUfsStatusOk ||
+        !macParseLayout(gInnerPrelude, 4096, geom, vr_xnu_crypto, mac_)) {
+        if (why) *why = "require complete macOS SHNGROOT v2 in unixnu";
+        return FALSE;
+    }
+    headerCrc_ = gLun0HeaderCrc;
+    geom.disk0First4k = mac_.root[0].first4k;
+    geom.disk0Blocks4k = macBlocks(mac_.root[0].bytes);
+#else
     /* Inner 512 B GPT of disk0: 20 KiB = 40 sectors at disk0 LBA 0 (4 KiB block 0..4). */
     if (rd->read4kLun(rd->ctx, 0U, geom.disk0First4k, 5U, gInnerPrelude) != kUfsStatusOk) {
         if (why != nullptr) {
@@ -251,6 +281,7 @@ BOOL UfsPartitionTable::scan(const UfsPartitionIo *io, UnixnuDiskGeometry *outGe
     geom.innerGptValid = TRUE;
     geom.apfsPartFirst512 = inner.apfsFirstLba512;
     geom.apfsPartSectors512 = inner.apfsSectors512;
+#endif
 
     ioCache_ = *rd;
     ioCached_ = TRUE;
@@ -262,6 +293,22 @@ BOOL UfsPartitionTable::scan(const UfsPartitionIo *io, UnixnuDiskGeometry *outGe
     }
     return TRUE;
 }
+
+#if DAGU_MACOS_VERIFIED_ROOT
+BOOL UfsPartitionTable::macGptUnchanged() const
+{
+    if (!isReady() || !ioCached_ || __atomic_exchange_n(&gChecking, TRUE, __ATOMIC_ACQUIRE)) return FALSE;
+    GptHeaderFields hdr{};
+    const BOOL ok = ioCache_.read4kLun(ioCache_.ctx, 0, 1, 1, gGptSector) == kUfsStatusOk &&
+        parseAndVerifyGptHeader(gGptSector, 4096, 1, &hdr, nullptr) && hdr.headerCrc == headerCrc_ &&
+        hdr.entryCount <= kPartitionMaxRecords && hdr.entriesLba <= 0xffffffffULL &&
+        ioCache_.read4kLun(ioCache_.ctx, 0, hdr.entriesLba, (hdr.entryCount + 31) / 32,
+                           gGptEntries) == kUfsStatusOk &&
+        ufsCrc32(gGptEntries, hdr.entryCount * 128) == hdr.entriesCrc;
+    __atomic_store_n(&gChecking, FALSE, __ATOMIC_RELEASE);
+    return ok;
+}
+#endif
 
 BOOL UfsPartitionTable::geometry(UnixnuDiskGeometry *outGeom) const
 {

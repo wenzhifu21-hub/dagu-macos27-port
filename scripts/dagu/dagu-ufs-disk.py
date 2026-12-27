@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Build UfsDisk-dagu: the single 47 GiB APFS container driver (libUfsDisk.a).
+"""Build UfsDisk-dagu: single APFS (iPadOS) or verified windows (macOS) (libUfsDisk.a).
 
-One archive holds every layer of package/drivers/UfsDisk (hal, engine, iokit, compat) plus the three
-foreign objects it cannot work without, and nothing else:
+One archive holds every layer of package/drivers/UfsDisk (hal, engine, iokit, compat) plus the
+foreign objects it cannot work without, including macOS VerifiedRoot objects when selected:
 
   IOBlockStorageDevice.o   the profile's pinned IOStorageFamily source, compiled here so our
                            IOBlockStorageDevice subclass has the selected OS's vtable slots and every
@@ -14,7 +14,7 @@ foreign objects it cannot work without, and nothing else:
   BootLog.o                the tail log writer (package/core/Common/bootlog), so the log window and the
                            driver that opens it ship in the same kext.
   NativeRamBlock.o         still needed for the UEFI payload's gpu-addon and _SysHook plumbing even
-                           though the Data seed is gone. Modified as a copy: the original object under
+                           on iPadOS. macOS also needs the packed Data seed. Modified as a copy: the original object under
                            build/ram-block stays byte-identical, so running this script and
                            dagu-ufs-native.py in either order is idempotent and they do not fight.
 
@@ -258,6 +258,13 @@ def main():
     record["_osfmk"] = tree / ".cache/xnu-work/osfmk"
     record["_storage_flags"] = target_flags(out, record["arguments"])
     record["_storage_flags"].append(f"-DDAGU_UFS_READ_ONLY={int(read_only)}")
+    verified = os.environ.get("UNIXNU_XNU_TARGET") == "macosx"
+    root = tree / "build/dagu/obj/VerifiedRoot"
+    if verified:
+        if os.environ.get("UNIXNU_DATA_GIB", "").strip() not in ("", "16"):
+            raise SystemExit("dagu UFS and the Data seed must both use 16 GiB")
+        record["_storage_flags"] += ["-DDAGU_MACOS_VERIFIED_ROOT=1", "-DDAGU_MACOS_DATA_GIB=16",
+                                     "-I", str(tree / "kits/VerifiedRoot/include"), "-I", str(root)]
     record["_storage_abi"] = tree / "build/storage-abi/include"
     record["_device"] = device
     record["_tree"] = tree
@@ -280,6 +287,8 @@ def main():
         sources += found
 
     objects = [build(source) for source in sources]
+    if verified:
+        objects += [root / name for name in ("verified_root.o", "xnu_crypto.o", "root_anchor.o")]
 
     # The pinned IOStorageFamily source, with the metaclass rewritten.
     base_source = out / "IOBlockStorageDevice.cpp"
@@ -352,7 +361,12 @@ def main():
             else:
                 strong_owner[symbol] = member
     check_mode_marker(defined, read_only)
-    absent = [symbol for symbol in REQUIRED_SYMBOLS if symbol not in defined]
+    needed = REQUIRED_SYMBOLS
+    if verified:
+        needed += ("native_verified_block_manifest_sha384", "native_verified_block_root_authorized",
+                   "native_verified_block_volume_device", "vr_open", "vr_verify_block", "vr_xnu_crypto",
+                   "verified_root_key", "native_ufs_store_open", "native_ufs_store_read", "native_ufs_store_write")
+    absent = [symbol for symbol in needed if symbol not in defined]
 
     if missing:
         print("UfsDisk: WARNING empty layer(s): " + ", ".join(missing))

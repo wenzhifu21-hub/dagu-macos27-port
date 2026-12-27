@@ -196,7 +196,7 @@ title = "UniXNU - dagu macOS 27.3 (26C5035r, experimental)"
 size_mib = 224
 kernel_args = [
   "-v", "msgbuf=1048576", "smp=1", "armcpu-spi-ipi=1", "armcpu-self-ipi=1", "armcpu-edge=1",
-  "vc-text=1", "timebase-hz=24000000", "timebase-user=1", "apfs-boot-shim=1",
+  "syshook=0", "vc-text=1", "timebase-hz=24000000", "timebase-user=1", "apfs-boot-shim=1",
   "offline-mobile-graphics-load=1", "offline-legacy-register=1", "offline-legacy-phase=4",
   "offline-legacy-gop=1", "offline-legacy-unit-scale=2", "offline-legacy-pm=1",
   "offline-legacy-validate=1", "offline-legacy-transfer=1", "offline-legacy-retire=1",
@@ -248,10 +248,7 @@ patch_series = [
   "device:patches/xnu-12377/swpac-series",
   "device:patches/xnu-12377/storage-series",
 ]
-# macOS 27.3 build-only opt-out: NativeVirtioBlock's xnu-10063-era API does not
-# compile against xnu-12377, and dagu's single-APFS path does not consume VerifiedRoot.
-# Remove both the component and its archive recipe, and drop the VerifiedRoot
-# embedded_components entry in the parent override below.
+# UfsDisk embeds the owner key and VerifiedRoot implementation. No virtio transport.
 archives = [
   "build-corecrypto-14.py",
   "build-corecrypto-14.py --namespace",
@@ -260,6 +257,7 @@ archives = [
   "component:SoftwareAES",
   "build-software-aes-bindings.py",
   "component:RamBlock",
+  "dagu/dagu-root.py",
   "build-libpthread-kernel.py",
   "component:AppleKeyStoreState",
   "dagu/dagu-gop-display.py --with-presenter",
@@ -274,18 +272,17 @@ include = [
   "XnuPrelink",
   "DarwinBoot",
   "RamBlock",
+  "VerifiedRoot",
   "GopFramebuffer",
   "AppleKeyStoreState",
 ]
 
-# macOS single-APFS: VerifiedRoot is not buildable here (needs verified policy assets),
-# and the official macOS multi-volume owner paths must not reference it. Remove both
-# the embedded mapping and the App cryptex volume identity that would compile them.
+[os_overrides."macos-27.3-26C5035r".kernel.embedded_components]
+VerifiedRoot = "dagu/dagu-root.py"
+
 [os_overrides."macos-27.3-26C5035r"]
 remove = [
-  "kernel.embedded_components.VerifiedRoot",
-  "root.app_volume_uuid",
-  "root.app_image_sha256",
+  "adt.buttons",
 ]
 
 [adt.chosen.u32]

@@ -26,6 +26,9 @@
 
 #include "UfsDiskAbi.h"
 #include "UfsEngineContract.h"
+#if DAGU_MACOS_VERIFIED_ROOT
+#include "UfsMacWindows.h"
+#endif
 
 #include "debug/DebugUtil.h"
 
@@ -43,6 +46,7 @@ OSDefineMetaClassAndStructors(UfsWholeDiskDevice, IOBlockStorageDevice)
 namespace {
 
 constexpr UINT64 kSectorBytes = UFSDISK_LOGICAL_SECTOR_BYTES;
+constexpr bool kWriteProtected = DAGU_UFS_READ_ONLY || DAGU_MACOS_VERIFIED_ROOT;
 
 /* IOMemoryDescriptor -> UfsUserBufferOps bridge. `copyFromUser` moves caller bytes into a kernel
  * buffer (write path), `copyToUser` moves kernel bytes back into the caller's pages (read path);
@@ -87,7 +91,11 @@ bool UfsWholeDiskDevice::configure(UINT64 firstLba4k, UINT64 blocks4k)
     }
     fFirstLba4k = firstLba4k;
     fBlocks4k   = blocks4k;
+#if DAGU_MACOS_VERIFIED_ROOT
+    if (!dagu_ufsdisk::macVerifiedExtent(firstLba4k, blocks4k, &fBytes)) return false;
+#else
     fBytes      = blocks4k * UFSDISK_PHYS_BLOCK_BYTES;
+#endif
     LOG_DEBUG(TAG_UFS, UFS_CORE, "disk0: first4k=%llu blocks4k=%llu bytes=%llu\n",
               static_cast<unsigned long long>(fFirstLba4k),
               static_cast<unsigned long long>(fBlocks4k),
@@ -192,7 +200,11 @@ char *UfsWholeDiskDevice::getVendorString()
 
 char *UfsWholeDiskDevice::getProductString()
 {
+#if DAGU_MACOS_VERIFIED_ROOT
+    return const_cast<char *>("dagu UFS verified macOS");
+#else
     return const_cast<char *>("dagu UFS LUN 0 single APFS container");
+#endif
 }
 
 char *UfsWholeDiskDevice::getRevisionString()
@@ -202,7 +214,11 @@ char *UfsWholeDiskDevice::getRevisionString()
 
 char *UfsWholeDiskDevice::getAdditionalDeviceInfoString()
 {
+#if DAGU_MACOS_VERIFIED_ROOT
+    return const_cast<char *>("Verified read-only image, 512-byte logical sectors");
+#else
     return const_cast<char *>("47 GiB whole disk (logical 512 B, physical 4096 B, 4 KiB aligned)");
+#endif
 }
 
 /* --- Media description --- */
@@ -248,7 +264,7 @@ IOReturn UfsWholeDiskDevice::reportWriteProtection(bool *isWriteProtected)
     if (!isWriteProtected) {
         return kIOReturnBadArgument;
     }
-    *isWriteProtected = DAGU_UFS_READ_ONLY != 0;
+    *isWriteProtected = kWriteProtected;
     return kIOReturnSuccess;
 }
 
@@ -272,13 +288,13 @@ IOReturn UfsWholeDiskDevice::getWriteCacheState(bool *enabled)
     /* Honest report: the UFS device has a write cache and the engine relies on SYNCHRONIZE CACHE
      * (doSynchronizeCache / doSynchronize) to make APFS checkpoints durable. Claiming otherwise
      * would make the filesystem skip the barriers it needs. */
-    *enabled = DAGU_UFS_READ_ONLY == 0;
+    *enabled = !kWriteProtected;
     return kIOReturnSuccess;
 }
 
 IOReturn UfsWholeDiskDevice::setWriteCacheState(bool enabled)
 {
-    if (DAGU_UFS_READ_ONLY) return kIOReturnNotWritable;
+    if (kWriteProtected) return kIOReturnNotWritable;
     /* The cache stays on: there is no non-flushing write path to fall back to, and the hardware
      * cache is what makes 4 KiB random writes acceptable. Report success, like a fixed disk that
      * cannot change the setting. */
@@ -310,7 +326,7 @@ UInt32 UfsWholeDiskDevice::doGetFormatCapacities(UInt64 *capacities, UInt32 capa
 
 IOReturn UfsWholeDiskDevice::doSynchronizeCache()
 {
-    if (DAGU_UFS_READ_ONLY) return kIOReturnNotWritable;
+    if (kWriteProtected) return kIOReturnNotWritable;
     if (!fOnline) {
         return kIOReturnNotReady;
     }
@@ -367,7 +383,7 @@ IOReturn UfsWholeDiskDevice::doAsyncReadWrite(IOMemoryDescriptor *buffer, UInt64
     const IODirection direction = buffer->getDirection();
     /* Reject OUT and ambiguous IN|OUT before accepting the request. No completion
      * is issued on a synchronous submission error. */
-    if (DAGU_UFS_READ_ONLY && (direction & kIODirectionOut)) return kIOReturnNotWritable;
+    if (kWriteProtected && (direction & kIODirectionOut)) return kIOReturnNotWritable;
     const bool isRead = (direction & kIODirectionIn) != 0;
     const bool isWrite = !isRead && (direction & kIODirectionOut) != 0;
     if (!isRead && !isWrite) {
@@ -381,12 +397,18 @@ IOReturn UfsWholeDiskDevice::doAsyncReadWrite(IOMemoryDescriptor *buffer, UInt64
 
     UINT64 done = 0;
     INT32 status = dagu_ufsdisk::kUfsStatusError;
+#if DAGU_MACOS_VERIFIED_ROOT
+    (void)attributes;
+    if (!isRead) return kIOReturnNotWritable;
+    status = dagu_ufsdisk::macWindowRead(fFirstLba4k, block, nblks, bufferOps, done);
+#else
     if (isRead) {
         status = dagu_ufsdisk::engineReadSectors512(block, nblks, bufferOps, &done);
     } else {
         const bool fua = attributes && ((attributes->options & kIOStorageOptionForceUnitAccess) != 0);
         status = dagu_ufsdisk::engineWriteSectors512(block, nblks, fua, bufferOps, &done);
     }
+#endif
 
     const IOReturn result = returnFromStatus(status);
     if (result != kIOReturnSuccess) {

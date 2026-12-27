@@ -28,6 +28,101 @@
 
 #include "UfsDiskAbi.h"
 
+#if DAGU_MACOS_VERIFIED_ROOT
+#include "UfsPartitionTable.h"
+#if defined(UFSDISK_HOST_TEST)
+extern "C" int PE_parse_boot_argn(const char *, void *, int);
+#else
+#include <pexpert/pexpert.h>
+#endif
+
+namespace {
+/* 0 closed, 1 restored read-only, 2 persistent writes, 3 opening. */
+UINT32 gStore;
+bool storeRange(UINT64 rel, UINT32 blocks, bool write, UINT64 &absolute)
+{
+    const auto *layout = dagu_ufsdisk::macVerifiedLayout();
+    const UINT32 mode = __atomic_load_n(&gStore, __ATOMIC_ACQUIRE);
+    if (!layout || (mode != 1 && mode != 2) || (write && (DAGU_UFS_READ_ONLY || mode != 2)) ||
+        !blocks || rel >= layout->dataBlocks4k || blocks > layout->dataBlocks4k - rel) return false;
+    absolute = layout->dataFirst4k + rel;
+    return true;
+}
+
+int storeWrite(UINT64 rel, UINT32 blocks, const VOID *src, BOOL fua)
+{
+    UINT64 absolute = 0;
+    return src && storeRange(rel, blocks, true, absolute) &&
+        dagu_ufsdisk::halWrite4k(0, absolute, blocks, src, fua) == dagu_ufsdisk::kUfsStatusOk;
+}
+}
+
+extern "C" {
+unsigned native_ufs_store_mode(VOID)
+{
+    UINT32 mode = 0;
+    if (!PE_parse_boot_argn("data-persist", &mode, sizeof(mode)) || mode > 2 ||
+        (mode == 2 && DAGU_UFS_READ_ONLY)) return 0;
+    return mode;
+}
+
+unsigned native_ufs_store_gpt_check(VOID)
+{
+    return dagu_ufsdisk::partitionTableInstance()->macGptUnchanged() ? 0U : 1U;
+}
+
+int native_ufs_store_open(UINT64 blocks, UINT64 *firstLba, const CHAR8 **why)
+{
+    const auto *layout = dagu_ufsdisk::macVerifiedLayout();
+    const unsigned mode = native_ufs_store_mode();
+    if (firstLba) *firstLba = 0;
+    if (why) *why = "macOS persistence disabled, unavailable or geometry mismatch";
+    if (!mode || !layout || !firstLba || blocks != layout->dataBlocks4k ||
+        !dagu_ufsdisk::halIsReady() || native_ufs_store_gpt_check()) return 0;
+    UINT32 closed = 0;
+    if (!__atomic_compare_exchange_n(&gStore, &closed, 3U, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
+        return 0;
+    if (mode == 2 && !dagu_ufsdisk::halRegisterDiskFence(layout->dataFirst4k, blocks)) {
+        __atomic_store_n(&gStore, 0U, __ATOMIC_RELEASE);
+        return 0;
+    }
+    *firstLba = layout->dataFirst4k;
+    if (why) *why = "";
+    __atomic_store_n(&gStore, mode, __ATOMIC_RELEASE);
+    return 1;
+}
+
+int native_ufs_store_read(UINT64 rel, UINT32 blocks, VOID *dst)
+{
+    UINT64 absolute = 0;
+    return dst && storeRange(rel, blocks, false, absolute) &&
+        dagu_ufsdisk::halRead4k(0, absolute, blocks, dst) == dagu_ufsdisk::kUfsStatusOk;
+}
+
+struct NativeUfsStoreRun { UINT64 rel; UINT32 blocks; VOID *dst; };
+int native_ufs_store_readv(const NativeUfsStoreRun *runs, UINT32 count)
+{
+    if (!runs || count == 0 || count > 256) return 0;
+    for (UINT32 i = 0; i < count; ++i)
+        if (!native_ufs_store_read(runs[i].rel, runs[i].blocks, runs[i].dst)) return 0;
+    return 1;
+}
+
+int native_ufs_store_write(UINT64 rel, UINT32 blocks, const VOID *src)
+{
+    return storeWrite(rel, blocks, src, TRUE);
+}
+int native_ufs_store_write_cached(UINT64 rel, UINT32 blocks, const VOID *src)
+{
+    return storeWrite(rel, blocks, src, FALSE);
+}
+int native_ufs_store_sync(VOID)
+{
+    return !DAGU_UFS_READ_ONLY && __atomic_load_n(&gStore, __ATOMIC_ACQUIRE) == 2 &&
+           dagu_ufsdisk::halSyncCache() == dagu_ufsdisk::kUfsStatusOk;
+}
+}
+#else
 #include "debug/DebugUtil.h"
 
 extern "C" {
@@ -91,3 +186,4 @@ unsigned native_ufs_store_gpt_check(VOID)
 }
 
 } /* extern "C" */
+#endif

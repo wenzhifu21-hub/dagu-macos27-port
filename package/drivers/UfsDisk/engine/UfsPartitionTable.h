@@ -20,6 +20,9 @@
 #include "UfsDiskAbi.h"
 #include "UfsEngineContract.h"
 #include "UfsGptLayout.h"
+#if DAGU_MACOS_VERIFIED_ROOT
+#include "UfsMacWindows.h"
+#endif
 
 namespace dagu_ufsdisk {
 
@@ -48,6 +51,10 @@ public:
     /* io == nullptr selects the HAL default (halRead4k on explicit LUN 0..7). */
     BOOL scan(const UfsPartitionIo *io, UnixnuDiskGeometry *outGeom, const CHAR8 **why);
     BOOL geometry(UnixnuDiskGeometry *outGeom) const;
+#if DAGU_MACOS_VERIFIED_ROOT
+    const MacLayout *macLayout() const { return isReady() ? &mac_ : nullptr; }
+    BOOL macGptUnchanged() const;
+#endif
     BOOL isReady() const { return __atomic_load_n(&valid_, __ATOMIC_ACQUIRE); }
     UINT32 count() const { return __atomic_load_n(&recordCount_, __ATOMIC_ACQUIRE); }
     const PartitionRecord *records() const { return records_; }
@@ -70,6 +77,10 @@ private:
     PartitionRecord records_[kPartitionMaxRecords] = {};
     UINT32 recordCount_ = 0;
     UnixnuDiskGeometry geom_ = {};
+#if DAGU_MACOS_VERIFIED_ROOT
+    MacLayout mac_ = {};
+    UINT32 headerCrc_ = 0;
+#endif
     BOOL valid_ = FALSE;
 };
 
