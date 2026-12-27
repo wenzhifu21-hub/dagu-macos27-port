@@ -70,7 +70,7 @@ enum : UINT32 {
     kParamsMemoryPressure     = 4,   /* 系统给不出上一块用户 BO：把缓存的 BO 交还 */
     kParamsSubmitManifest     = 8,   /* 接受方法 19（SubmitManifest） */
     kParamsSubmitManifestSeed = 16,  /* 方法 19 携带 24 B cpu_tag + 方法 20 */
-    kParamsStatusPage         = 32,  /* 方法 21 的 4 KiB RO 状态页（我们暂不提供） */
+    kParamsStatusPage         = 32,  /* 4 KiB RO 状态页，走 IOConnectMapMemory64('STAT') */
 };
 
 /* ---- BO 分配/导入/映射/释放 ------------------------------------------ */
@@ -233,7 +233,7 @@ struct DeviceInfo {
     UINT32 reserved;        /* 必须 0 */
 };
 
-/* ---- 共享状态页（方法 21，我们暂不实现，但保留常量以便日后对齐） ----- */
+/* ---- 共享状态页。方法 21 另指 SubmitManifestFlex，dagu 暂不宣告该方法。 ----- */
 enum : UINT32 {
     kStatusPageType  = 0x53544154u,   /* 'STAT'，IOConnectMapMemory64 的 type */
     kStatusPageMagic = 0x41445253u,   /* 'ADRS' */

@@ -36,8 +36,11 @@
 #include <libkern/c++/OSDictionary.h>
 #include <libkern/c++/OSMetaClass.h>
 #include <mach/kmod.h>
-#include <libkern/c++/OSDictionary.h>
 #include <libkern/c++/OSString.h>
+#if defined(DAGU_MACOS27_ACCELERATOR)
+#include <pexpert/pexpert.h>
+#endif
+#include "A650MetalPolicy.h"
 
 /* 内核自身的 kmod 句柄：OSMetaClass::preModLoad 需要它来给"本模块"分配元类表。
  * 定义在 libkern/c++/OSKext.cpp:387，OSRuntime.cpp:114 也是同样地 extern 引用它。 */
@@ -46,16 +49,11 @@ extern "C" { extern kmod_info_t g_kernel_kmod_info; }
 /* 由 A650Accelerator.cpp 注册：把它现有的 user client 创建逻辑借给本类使用，
  * 这样加速器的 open 能走到我们自己的 AGXDeviceUserClient（16 方法 ABI）。
  * 用函数指针而不是直接调用，避免两个 TU 互相依赖、谁先编都行。 */
-typedef IOReturn (*DaguNewUserClientFn)(IOService *provider, task_t owningTask,
-                                        void *securityID, UInt32 type,
-                                        OSDictionary *properties,
-                                        IOUserClient **handler);
-
 static DaguNewUserClientFn gNewUserClient = nullptr;
 
 extern "C" void dagu_accelerator_set_new_user_client(DaguNewUserClientFn fn)
 {
-	gNewUserClient = fn;
+	__atomic_store_n(&gNewUserClient, fn, __ATOMIC_RELEASE);
 }
 
 #if defined(DAGU_MACOS27_ACCELERATOR)
@@ -85,13 +83,20 @@ OSDefineMetaClassAndStructors(AGXAccelerator, IOAcceleratorES)
  */
 bool AGXAccelerator::start(IOService *provider)
 {
+#if defined(DAGU_MACOS27_ACCELERATOR)
+	if (!__atomic_load_n(&gNewUserClient, __ATOMIC_ACQUIRE) ||
+	    !dagu_gpu::MacMetalRequested(PE_parse_boot_argn) || !dagu_gpu::ConfigureMacMetal(this))
+		return false;
+#endif
 	/* 基类 IOAcceleratorES 没有覆盖 start（只有析构与 getMetaClass），
 	 * 因此直接调 IOService::start —— 也就不会引入基类 vtable 的引用。 */
 	if (!IOService::start(provider)) {
 		return false;
 	}
 	setName("AGXAccelerator");
+#if !defined(DAGU_MACOS27_ACCELERATOR)
 	dagu_syshook_publish_gpu_properties(this, true);
+#endif
 	setProperty("AGXAccelerator", kOSBooleanTrue);
 	LOG_INFO(TAG_GPU, GPU_PROBE, "AGXAccelerator::start(provider=%s)\n",
 	    provider && provider->getName() ? provider->getName() : "-");
@@ -101,11 +106,12 @@ bool AGXAccelerator::start(IOService *provider)
 IOReturn AGXAccelerator::newUserClient(task_t owningTask, void *securityID, UInt32 type,
     OSDictionary *properties, IOUserClient **handler)
 {
-	if (!gNewUserClient) {
+	DaguNewUserClientFn create = __atomic_load_n(&gNewUserClient, __ATOMIC_ACQUIRE);
+	if (!create) {
 		/* 内核侧还没接上（或本类先于 A650Accelerator 发布），干净拒绝。 */
 		return kIOReturnUnsupported;
 	}
-	return gNewUserClient(this, owningTask, securityID, type, properties, handler);
+	return create(this, owningTask, securityID, type, properties, handler);
 }
 
 OSObject *AGXAccelerator::copyProperty(const OSSymbol *key) const

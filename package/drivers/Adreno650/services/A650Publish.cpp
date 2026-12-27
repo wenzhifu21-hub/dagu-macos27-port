@@ -54,6 +54,7 @@
 #include "A650Diag.h"
 #include "AGXDeviceUserClient.h"
 #endif
+#include "A650MetalPolicy.h"
 
 #ifdef DAGU_GPU_KERNEL
 extern "C" void dagu_gpu_monitor_register_nodes(void);
@@ -210,7 +211,7 @@ extern volatile int native_gpu_addon_error;
  * 暴露的两个 C 入口。未参与链接时（例如只跑 host 测试或该构建步骤没跑）弱引用为空，
  * 发布方会退回普通 IOService，绝不会因为缺这一步而起不来。 */
 extern "C" IOService *dagu_accelerator_create(void) __attribute__((weak_import));
-extern "C" void dagu_accelerator_set_new_user_client(void *fn) __attribute__((weak_import));
+extern "C" void dagu_accelerator_set_new_user_client(DaguNewUserClientFn fn) __attribute__((weak_import));
 
 PublishedInfo gInfo{};
 A650BoArena gArena{};
@@ -1297,9 +1298,14 @@ static IOReturn MakeUserClient(IOService *provider, task_t owningTask, void *sec
     return kIOReturnSuccess;
 }
 
+// attach() can expose the auxiliary registry entry before registerService().
+// Keep opens out of the shared state until the same point as AGXAccelerator.
+static bool gAuxClientReady = false;
+
 IOReturn A650AcceleratorService::newUserClient(task_t owningTask, void *securityID, UInt32 type,
                                                OSDictionary *properties, IOUserClient **handler)
 {
+    if (!__atomic_load_n(&gAuxClientReady, __ATOMIC_ACQUIRE)) return kIOReturnNotReady;
     return MakeUserClient(this, owningTask, securityID, type, properties, handler);
 }
 #undef super
@@ -1314,7 +1320,7 @@ namespace { BOOL gHostPublished = false; }
 BOOL AcceleratorPublished()
 {
 #ifdef DAGU_GPU_KERNEL
-    return gService != nullptr;
+    return __atomic_load_n(&gService, __ATOMIC_ACQUIRE) != nullptr;
 #else
     return gHostPublished;
 #endif
@@ -1670,40 +1676,18 @@ Result SelfTestPerProcIsolation()
 #endif
 }
 
-Result PublishAccelerator(GpuDevice *device)
+#if defined(DAGU_GPU_KERNEL)
+// The staged accelerator can receive an open as soon as it is registered.
+// Call only after device initialization, the isolation test and callback publication.
+static void PublishMetalAccelerator()
 {
-#ifdef DAGU_GPU_KERNEL
-    if (!device) return Result::Argument;
-    if (gService) return Result::Ok;   /* 幂等 */
-
-    /* v116：先读 boot-arg + 建退休锁 + 分配 4 KiB 状态页。必须在 gInfo.params.flags
-     * 之前 —— 那三个能力位就是由这里的开关决定的，晚一步宣告出去就是错的。 */
-    InitV116RetireQueue();
-
-    A650AcceleratorService *service = new A650AcceleratorService;
-    if (!service) return Result::MemoryFailed;
-    if (!service->init() || !service->attach(IOService::getPlatform())) {
-        service->release();
-        LOG_ERROR(TAG_GPU, GPU_PUBLISH, "service init/attach failed\n");
-        return Result::PublishFailed;
+#if defined(DAGU_MACOS27_ACCELERATOR)
+    if (!MacMetalRequested(PE_parse_boot_argn)) return;
+    if (!gArena.Ready()) {
+        LOG_ERROR(TAG_GPU, GPU_PUBLISH, "macOS accelerator skipped: BO arena unavailable\n");
+        return;
     }
-    /* 名字与属性：userland 靠 `NativeAdrenoGpu` 找到服务，靠这些属性判断 ABI 版本。 */
-    service->setName("NativeAdrenoGpu");
-    service->setProperty("IOClass", "A650AcceleratorService");
-    service->setProperty("NativeAdrenoAbiVersion", (UINT64)abi::kVersion, 32);
-    service->setProperty("NativeAdrenoInputBits", (UINT64)32, 32);
-    service->setProperty("NativeAdrenoOutputBits", (UINT64)36, 32);
-    service->setProperty("AGXAccelerator", kOSBooleanTrue);
-    dagu_syshook_publish_gpu_properties(service, false);
-
-    /* 探测 + **发布一个真正的 `IOAcceleratorES` 子类实例**（Metal 发现目标）。
-     *
-     * 为什么不继承：我们的 kext 在内核启动早期加载，而 `IOAcceleratorES` 的元类符号
-     * 要等 `com.apple.iokit.IOGPUFamily` 加载后才存在；在 kext 里静态继承会让加载期
-     * 符号解析失败，**整个 GPU kext 起不来**（连 GMU/CP 都一起没了）。
-     * 这里改成运行时用 Apple 的元类直接 alloc 一个实例，再把属性挂上去发布：
-     * 它的类名就是 `IOAcceleratorES`，Metal 的发现流程（IOServiceMatching("IOAcceleratorES")
-     * → 读 MetalPluginName）才能看到我们。alloc 失败就只是少一个服务，不影响现有链路。 */
+#endif
     {
 #if defined(DAGU_MACOS27_ACCELERATOR)
         const CHAR8 *family = "com.apple.iokit.IOGraphicsFamily";
@@ -1738,15 +1722,24 @@ Result PublishAccelerator(GpuDevice *device)
             IOService *agx = dagu_accelerator_create();
             /* 必须像普通服务一样先 attach 到平台专家，否则 registerService() 会报
              * "not registry member at registerService()"（该实例当时还不是注册表成员）。 */
-            if (agx && agx->init() && agx->attach(IOService::getPlatform())) {
+            bool initialized = agx && agx->init();
+#if defined(DAGU_MACOS27_ACCELERATOR)
+            if (initialized) initialized = ConfigureMacMetal(agx);
+#endif
+            if (initialized && agx->attach(IOService::getPlatform())) {
                 agx->setName("AGXAccelerator");
+#if !defined(DAGU_MACOS27_ACCELERATOR)
                 dagu_syshook_publish_gpu_properties(agx, true);
+#endif
                 agx->setProperty("AGXAccelerator", kOSBooleanTrue);
                 agx->registerService();
                 gAgxService = agx;
                 LOG_DEBUG(TAG_GPU, GPU_PROBE,
                     "published AGXAccelerator (%s subclass)\n", base);
 
+                // pipa publishes one IOAccelerator on macOS. The extra IOResources
+                // personality is an iPadOS workaround and would create a second device.
+#if !defined(DAGU_MACOS27_ACCELERATOR)
                 /* 一次性判据：用**与 Metal 相同的匹配字典**查一次注册表，确认我们的实例
                  * 会被 IOServiceMatching("IOAcceleratorES") 命中。这样即使本轮没有进程
                  * 初始化 Metal（显示栈没起来时就是如此），也能证明"发现链路"本身是通的。 */
@@ -1831,6 +1824,7 @@ Result PublishAccelerator(GpuDevice *device)
                     }
                     if (self) self->release();
                 }
+#endif
             } else {
                 LOG_ERROR(TAG_GPU, GPU_PROBE,
                     "AGXAccelerator staging failed (kept plain IOService)\n");
@@ -1842,7 +1836,38 @@ Result PublishAccelerator(GpuDevice *device)
         }
         if (sym) sym->release();
     }
-    gDevice = device;
+}
+#endif
+
+Result PublishAccelerator(GpuDevice *device)
+{
+#ifdef DAGU_GPU_KERNEL
+    if (!device) return Result::Argument;
+    if (__atomic_load_n(&gService, __ATOMIC_ACQUIRE)) return Result::Ok;
+
+    /* v116：先读 boot-arg + 建退休锁 + 分配 4 KiB 状态页。必须在 gInfo.params.flags
+     * 之前 —— 那三个能力位就是由这里的开关决定的，晚一步宣告出去就是错的。 */
+    InitV116RetireQueue();
+
+    A650AcceleratorService *service = new A650AcceleratorService;
+    if (!service) return Result::MemoryFailed;
+    if (!service->init() || !service->attach(IOService::getPlatform())) {
+        service->release();
+        LOG_ERROR(TAG_GPU, GPU_PUBLISH, "service init/attach failed\n");
+        return Result::PublishFailed;
+    }
+    /* 名字与属性：userland 靠 `NativeAdrenoGpu` 找到服务，靠这些属性判断 ABI 版本。 */
+    service->setName("NativeAdrenoGpu");
+    service->setProperty("IOClass", "A650AcceleratorService");
+    service->setProperty("NativeAdrenoAbiVersion", (UINT64)abi::kVersion, 32);
+    service->setProperty("NativeAdrenoInputBits", (UINT64)32, 32);
+    service->setProperty("NativeAdrenoOutputBits", (UINT64)36, 32);
+#if !defined(DAGU_MACOS27_ACCELERATOR)
+    service->setProperty("AGXAccelerator", kOSBooleanTrue);
+    dagu_syshook_publish_gpu_properties(service, false);
+#endif
+
+    __atomic_store_n(&gDevice, device, __ATOMIC_RELEASE);
     /* v118：把"读硬件退休 fence"的只读钩子交给 irq/ —— ISR 的 FenceRetire 打点与
      * 显示 watch 的 Dekker 已达检查都要在硬中断上下文里取这个值。钩子只做指针 +
      * volatile 读：无锁、不分配、不碰 MMIO。 */
@@ -1882,7 +1907,8 @@ Result PublishAccelerator(GpuDevice *device)
     gInfo.params.input_bits = 32;
     gInfo.params.output_bits = 36;
     /* 能力位：
-     *  - **OwnedCoherent 必须宣告**：Turnip 只在 has_cached_coherent_memory 为真时创建
+     *  - iPadOS 17 延用原来的 OwnedCoherent。macOS A650 未实测缓存一致性，禁用该标志。
+     *    旧版 Turnip 只在 has_cached_coherent_memory 为真时创建
      *    `DEVICE_LOCAL|HOST_VISIBLE|HOST_COHERENT|HOST_CACHED` 这一种内存类型
      *    （tu_device.cc:1768-1778），而 metal2vulkan 的 runtime floor 会逐项检查内存类型
      *    （floor.rs:305-340，含 RING_MEMORY = DEVICE_LOCAL|HOST_VISIBLE|HOST_COHERENT）。
@@ -1900,13 +1926,13 @@ Result PublishAccelerator(GpuDevice *device)
      *  - **SubmitManifestSeed(bit4)**：manifest 里带 24 B `cpu_tag`（客户端用来标记
      *    "这批字节是谁改的"），我们据此做 Seed-Skip（同 tag + 同区间 = 没脏，不用刷）。
      *    依赖 manifest；`dagu-gpu-manifest-seed=0` 时不宣告。
-     *  - **StatusPage(bit5)**：方法 21 的 4 KiB 只读共享状态页（这里通过
+     *  - **StatusPage(bit5)**：4 KiB 只读共享状态页（这里通过
      *    `IOConnectMapMemory64(kStatusPageType='STAT')` 映射）。用户态用它零陷入地
      *    看 submitted/retired/fault_epoch，不必再靠 WaitFence 轮询去"问进度"。
      *    `dagu-gpu-status-page=0` 时不宣告。 */
     {
         /* 三个开关由 InitV116RetireQueue() 一次性读好（boot-arg 默认全开）。 */
-        UINT32 flags = abi::kParamsHostImport | abi::kParamsOwnedCoherent;
+        UINT32 flags = BaseAdrenoFlags();
         const UINT32 v116 = V116FeatureFlags();
         if (v116 & 2u) flags |= abi::kParamsSubmitManifest;
         if (v116 & 4u) flags |= abi::kParamsSubmitManifestSeed;
@@ -1918,12 +1944,14 @@ Result PublishAccelerator(GpuDevice *device)
 
     /* 把我们的 user client 创建逻辑交给加速器类（放在自检与 gInfo 填完之后，
      * 避免早到的用户进程在 SelfTestPerProcIsolation / gInfo 完成前抢进 MakeUserClient）。 */
+    __atomic_store_n(&gAuxClientReady, true, __ATOMIC_RELEASE);
     if (&dagu_accelerator_set_new_user_client) {
-        dagu_accelerator_set_new_user_client(reinterpret_cast<void *>(&MakeUserClient));
+        dagu_accelerator_set_new_user_client(&MakeUserClient);
+        PublishMetalAccelerator();
     }
 
     service->registerService();
-    gService = service;
+    __atomic_store_n(&gService, service, __ATOMIC_RELEASE);
 
 #ifdef DAGU_GPU_KERNEL
     /* HWMonitor v3: only now are the GMU/engine counters safe to read (see the note on

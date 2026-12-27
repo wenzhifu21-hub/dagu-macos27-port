@@ -27,6 +27,15 @@ fail() {
 
 cd "$GPU"
 
+# No firmware or kernel headers needed for plugin selection and Query flags.
+for profile in macos ipados; do
+    define=""
+    if [ "$profile" = macos ]; then define="-DDAGU_MACOS27_ACCELERATOR=1"; fi
+    $CXX -std=c++17 -Wall -Wextra -Werror $define -Iinclude -Iservices -I../../core/Common \
+        tests/metal_policy_test.cpp -o "$OUT/metal-$profile"
+    "$OUT/metal-$profile"
+done
+
 # --- A650 kit: feed build first, then the read-only reference checkout. ------
 KIT=
 for kit in "$REPO"/out/feeds/*/kits/Sm8250Platform \
