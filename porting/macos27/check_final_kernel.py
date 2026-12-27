@@ -10,7 +10,22 @@ import macos27_display as display
 import macos27_hid as hid
 
 
-def check(image):
+def verify_classes(image):
+    # IOBlockStorageDevice is compiled from Apple source under the distinct
+    # registered name UniXNUBlockStorageDevice (dagu-ufs-disk.py).
+    k = image.symbols('com.apple.kernel')
+    classes = {name for name in k if name.endswith('10gMetaClassE')}
+    for entry in image.entries:
+        if entry == 'com.apple.kernel':
+            continue
+        shared = classes.intersection(image.symbols(entry))
+        if entry == 'com.apple.iokit.IOStorageFamily':
+            shared.discard('__ZN20IOBlockStorageDevice10gMetaClassE')
+        require(not shared, f'duplicate kernel and {entry} metaclasses: {sorted(shared)}')
+    require('__ZTV16IO80211Interface' not in k, 'unexpected iPadOS Wi-Fi marker')
+
+
+def check(image, wifi=False, read_only=False):
     k = image.symbols('com.apple.kernel')
     pure = k['___cxa_pure_virtual']
     # Probe symbols also exist in Stage A. Require the concrete C++ providers.
@@ -43,6 +58,13 @@ def check(image):
                  '_dagu_sensors_handle_command', '_native_legacy_direct_snapshot',
                  '_native_ufs_store_open', '_dagu_accelerator_allocate'):
         require(name in k and image.executable(k[name]), f'missing routine {name}')
+    verify_classes(image)
+    for value, name in enumerate(('writable', 'read_only')):
+        require((f'_dagu_ufs_{name}_marker' in k) == (value == int(read_only)),
+                'wrong UFS build mode or missing marker')
+    if wifi:
+        require('_nw_wifi_stats' in k and all(name in k and image.executable(k[name]) for name in
+                ('_nw_wifi_start', '_dagu_wifi_stack_start', '_dagu_wifi_net_start')), 'ath11k missing')
     if '_nw_wifi_stats' in k:
         require(not image.executable(k['_nw_wifi_stats']), 'Wi-Fi statistics bound to code')
     print('PASS final providers, SHA-256', hashlib.sha256(image.blob).hexdigest())
@@ -51,7 +73,10 @@ def check(image):
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('candidate', type=Path)
+    parser.add_argument('--wifi', action='store_true')
+    parser.add_argument('--read-only', action='store_true')
+    args = parser.parse_args()
     try:
-        check(Fileset(parser.parse_args().candidate))
+        check(Fileset(args.candidate), args.wifi, args.read_only)
     except (ValueError, KeyError) as exc:
         raise SystemExit(f'Stage B check failed: {exc}')

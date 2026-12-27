@@ -8,7 +8,6 @@ on:
       - 'package/**'
       - 'scripts/check-device.sh'
       - 'scripts/dagu/*ath11k*'
-      - 'scripts/dagu/dagu-wifi.py'
       - 'porting/macos27/test_ath11k_sources.py'
 permissions:
   contents: read
@@ -47,6 +46,7 @@ jobs:
           bash scripts/check-device.sh
 
   wifi:
+    if: github.event_name == 'workflow_dispatch'
     runs-on: macos-26-intel
     timeout-minutes: 25
     env:

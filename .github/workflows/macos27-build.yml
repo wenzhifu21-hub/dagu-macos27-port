@@ -29,6 +29,8 @@ jobs:
         working-directory: device
         run: |
           python3 porting/macos27/test_modules.py
+          python3 package/drivers/UfsDisk/tests/test_build_mode.py
+          python3 porting/macos27/test_ath11k_sources.py
           python3 porting/macos27/test_wifi_build.py
           clang++ -std=c++17 -Wall -Wextra -Werror -Ipackage -Ipackage/core/Common -Ipackage/core/Common/mmio \
             -Ipackage/soc/Qcom -Ipackage/soc/Qcom/geni package/drivers/Touch/tests/mac_pointer_test.cpp -o "$RUNNER_TEMP/dagu-pointer"
@@ -38,7 +40,7 @@ jobs:
           python3 porting/macos27/test_providers.py
   kernel:
     if: "!contains(github.event.head_commit.message, '[firmware only]')"
-    runs-on: macos-26
+    runs-on: macos-26-intel
     timeout-minutes: 90
     steps:
       - name: Checkout dagu device repo
@@ -159,7 +161,9 @@ jobs:
           UNIXNU_XNU_TARGET: macosx
         run: |
           python3 scripts/dagu/prepare-ath11k-workspace.py --fetch
+          python3 scripts/dagu/prepare-ath11k-workspace.py --check
           python3 scripts/dagu/build-dagu-ath11k-wifi.py --jobs 3
+          python3 scripts/dagu/build-dagu-ath11k-wifi.py --verify-only
           python3 scripts/dagu/dagu-wifi.py --checkout . --check-config
       - name: Restore legacy display and final build (Stage B)
         if: success()
@@ -174,10 +178,17 @@ jobs:
           shasum -a 256 "$candidate"
           python3 ../device/scripts/dagu/dagu-gop-display.py --macos27 --audit --candidate "$candidate"
           python3 ../device/porting/macos27/test_storage_abi.py --candidate "$candidate"
-          python3 ../device/porting/macos27/check_final_kernel.py "$candidate"
+          python3 ../device/porting/macos27/check_final_kernel.py --wifi "$candidate"
           python3 ../device/scripts/dagu/macos27_accelerator.py --plan scripts/data/ioaccelerator-base-abi-26C5035r.json --candidate "$candidate"
           python3 ../device/scripts/dagu/check-modules.py --device ../device --defconfig configs/dagu_macos_defconfig \
             --archives-dir "$(dirname "$candidate")/../tree/build/dagu"
+      - name: Check Wi-Fi against the exact private XNU headers
+        if: always() && hashFiles('device/out/dagu/macos-27.3-26C5035r/dagu_macos/tree/.cache/fakeroot/System/Library/Frameworks/Kernel.framework/Versions/A/PrivateHeaders/net/kpi_interface.h') != ''
+        working-directory: device
+        run: |
+          export DAGU_KERNEL_FRAMEWORK="$PWD/out/dagu/macos-27.3-26C5035r/dagu_macos/tree/.cache/fakeroot/System/Library/Frameworks/Kernel.framework/Versions/A"
+          export PATH="/usr/bin:/bin:$PATH"
+          bash package/drivers/Wifi/tests/run-host-tests.sh
       - name: Inspect native link including any unresolved imports
         if: always()
         working-directory: device
@@ -202,7 +213,7 @@ jobs:
           python3 ./unixnu build firmware "${opts[@]}"
           python3 ./unixnu build kernel payload --init-data "${opts[@]}"
           work=../device/out/dagu/macos-27.3-26C5035r/dagu_macos
-          python3 ../device/porting/macos27/check_final_kernel.py "$work/kernel/kernel.macho"
+          python3 ../device/porting/macos27/check_final_kernel.py --wifi "$work/kernel/kernel.macho"
           python3 ../device/porting/macos27/test_storage_abi.py --candidate "$work/kernel/kernel.macho"
           python3 ./unixnu bootimg "${opts[@]}" --output "$RUNNER_TEMP/boot.img"
           python3 - "$RUNNER_TEMP/boot.json" <<'PY'
