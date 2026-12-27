@@ -276,10 +276,8 @@ INT32 FindSlotByPath(const CHAR8 *path, UINTN *out_index, UINT32 *out_generation
                 }
                 const UINT32 used = __atomic_load_n(&s->used, __ATOMIC_RELAXED);
                 const UINT32 generation = __atomic_load_n(&s->generation, __ATOMIC_RELAXED);
-                BOOL match = false;
-                if (used != 0u && HwMonStrLen(s->path) == want) {
-                    match = SameText(s->path, path);
-                }
+                /* SameText 同时比较内容和结束符，在 SeqLock 窗口内只扫一次路径。 */
+                const BOOL match = used != 0u && SameText(s->path, path);
                 __atomic_thread_fence(__ATOMIC_ACQUIRE);
                 const UINT32 s2 = __atomic_load_n(&s->seq, __ATOMIC_ACQUIRE);
                 if (s1 != s2) {
@@ -331,6 +329,7 @@ struct SlotView {
  *
  * 注意：group_idx/level 属于结构字段，只在 used==0 的窗口里被改写；本函数只在 used!=0
  * 的快照上返回值，所以拿到的一定是某次注册之后、尚未注销的一致结构。 */
+template <bool NumericOnly = false>
 INT32 SnapshotSlot(UINTN index, SlotView *view)
 {
     if (view == nullptr || index >= HW_MON_MAX_NODES) return HW_MON_EINVAL;
@@ -344,23 +343,31 @@ INT32 SnapshotSlot(UINTN index, SlotView *view)
         }
         if (__atomic_load_n(&s->used, __ATOMIC_RELAXED) == 0u) return HW_MON_ENOENT;
 
-        view->generation = s->generation;
+        view->generation = __atomic_load_n(&s->generation, __ATOMIC_RELAXED);
         view->group_idx = s->group_idx;
         view->level = s->level;
         view->kind = s->kind;
-        view->perms = s->perms;
         view->valid = s->valid;
         view->updated_us = s->updated_us;
         view->u64 = s->u64;
         view->i64 = s->i64;
-        view->read_fn = s->read_fn;
-        view->read_u64_fn = s->read_u64_fn;
-        view->write_fn = s->write_fn;
-        view->ctx = s->ctx;
-        for (UINTN i = 0; i < HW_MON_MAX_VALUE; ++i) view->str[i] = s->str[i];
-        for (UINTN i = 0; i < HW_MON_MAX_PATH; ++i) view->path[i] = s->path[i];
-        for (UINTN i = 0; i < HW_MON_MAX_GROUP; ++i) view->group[i] = s->group[i];
-        for (UINTN i = 0; i < HW_MON_MAX_UNIT; ++i) view->unit[i] = s->unit[i];
+        /* 按本次尝试读到的 kind 决定拷贝范围，重试时重新判断。
+         * 数值 API 也支持 STR 和 PULL，字符串或读回调必须和 generation 在同一窗口取得。 */
+        if (!NumericOnly || view->kind == static_cast<UINT8>(HW_MON_PULL)) {
+            view->read_fn = s->read_fn;
+            view->read_u64_fn = s->read_u64_fn;
+            view->ctx = s->ctx;
+        }
+        if (!NumericOnly || view->kind == static_cast<UINT8>(HW_MON_STR)) {
+            for (UINTN i = 0; i < HW_MON_MAX_VALUE; ++i) view->str[i] = s->str[i];
+        }
+        if (!NumericOnly) {
+            view->perms = s->perms;
+            view->write_fn = s->write_fn;
+            for (UINTN i = 0; i < HW_MON_MAX_PATH; ++i) view->path[i] = s->path[i];
+            for (UINTN i = 0; i < HW_MON_MAX_GROUP; ++i) view->group[i] = s->group[i];
+            for (UINTN i = 0; i < HW_MON_MAX_UNIT; ++i) view->unit[i] = s->unit[i];
+        }
 
         __atomic_thread_fence(__ATOMIC_ACQUIRE);
         const UINT32 s2 = __atomic_load_n(&s->seq, __ATOMIC_ACQUIRE);
@@ -560,39 +567,43 @@ BOOL UnregisterSlotLocked(Slot *s)
 
 /* ------------------------------------------------------------ 值写入路径 ---- */
 
-/* 写事务（调用方保证已通过 generation/掩码校验并已 writers++）。 */
+/* 写事务（调用方保证已通过 generation/掩码校验并已 writers++）。
+ * 多写者已持有槽锁，此时取时间戳仍按发布顺序串行。读者在时钟调用期间可继续取上一个完整值。 */
 VOID PublishU64Locked(Slot *s, UINT64 value)
 {
+    const UINT64 updated_us = NowUs();
     const UINT32 base = __atomic_load_n(&s->seq, __ATOMIC_RELAXED);
     WriteBegin(s);
     s->kind = static_cast<UINT8>(HW_MON_U64);
     s->u64 = value;
     s->i64 = static_cast<INT64>(value);
     s->valid = 1u;
-    s->updated_us = NowUs();
+    s->updated_us = updated_us;
     WriteEnd(s, base);
 }
 
 VOID PublishI64Locked(Slot *s, INT64 value)
 {
+    const UINT64 updated_us = NowUs();
     const UINT32 base = __atomic_load_n(&s->seq, __ATOMIC_RELAXED);
     WriteBegin(s);
     s->kind = static_cast<UINT8>(HW_MON_I64);
     s->i64 = value;
     s->u64 = static_cast<UINT64>(value);
     s->valid = 1u;
-    s->updated_us = NowUs();
+    s->updated_us = updated_us;
     WriteEnd(s, base);
 }
 
 VOID PublishStrLocked(Slot *s, const CHAR8 *value)
 {
+    const UINT64 updated_us = NowUs();
     const UINT32 base = __atomic_load_n(&s->seq, __ATOMIC_RELAXED);
     WriteBegin(s);
     s->kind = static_cast<UINT8>(HW_MON_STR);
     (VOID)HwMonCopyText(s->str, sizeof(s->str), value);
     s->valid = 1u;
-    s->updated_us = NowUs();
+    s->updated_us = updated_us;
     WriteEnd(s, base);
 }
 
@@ -1051,7 +1062,7 @@ INT32 ReadHandleNumeric(HwMonHandle handle, UINT64 max_age_ms, UINT64 *out_u, IN
     UINT32 generation = 0u;
     if (!DecodeHandle(handle, &index, &generation)) return HW_MON_EINVAL;
     SlotView view{};
-    const INT32 rc = SnapshotSlot(index, &view);
+    const INT32 rc = SnapshotSlot<true>(index, &view);
     if (rc != HW_MON_OK) return rc;
     if (view.generation != generation) return HW_MON_ESTALE;
     if (view.kind == static_cast<UINT8>(HW_MON_PULL)) return HW_MON_EINVAL;
@@ -1065,11 +1076,14 @@ INT32 ReadPathNumeric(const CHAR8 *path, UINT64 max_age_ms, BOOL force, UINT64 *
 {
     if (path == nullptr || path[0] == '\0') return HW_MON_EINVAL;
     UINTN index = 0u;
-    const INT32 found = FindSlotByPath(path, &index, nullptr);
+    UINT32 generation = 0u;
+    const INT32 found = FindSlotByPath(path, &index, &generation);
     if (found != HW_MON_OK) return found; /* ENOENT / EBUSY 原样上报 */
     SlotView view{};
-    const INT32 rc = SnapshotSlot(index, &view);
+    const INT32 rc = SnapshotSlot<true>(index, &view);
     if (rc != HW_MON_OK) return rc;
+    /* 查路径和取值之间若该槽已被复用，不能把新一代的数值/回调交给旧路径。 */
+    if (view.generation != generation) return HW_MON_ESTALE;
     if (!force && !ViewEnabled(&view)) return HW_MON_EACCES;
     /* Pull 节点没有"发布时间"，新鲜度由回调自身负责 → 只要回调成功就算新鲜。 */
     if (view.kind != static_cast<UINT8>(HW_MON_PULL)) {
