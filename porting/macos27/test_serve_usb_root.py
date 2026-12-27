@@ -26,6 +26,8 @@ class Channel:
         self.writes = []
         self.short_at = short_at
         self.closed = False
+        self.timeout = server.FIRST_REQUEST_TIMEOUT
+        self.read_timeouts = []
 
     def __enter__(self):
         return self
@@ -41,6 +43,7 @@ class Channel:
 
     def read(self, size):
         self.events.append('read')
+        self.read_timeouts.append(self.timeout)
         return self.incoming.read(min(size, 7))  # fragment each serial header
 
     def write(self, data):
@@ -50,6 +53,23 @@ class Channel:
 
 
 class ProtocolTests(unittest.TestCase):
+    def test_only_first_request_uses_one_shared_timeout(self):
+        channel = Channel(request() + request(seq=2))
+        with patch.object(server.time, 'monotonic', side_effect=[0, 4, 10, 15, 25]):
+            result = server.exchange(channel, io.BytesIO(bytes(4096)))
+        self.assertEqual(result['requests'], 2)
+        self.assertEqual(channel.read_timeouts, [135, 131, 125, 120] + [None] * 5)
+        self.assertIsNone(channel.timeout)
+
+    def test_first_request_fragments_cannot_extend_deadline(self):
+        channel, image = Channel(request()), Mock()
+        with patch.object(server.time, 'monotonic', side_effect=[0, 134, 135]), \
+                self.assertRaisesRegex(ValueError, 'first USB root request timed out.*14/24'):
+            server.exchange(channel, image)
+        self.assertEqual(channel.read_timeouts, [135, 1])
+        self.assertEqual(channel.writes, [server.HELLO])
+        self.assertFalse(image.mock_calls)
+
     def test_milestones_only_after_a_completed_reply(self):
         records = io.StringIO()
         with patch.object(sys, 'stderr', records):
@@ -146,7 +166,7 @@ class ProtocolTests(unittest.TestCase):
             server.open_port('com12')
         fake.Serial.assert_called_once_with(port='COM12', baudrate=115200, bytesize=8, parity='N',
                                             stopbits=1, xonxoff=False, rtscts=False, dsrdtr=False,
-                                            timeout=None, write_timeout=30)
+                                            timeout=135, write_timeout=30)
 
 
 class GateTests(unittest.TestCase):
@@ -213,6 +233,34 @@ class GateTests(unittest.TestCase):
         self.serial.assert_called_once_with('COM6')
         self.assertEqual(channel.writes, [b'DAGUHI01'])
         self.assertEqual(self.image.read_bytes(), b'A' * 4096)
+
+    def test_empty_or_partial_first_request_closes_port_and_image(self):
+        self.serial.side_effect = None
+        for length in (0, 12, 23):
+            channel = Channel(request()[:length])
+            self.serial.return_value = channel
+            with self.subTest(length=length), patch.object(server, 'root_extents', return_value={}), \
+                    self.assertRaisesRegex(ValueError, f'first USB root request timed out.*{length}/24'):
+                server.run(*self.args, serve=True, port='COM6')
+            self.assertTrue(channel.closed)
+            self.assertEqual(channel.writes, [server.HELLO])
+            with self.image.open('r+b') as image:
+                self.assertTrue(image.writable())
+
+    def test_no_request_is_a_failed_cli_session(self):
+        self.serial.side_effect = None
+        self.serial.return_value = Channel(b'')
+        args = ['serve_usb_root.py', '--boot', str(self.source), '--boot-sha256', self.args[1],
+                '--root-dir', str(self.directory), '--root-sha256', self.result['root_sha256'],
+                '--serve', '--wait-device']
+        stderr, stdout = io.StringIO(), io.StringIO()
+        with patch.object(server, 'root_extents', return_value={}), \
+                patch.multiple(sys, argv=args, stderr=stderr, stdout=stdout), self.assertRaises(SystemExit) as failure:
+            server.main()
+        self.assertEqual(failure.exception.code, 1)
+        self.assertIn('FAIL: first USB root request', stderr.getvalue())
+        self.assertEqual(stdout.getvalue(), '')
+        self.assertTrue(self.serial.return_value.closed)
 
     def test_recheck_directory_before_port_open(self):
         with self.assertRaisesRegex(ValueError, 'invalid root header'):

@@ -21,8 +21,7 @@ permissions:
 jobs:
   probes:
     if: "!contains(github.event.head_commit.message, '[media only]')"
-    # Only the desktop kernel job needs Apple Silicon and the graphics bottles.
-    # Avoid waiting twice for the constrained arm64 runner pool.
+    # Host probes don't require an Apple Silicon runner.
     runs-on: macos-26-intel
     timeout-minutes: 20
     steps:
@@ -68,7 +67,8 @@ jobs:
   kernel:
     needs: probes
     if: "!contains(github.event.head_commit.message, '[host only]') && !contains(github.event.head_commit.message, '[firmware only]') && !contains(github.event.head_commit.message, '[media only]')"
-    runs-on: ${{ (inputs.desktop || contains(github.event.head_commit.message, '[desktop]')) && 'macos-26' || 'macos-26-intel' }}
+    # Select the host only. Both paths target macOS arm64e on SM8250.
+    runs-on: ${{ (inputs.desktop || contains(github.event.head_commit.message, '[desktop]')) && !contains(github.event.head_commit.message, '[intel metal]') && 'macos-26' || 'macos-26-intel' }}
     timeout-minutes: 210
     env:
       DAGU_UFS_READ_ONLY: "1"
@@ -297,18 +297,35 @@ jobs:
             PATH="$edk_path" python3 ./unixnu build firmware "${opts[@]}"
           fi
           echo "DAGU_EDK_BIN=$linker:$brew_bin" >> "$GITHUB_ENV"
+      - name: Prepare Intel tools for the same arm64e target
+        if: runner.arch == 'X64' && (inputs.desktop || contains(github.event.head_commit.message, '[desktop]'))
+        uses: mamba-org/setup-micromamba@add3a49764cedee8ee24e82dfde87f5bc2914462
+        with:
+          environment-name: dagu-tools
+          create-args: >-
+            -c conda-forge --override-channels
+            python=3.13 pip bison>=3.7 flex ninja glslang shaderc spirv-tools
+          init-shell: none
       - name: Build the desktop A650 bundle and verify its runtime on the same runner
         if: inputs.desktop || contains(github.event.head_commit.message, '[desktop]')
         shell: bash
         run: |
           set -euo pipefail
-          test "$(uname -m)" = arm64
           export HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_CLEANUP=1 UNIXNU_PAGE_SIZE=4096
-          brew install --force-bottle ninja bison flex glslang shaderc spirv-tools llvm python@3.13
-          export PATH="$(brew --prefix llvm)/bin:$(brew --prefix bison)/bin:$(brew --prefix flex)/bin:$HOME/.cargo/bin:$PATH"
-          for tool in glslangValidator glslc spirv-val ninja llvm-as llvm-objcopy; do command -v "$tool"; done
+          if test "$(uname -m)" = arm64; then
+            brew install --force-bottle ninja bison flex glslang shaderc spirv-tools llvm python@3.13
+            tools="$(brew --prefix llvm)/bin:$(brew --prefix bison)/bin:$(brew --prefix flex)/bin:$(brew --prefix python@3.13)/bin"
+            py="$(brew --prefix python@3.13)/bin/python3.13"
+          else
+            prefix="$(micromamba run -n dagu-tools python -c 'import sys; print(sys.prefix)')"
+            test -x "$prefix/bin/python3.13"
+            tools="$(brew --prefix llvm@20)/bin:$prefix/bin"
+            py="$prefix/bin/python3.13"
+          fi
+          export PATH="$tools:$HOME/.cargo/bin:$PATH"
+          for tool in glslangValidator glslc spirv-val ninja llvm-as llvm-objcopy python3.13; do command -v "$tool"; done
+          llvm-as --version
           rustup toolchain install 1.98.0 --profile minimal --component rust-src
-          py="$(brew --prefix python@3.13)/bin/python3.13"
           "$py" -u device/scripts/dagu/macos27_metal.py --tree "$RUNNER_TEMP/dagu-metal"
           DAGU_METAL_TREE="$RUNNER_TEMP/dagu-metal" "$py" device/porting/macos27/test_macos_hooks.py ArtifactTests.test_xcode_desktop
           git -C UniXNU diff --quiet HEAD

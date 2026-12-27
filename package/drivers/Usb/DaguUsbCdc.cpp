@@ -992,6 +992,9 @@ static VOID daguUsbEnsureGccRcg(const DaguUsbHw &hw)
 // would override the eye tuning this panel's DTS was measured with.
 static VOID daguUsbWriteParamOverrides(const DaguUsbHw &hw)
 {
+#if defined(DAGU_MACOS_USB_CDC)
+    dagu_cdc::tuneHsPhy(hw);
+#else
     static const UINT32 kSeq[][2] = {
         {DAGU_HSLPHY_PARAM_OVRD_X0, FEMTO_PARAM_OVERRIDE_X0},
         {DAGU_HSLPHY_PARAM_OVRD_X1, FEMTO_PARAM_OVERRIDE_X1},
@@ -1001,6 +1004,7 @@ static VOID daguUsbWriteParamOverrides(const DaguUsbHw &hw)
     for (UINT32 i = 0; i < sizeof(kSeq) / sizeof(kSeq[0]); ++i) {
         hw.pwr(kSeq[i][1], kSeq[i][0]);
     }
+#endif
 }
 
 static VOID daguUsbInitFemtoHsPhy(DaguUsbHw &hw)
@@ -1071,7 +1075,13 @@ static bool daguUsbGccAndPhyInit(DaguUsbHw &hw)
     const bool hsPhyAlive = (hw.prd(FEMTO_USB_PHY_UTMI_CTRL0) & FEMTO_SLEEPM) != 0u &&
                             (hw.prd(FEMTO_USB_PHY_UTMI_CTRL5) & FEMTO_POR) == 0u &&
                             (hw.prd(FEMTO_USB_PHY_CFG0) & FEMTO_UTMI_PHY_CMN_CTRL_OVERRIDE_EN) == 0u;
+#if defined(DAGU_MACOS_USB_CDC)
+    // A silent controller can still leave SLEEPM set. Do not mistake
+    // that stale state for a trained link on the one forced replug.
+    if (dagu_cdc::reuseHsPhy(hsPhyAlive, hw.phyInitMode)) {
+#else
     if (hsPhyAlive) {
+#endif
         hw.pmask(FEMTO_USB_PHY_CFG0, FEMTO_UTMI_PHY_CMN_CTRL_OVERRIDE_EN, 0);
         daguUsbWriteParamOverrides(hw);
     } else {
@@ -6835,7 +6845,16 @@ static VOID daguUsbThreadBody(VOID *arg, wait_result_t waitResult)
         if (replugs == 0 && s->hw.usbEvents == 0 && now > bootTick + 4000ULL) {
             ++replugs;
             s->hw.phyInitMode = 1u;
+#if defined(DAGU_MACOS_USB_CDC)
+            // Never clear the event and TRB buffers while DMA is running.
+            if (!dagu_cdc::disconnectRoot(s->hw, [](UINT32 us) { IODelay(us); })) {
+                LOG_ERROR(TAG_USB, USB_CORE, "USB controller still active, refusing PHY reset\n");
+                if (gUsbRoot) gWire.abort();
+                return;
+            }
+#else
             s->hw.wr(DWC3_DCTL, s->hw.rd(DWC3_DCTL) & ~DWC3_DCTL_RUN_STOP);
+#endif
             IOSleep(50);
 #if defined(DAGU_MACOS_USB_CDC)
             if (!daguBringUpController(*s)) return;

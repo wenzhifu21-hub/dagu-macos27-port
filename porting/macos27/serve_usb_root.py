@@ -33,6 +33,9 @@ REQUEST = struct.Struct('<8sIIQ')
 READ = b'DAGURD01'
 DEVICE = (0x05ac, 0x8600)
 VOLUMES = ('OS', 'SystemOS', 'App')
+# The tablet allows 120 s for the handshake and 15 s for an individual read.
+# Only the first request has a host deadline. A mounted root can idle indefinitely.
+FIRST_REQUEST_TIMEOUT = 135
 
 
 def readonly_opener(path, flags):
@@ -124,17 +127,27 @@ def open_port(port):
                 'USB port changed before open')
     return serial.Serial(port=com_name(port), baudrate=115200, bytesize=serial.EIGHTBITS,
                          parity=serial.PARITY_NONE, stopbits=serial.STOPBITS_ONE,
-                         xonxoff=False, rtscts=False, dsrdtr=False, timeout=None, write_timeout=30)
+                         xonxoff=False, rtscts=False, dsrdtr=False,
+                         timeout=FIRST_REQUEST_TIMEOUT, write_timeout=30)
 
 
-def read_request(channel):
+def read_request(channel, *, first=False):
     data = bytearray()
+    deadline = time.monotonic() + FIRST_REQUEST_TIMEOUT if first else None
     while len(data) < REQUEST.size:
         chunk = channel.read(REQUEST.size - len(data))
-        if not chunk and not data:
+        if first:
+            remaining = deadline - time.monotonic()
+            require(chunk and remaining > 0, 'first USB root request timed out or disconnected '
+                    f'({len(data) + len(chunk)}/{REQUEST.size} bytes)')
+        elif not chunk and not data:
             return None
         require(chunk and len(chunk) <= REQUEST.size - len(data), 'truncated or oversized request')
         data.extend(chunk)
+        if first and hasattr(channel, 'timeout'):
+            # pyserial applies the timeout per read. Fragments share one budget.
+            # The offline C++ pipe has no timeout property.
+            channel.timeout = remaining if len(data) < REQUEST.size else None
     return bytes(data)
 
 
@@ -180,7 +193,7 @@ def exchange(channel, image, observe=None):
     require(channel.write(HELLO) == len(HELLO), 'incomplete handshake')
     expected, requests, sent = 1, 0, 0
     next_progress = 256 * boot.MIB
-    while (header := read_request(channel)) is not None:
+    while (header := read_request(channel, first=requests == 0)) is not None:
         command, sequence, count, page = REQUEST.unpack(header)
         require(command == READ and sequence == expected, 'invalid read opcode or sequence')
         require(1 <= count <= MAX_PAGES and page + count <= ROOT_BYTES // PAGE,

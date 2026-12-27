@@ -32,8 +32,27 @@ struct FakeController {
     }
 };
 
+struct FakePhy {
+    mutable UINT32 offsets[3] = {}, values[3] = {}, count = 0;
+    void pwr(UINT32 offset, UINT32 value) const {
+        if (count < 3) {
+            offsets[count] = offset;
+            values[count] = value;
+        }
+        ++count;
+    }
+};
+
 int main()
 {
+    FakePhy phy;
+    tuneHsPhy(phy);
+    CHECK(phy.count == 3);
+    CHECK(phy.offsets[0] == 0x6c && phy.values[0] == 0x67);
+    CHECK(phy.offsets[1] == 0x70 && phy.values[1] == 0xcf);
+    CHECK(phy.offsets[2] == 0x74 && phy.values[2] == 0x73);
+    CHECK(reuseHsPhy(true, 0) && !reuseHsPhy(false, 0));
+    CHECK(!reuseHsPhy(true, 1) && !reuseHsPhy(false, 1));
     FakeController hw;
     UINT32 elapsed = 0;
     hw.dctl = DWC3_DCTL_CSFTRST;

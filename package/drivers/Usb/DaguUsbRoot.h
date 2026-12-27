@@ -13,6 +13,21 @@ constexpr UINT32 requestBytes = 24u;
 constexpr UINT32 maxPages = 32u;
 static_assert(rootBytes % 4096 == 0);
 
+// dagu 22081281AC, hsphy@88e3000 qcom,param-override-seq. The fourth
+// override register has no value in this DT. Leave its reset value alone.
+template<class Phy>
+void tuneHsPhy(const Phy &hw)
+{
+    hw.pwr(FEMTO_PARAM_OVERRIDE_X0, DAGU_HSLPHY_PARAM_OVRD_X0);
+    hw.pwr(FEMTO_PARAM_OVERRIDE_X1, DAGU_HSLPHY_PARAM_OVRD_X1);
+    hw.pwr(FEMTO_PARAM_OVERRIDE_X2, DAGU_HSLPHY_PARAM_OVRD_X2);
+}
+
+constexpr bool reuseHsPhy(bool alive, UINT32 initMode)
+{
+    return alive && initMode == 0;
+}
+
 // Only the USB pump may touch the controller. A caller on the mount path
 // cancels via RootWire::abort(), including when the first reads succeeded
 // but the root could not be verified or published.
