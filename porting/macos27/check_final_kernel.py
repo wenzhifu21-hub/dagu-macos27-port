@@ -54,7 +54,8 @@ def check(image, wifi=False, read_only=False):
             desc = '__ZNK' + name[5:] + '19newReportDescriptorEPP18IOMemoryDescriptor'
             require(targets[hid.DESCRIPTOR] == k.get(desc), f'missing report descriptor {desc}')
         print(f'PASS {name}: {count} concrete slots')
-    for name in ('_dagu_touch_probe', '_dagu_hid_button_send', '_dagu_sensors_probe',
+    for name in ('_dagu_power_install_psci', '_dagu_ufs_macos_status_v1',
+                 '_dagu_touch_probe', '_dagu_hid_button_send', '_dagu_sensors_probe',
                  '_dagu_sensor_motion_get_status', '_dagu_sensor_motion_set_enabled', '_dagu_sensor_motion_set_raw',
                  '_dagu_sensor_motion_set_orient', '_dagu_sensor_motion_set_ts_mode',
                  '_dagu_sensors_handle_command', '_native_legacy_direct_snapshot',
@@ -63,6 +64,9 @@ def check(image, wifi=False, read_only=False):
                  '_native_verified_block_manifest_sha384'):
         require(name in k and image.executable(k[name]), f'missing routine {name}')
     verify_classes(image)
+    usb = k.get('_dagu_usb_macos_read_only_v1')
+    flag = b'DAGU_USB_MACOS_READ_ONLY_V1\0'
+    require(usb and image.read(usb, len(flag)) == flag, 'missing macOS CDC read-only profile')
     monitor = k.get('_dagu_charger_observer')
     require(monitor and image.read(monitor, 4) == b'\x01\0\0\0', 'charging observer missing')
     cow = k.get('_dagu_data_cow_limit_bytes')

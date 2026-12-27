@@ -44,6 +44,16 @@ fi
 
 COMMON_FLAGS="-Wall -Wextra -Werror -fsanitize=address,undefined -fno-omit-frame-pointer -O1"
 
+echo "== usb: macOS read-only CDC parser, replies and enumeration"
+# shellcheck disable=SC2086
+$CXX $SYSROOT_FLAG $COMMON_FLAGS $CODESIGN_FLAG -std=c++17 \
+    -I"$COMMON" -I"$USBDAGU" "$USBDAGU/tests/readonly_cdc_test.cpp" \
+    -o "$OUT/readonly-cdc-test"
+"$OUT/readonly-cdc-test" > "$OUT/readonly-cdc.log" || { cat "$OUT/readonly-cdc.log"; exit 1; }
+cat "$OUT/readonly-cdc.log"
+CDC_CHECKS=$(grep -o '[0-9][0-9]* checks' "$OUT/readonly-cdc.log" | cut -d' ' -f1)
+test -n "$CDC_CHECKS"
+
 echo "== usb: usbmux protocol core (frames, TCP segments, state machine, stream)"
 # shellcheck disable=SC2086
 $CXX $SYSROOT_FLAG $COMMON_FLAGS $CODESIGN_FLAG -std=gnu++2b \
@@ -217,5 +227,5 @@ WEAKTEST
     WEAK_CHECKS=$(grep -o '[0-9][0-9]* checks' "$OUT/weak-absent.log" | tail -n 1 | cut -d' ' -f1)
 fi
 
-TOTAL_CHECKS=$((MUX_CHECKS + CMD_CHECKS + WEAK_CHECKS))
-echo "== usb: all host test suites PASS ($TOTAL_CHECKS checks: usbmux=$MUX_CHECKS, board_cmds=$CMD_CHECKS, weak_absent=$WEAK_CHECKS)"
+TOTAL_CHECKS=$((CDC_CHECKS + MUX_CHECKS + CMD_CHECKS + WEAK_CHECKS))
+echo "== usb: all host test suites PASS ($TOTAL_CHECKS checks: readonly=$CDC_CHECKS, usbmux=$MUX_CHECKS, board_cmds=$CMD_CHECKS, weak_absent=$WEAK_CHECKS)"

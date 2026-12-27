@@ -73,6 +73,7 @@ static bool daguStrEq(const CHAR8 *a, const CHAR8 *b)
     return *a == *b;
 }
 
+#if !defined(DAGU_MACOS_USB_CDC)
 static bool daguStrStarts(const CHAR8 *s, const CHAR8 *prefix)
 {
     while (*prefix) {
@@ -300,4 +301,5 @@ static VOID daguUsbQueueStats(DaguUsbReplyRing &reply, bool withSummary)
     if (kv > 0u) (void)reply.write(line, static_cast<UINT32>(kv));
 }
 
+#endif  // !DAGU_MACOS_USB_CDC
 #endif  // DAGU_USB_COMMANDS_H

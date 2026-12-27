@@ -99,6 +99,19 @@ static inline int clock_gettime(int clock, struct timespec *ts) {
     concurrency = compile_unit(monitor / 'tests/test_hwmonitor_mt.cpp', 'c++20', [COMMON, out],
                                '-DHW_MONITOR_HOST_TEST', '-Wdeprecated-enum-compare-conditional')
     suite('hwmonitor_mt', registry, concurrency)
+    board = PKG / 'core/Board'
+    board_includes = [COMMON, COMMON / 'init', PKG, PKG / 'soc/Qcom', COMMON / 'mmio',
+                      PKG / 'drivers/Video/include', SENSORS / 'hub', PKG / 'drivers/Power/battery']
+    for profile in ('ipados', 'macos'):
+        defs = ['-DDAGU_BOARD_INIT_HOST_TEST=1']
+        if profile == 'macos':
+            defs.append('-DDAGU_MACOS_EARLY_PSCI=1')
+        sources = [board / 'tests/board_init_test.cpp', board / 'DaguBoardInit.cpp',
+                   COMMON / 'init/DaguInitTable.cpp']
+        suite('board_init_' + profile, *(compile_unit(src, 'c++20', board_includes, *defs)
+                                         for src in sources))
+    usb = PKG / 'drivers/Usb'
+    suite('usb_cdc', compile_unit(usb / 'tests/readonly_cdc_test.cpp', 'c++17', [COMMON, usb]))
     power = PKG / 'drivers/Power'
     charger = power / 'charging'
     suite('power_dispatch', compile_unit(power / 'tests/power_host_test.cpp', 'c++17',
@@ -171,14 +184,19 @@ int fps(DaguDispFpsTracker *tracker, UINT64 now) {
              for name in ('DebugUtil', 'DebugConsole', 'DebugTrace')]
     # COFF rejects duplicate weak externals from the hub header. Compile each
     # suite with its original hub implementation in a single translation unit.
-    for name in ('sink', 'motion', 'hub'):
+    for name in ('sink', 'motion', 'hub', 'tsens_only'):
         source = out / f'sensors_{name}.cpp'
+        collector = ''
+        extra = []
+        if name == 'tsens_only':
+            collector = '#include "package/drivers/Sensors/qcom/tsens/DaguTsens.cpp"\n'
+            extra.append(compile_unit(COMMON / 'mmio/DaguMmio.cpp', 'c++17', includes, *opts))
         source.write_text('#include "package/drivers/Sensors/hub/DaguSensorHub.cpp"\n'
-                          f'#include "package/drivers/Sensors/tests/sensors_{name}_test.cpp"\n',
+                          + collector + f'#include "package/drivers/Sensors/tests/sensors_{name}_test.cpp"\n',
                           encoding='ascii')
-        suite(source.stem, compile_unit(source, 'c++17', includes, *opts), registry, *debug)
-    print('PASS: Windows logic tests (HWMonitor concurrency, SysHook including both OS profiles, '
-          'Power, Charging, Battery, RTC, Audio ABI and stream, Display, macOS pointer, Touch, 11 Sensors suites). No sanitizers or IOKit runtime.')
+        suite(source.stem, compile_unit(source, 'c++17', includes, *opts), registry, *debug, *extra)
+    print('PASS: Windows logic tests (HWMonitor concurrency, Board and SysHook including both OS profiles, '
+          'USB CDC, Power, Charging, Battery, RTC, Audio ABI and stream, Display, macOS pointer, Touch, 12 Sensors suites). No sanitizers or IOKit runtime.')
 
 
 if __name__ == '__main__':

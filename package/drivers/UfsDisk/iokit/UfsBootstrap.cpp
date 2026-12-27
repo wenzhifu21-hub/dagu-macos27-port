@@ -250,6 +250,20 @@ VOID startStoreTelemetry(VOID)
 
 } /* namespace */
 
+#if DAGU_MACOS_VERIFIED_ROOT
+/* CDC diagnostic word, ordered newest stage first. Publication is not an APFS mount.
+ * Never expose LBAs, addresses or device identifiers to a connected host. */
+extern "C" UINT32 dagu_ufs_macos_status_v1(VOID)
+{
+    UINT32 bits = __atomic_load_n(&gPublished, __ATOMIC_ACQUIRE) == 3u ? 16u : 0u;
+    if (dagu_ufsdisk::macVerifiedLayout() != nullptr) bits |= 8u;
+    if (__atomic_load_n(&gGeometryValid, __ATOMIC_ACQUIRE)) bits |= 4u;
+    if (__atomic_load_n(&gHalReady, __ATOMIC_ACQUIRE)) bits |= 2u;
+    if (__atomic_load_n(&gClassesRegistered, __ATOMIC_ACQUIRE)) bits |= 1u;
+    return bits;
+}
+#endif
+
 extern "C" IOService *native_ufs_source_create(VOID)
 {
 #if DAGU_MACOS_VERIFIED_ROOT

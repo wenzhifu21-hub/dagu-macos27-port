@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 // Live USB High-Speed CDC-ACM debug console for the dagu (Xiaomi Pad 5 Pro 12.4, SM8250-AC).
 //
+// The full debug features below are for iPadOS. The macOS build accepts only
+// the exact requests in DaguUsbReadOnly.h, with no raw log or vendor interface.
+//
 // What it is: a self-contained bare-metal DWC3 device controller on USB0 (0x0A600000) that
 // enumerates as a plain CDC-ACM serial port (VID 0x1209 / PID 0x0001), so Windows 10/11 bind
 // usbser.sys and Linux binds cdc_acm with no INF, no driver install and no TWRP. Over that
@@ -31,28 +34,38 @@
 #include "DaguUsbCdc.h"
 
 #include "hwmonitor/HWMonitor.h"
+#if !defined(DAGU_MACOS_USB_CDC)
 #include "hwmonitor/core/KlogRing.h"
 #include "hwmonitor/hud/DaguHud.h"
+#endif
 #include "DaguUsbHw.h"
 // The shared RPMh layer (package/_Qcom/rpmh): the AOP cmd-db parser, the leased Active TCS
 // slots of APPS RSC DRV-2 and the per-client ARC aggregation. UsbDagu, Media/Audio and
 // Media/Video are one voter set through this header -- scripts/dagu/dagu-usb.py puts
 // package/ on -I, so it resolves as "_Qcom/rpmh/DaguRpmh.h".
 #include "soc/Qcom/rpmh/DaguRpmh.h"
+#if !defined(DAGU_MACOS_USB_CDC)
 // The shared SPMI arbiter (package/_Qcom/spmi/DaguSpmiV5.h): one permanent mapping of the four
 // windows, one transaction lock, one PPID->APID search. That is what the reboot-reason path
 // needs now instead of mapping a 4 KiB page of the arbiter per transfer, and it is the same
 // bus the buttons poll and the smb5 mirror read through.
 #include "soc/Qcom/spmi/DaguSpmiV5.h"
+#endif
 // The single-authority Apps SMMU controller (package/_Qcom/smmu/QcomAppsSmmu.{h,cpp}): one
 // permanent uncached mapping, one lock, R2 immutable bootloader protection, SCTLR.M guard on
 // the shared bypass bank (D1-2), and refcounted DetachBypass() for teardown handover.
 #include "soc/Qcom/smmu/QcomAppsSmmu.h"
+#if defined(DAGU_MACOS_USB_CDC)
+#include "DaguUsbReadOnly.h"
+#include "init/DaguInitTable.h"
+extern "C" UINT32 dagu_ufs_macos_status_v1(VOID);
+extern "C" __attribute__((used, visibility("default"))) const CHAR8 dagu_usb_macos_read_only_v1[] =
+    "DAGU_USB_MACOS_READ_ONLY_V1";
+#else
 // The usbmux wire core. Its version-frame codec (parse + build) and its device-side TCP state
 // machine are both pinned byte for byte by package/UsbDagu/tests, which is why this file only
 // decides *when* to feed them and *what* to do with the action they report.
 #include "DaguUsbMux.h"
-#if !defined(DAGU_MACOS_USB_CDC)
 #include "DaguUsbHostMarker.h"
 #endif
 #include "DaguUsbWire.h"
@@ -61,12 +74,14 @@
 // I/W/E bits for every USB sub-module at the probe entry (dagu_usb_debug_probe) and then
 // lets dagu-log-usb-{v,d,i,w,e} override them.
 #include "debug/DebugUtil.h"
+#if !defined(DAGU_MACOS_USB_CDC)
 // The trace ring (v2): `trace.dump <first> <count>` pages out fixed-width E lines straight
 // into the reply ring, so this console needs DumpPage() and the page-size contract by name.
 #include "debug/DebugTrace.h"
 // Layer 0 decoupled console command registry + Layer 2 dagu board command manifest (Wave 4 W4-3).
 #include "debug/DaguCmdRegistry.h"
 #include "core/Board/DaguBoardCmds.h"
+#endif
 
 #include <IOKit/IOBufferMemoryDescriptor.h>
 #include <IOKit/IODeviceMemory.h>
@@ -90,6 +105,7 @@ VOID thread_deallocate(thread_t);
 VOID IOSleep(UINT32 milliseconds);
 VOID IODelay(UINT32 microseconds);
 
+#if !defined(DAGU_MACOS_USB_CDC)
 // XNU's in-kernel socket KPI (bsd/sys/kpi_socket.h, implemented in bsd/kern/kpi_socket.c): the
 // interface Apple's own device-side usbmux kext forwards lockdown connections through, and the
 // only way this driver may open a socket at all -- a kernel socket needs no file descriptor, no
@@ -118,8 +134,10 @@ VOID sock_close(daguSocketRef so);
 // PROC_NULL. proc_find() is a pidhash lookup, so a 1..2048 scan is a diagnostic cost, not a per-event
 // one; `usb.procs` is the only caller and it is a manual console command.
 VOID proc_name(INT32 pid, CHAR8 *buf, INT32 size);
+#endif
 }
 
+#if !defined(DAGU_MACOS_USB_CDC)
 // XNU's kernel message ring (bsd/sys/msgbuf.h). Only these five leading fields are read, and
 // only ever read: this console is a second reader of the buffer kprintf already writes.
 // Spelled out rather than included so the fields this driver depends on are explicit, and so
@@ -307,6 +325,7 @@ void psignal(struct proc *p, INT32 sig);
 // + the whole file's size, or an errno with both cleared.
 extern "C" INT32 dagu_cat(const CHAR8 *path, CHAR8 *buf, UINTN buflen, UINTN *outlen,
                           UINT64 *filesize, UINT64 offset);
+#endif
 
 namespace {
 
@@ -398,6 +417,7 @@ static UINTPTR mapRangeUncached(UINT64 phys, UINT64 len, IOMemoryMap *&keep)
     return keep ? static_cast<UINTPTR>(keep->getVirtualAddress()) : 0;
 }
 
+#if !defined(DAGU_MACOS_USB_CDC)
 // ---------------------------------------------------------------------------------------------
 // BootLog durable record (package/Common/bootlog/BootLog.cpp).
 //
@@ -487,6 +507,7 @@ static VOID daguUsbBootFlush(VOID)
         (void)boot_log_flush_now();
     }
 }
+#endif
 
 // ---------------------------------------------------------------------------------------------
 // Controller + DMA state.
@@ -521,7 +542,9 @@ struct DaguUsbHw {
     UINT8 configured = 0;
     UINT16 lineState = 0;
     bool hostReady = false;
+#if !defined(DAGU_MACOS_USB_CDC)
     bool needReplay = true;
+#endif
 
     bool ep2Armed = false;
     bool ep3Busy = false;
@@ -555,7 +578,9 @@ struct DaguUsbHw {
     VOID initDefaults()
     {
         bulkMps = 512u;
+#if !defined(DAGU_MACOS_USB_CDC)
         needReplay = true;
+#endif
         lineCoding[0] = 0x00;
         lineCoding[1] = 0xC2;
         lineCoding[2] = 0x01;
@@ -603,6 +628,7 @@ struct DaguUsbHw {
 // functions they define cannot leak a symbol out of this translation unit.
 #include "DaguUsbCommands.h"
 
+#if !defined(DAGU_MACOS_USB_CDC)
 // ---------------------------------------------------------------------------------------------
 // Kernel log: a read-only view of XNU's existing msgbuf ring.
 //
@@ -645,6 +671,7 @@ static UINT32 daguKlogRead(UINT64 *cursor, CHAR8 *dst, UINT32 maxLen, UINT64 *ou
     *outNext = next;
     return static_cast<UINT32>(len);
 }
+#endif
 
 }  // namespace
 
@@ -831,6 +858,12 @@ static bool daguUsbConfigureSmmuBypass(DaguUsbHw &hw)
     req.owner = dagu_qcom::QcomSmmuOwner::Usb;
     req.streamId = DAGU_USB0_SMMU_SID;
     req.streamMask = 0u;
+#if defined(DAGU_MACOS_USB_CDC)
+    // Check the entire physical DMA allocation against SMMU IDR2 before
+    // attaching. A contiguous allocation alone does not prove addressability.
+    req.dmaBase = hw.dmaPhys;
+    req.dmaBytes = DAGU_USB_DMA_TOTAL;
+#endif
     req.keepIfTranslating = TRUE;
     req.keepIfFirmwareBypass = TRUE;
     req.allowReleaseFirmwareExact = FALSE;
@@ -1255,6 +1288,7 @@ static bool daguStartBulkIn(DaguUsbHw &hw, const UINT8 *data, UINT32 len)
     return false;
 }
 
+#if !defined(DAGU_MACOS_USB_CDC)
 // ---------------------------------------------------------------------------------------------
 // Vendor endpoints (dep6 = bulk OUT, dep7 = bulk IN), Apple identity only.
 //
@@ -2907,15 +2941,14 @@ static VOID daguMuxResetAll(VOID)
 static VOID daguResetVendorState(VOID)
 {
     gVendorConfigured = 0;
-#if !defined(DAGU_MACOS_USB_CDC)
     dagu_usb_host_marker_withdraw(); /* v44: an unconfigured interface has no host */
-#endif
     gVendorOutArmed = false;
     gVendorOutRsc = 0;
     gVendorInBusy = false;
     gVendorInRsc = 0;
     daguMuxResetAll();
 }
+#endif
 
 // ---------------------------------------------------------------------------------------------
 // Endpoint programming.
@@ -2938,6 +2971,7 @@ static VOID daguEnableDataEndpoints(DaguUsbHw &hw)
 {
     daguEndDepTransfer(hw, 2, hw.ep2RscIdx, hw.ep2Armed);
     daguEndDepTransfer(hw, 3, hw.ep3RscIdx, hw.ep3Busy);
+#if !defined(DAGU_MACOS_USB_CDC)
     // A re-configuration starts the vendor pair from scratch as well: end whatever it had queued, then
     // clear its bookkeeping. Without the end-transfer a re-SET_CONFIGURATION would leave a transfer
     // pending on dep6/dep7 that no completion event can ever retire; without the reset, a stale
@@ -2947,6 +2981,7 @@ static VOID daguEnableDataEndpoints(DaguUsbHw &hw)
     daguEndDepTransfer(hw, DAGU_USB_DEP_VENDOR_OUT, gVendorOutRsc, gVendorOutArmed);
     daguEndDepTransfer(hw, DAGU_USB_DEP_VENDOR_IN, gVendorInRsc, gVendorInBusy);
     daguResetVendorState();
+#endif
     // DEPSTARTCFG with the starting endpoint number as its parameter, then one SETEPCONFIG per
     // endpoint. FIFO numbers are fixed and match the bring-up's allocation table:
     //   dep2=0 (EP1 OUT), dep3=1 (EP1 IN), dep5=2 (EP2 IN interrupt), dep6=3, dep7=4 (vendor pair).
@@ -2971,6 +3006,7 @@ static VOID daguEnableDataEndpoints(DaguUsbHw &hw)
     hw.wr(DWC3_DALEPENA,
           hw.rd(DWC3_DALEPENA) | DWC3_DALEPENA_EP(2) | DWC3_DALEPENA_EP(3) |
           DWC3_DALEPENA_EP(5));
+#if !defined(DAGU_MACOS_USB_CDC)
     if (gDaguUsbIdMode == DAGU_USB_ID_APPLE) {
         // Interface 2 (the vendor pair) only exists in the Apple configuration. Both endpoints are
         // bulk with the same max packet size as the console's own, and both reuse a FIFO slice the
@@ -2990,16 +3026,17 @@ static VOID daguEnableDataEndpoints(DaguUsbHw &hw)
         hw.wr(DWC3_DALEPENA, hw.rd(DWC3_DALEPENA) | DWC3_DALEPENA_EP(DAGU_USB_DEP_VENDOR_OUT) |
                                   DWC3_DALEPENA_EP(DAGU_USB_DEP_VENDOR_IN));
         gVendorConfigured = 1u;
-#if !defined(DAGU_MACOS_USB_CDC)
     /* v44: the host can only pair while lockdownd's detect_connected_usb_host() finds a
      * service it recognises, and it only looks after our gadget has been configured -- so the
      * marker is published here, next to the interface announcement, rather than at probe
      * time. */
     (VOID)dagu_usb_host_marker_publish();
-#endif
     }
+#endif
     daguArmBulkOut(hw);
+#if !defined(DAGU_MACOS_USB_CDC)
     daguArmVendorOut(hw);
+#endif
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -3039,13 +3076,16 @@ static UINT32 daguBuildStringDesc(UINT32 idx, UINT8 *out)
     return 2 + 2 * n;
 }
 
-// The Apple identity keeps the very same CDC-ACM console on interfaces 0/1 and adds interface 2 as
+// macOS advertises the CDC IAD and interfaces 0/1 only. The iPadOS identity adds interface 2 as
 // a vendor-specific bulk pair; DaguUsbWire.h owns the 98 bytes and the four MPS offsets. Copy the
 // template (it lives in read-only data, the MPS bytes differ per connect speed) and patch the four
 // bulk wMaxPacketSize fields. The offsets carry a static_assert in the header, so a wrong one cannot
 // compile. Returns DAGU_USB_APPLE_CFG_LEN.
 static UINT32 daguUsbBuildAppleConfigDesc(UINT8 *out, UINT16 bulkMps)
 {
+#if defined(DAGU_MACOS_USB_CDC)
+    return dagu_cdc::appleConfig(out, bulkMps);
+#else
     const UINT8 lo = static_cast<UINT8>(bulkMps & 0xFFu);
     const UINT8 hi = static_cast<UINT8>((bulkMps >> 8) & 0xFFu);
     for (UINT32 i = 0; i < DAGU_USB_APPLE_CFG_LEN; ++i) out[i] = kUsbAppleConfigTpl[i];
@@ -3056,6 +3096,7 @@ static UINT32 daguUsbBuildAppleConfigDesc(UINT8 *out, UINT16 bulkMps)
         out[offs[i] + 1u] = hi;
     }
     return DAGU_USB_APPLE_CFG_LEN;
+#endif
 }
 
 // The CDC class requests the host issues once it opens the port.
@@ -3066,13 +3107,29 @@ static UINT32 daguUsbBuildAppleConfigDesc(UINT8 *out, UINT16 bulkMps)
 #define DAGU_CDC_SEND_BREAK 0x23u
 
 static VOID daguHandleEp0Setup(struct DaguUsbHw &hw);
+#if !defined(DAGU_MACOS_USB_CDC)
 static VOID daguHandleCommand(CHAR8 *line);
+#endif
 
 // Per-connection console state, kept in one object because the SETUP handler, the event poller
 // and the command dispatch all need to see the same view of it.
 struct DaguSession {
     DaguUsbHw hw;
     DaguUsbReplyRing reply;
+#if defined(DAGU_MACOS_USB_CDC)
+    dagu_cdc::Line input;
+    IOBufferMemoryDescriptor *replyMem = nullptr;
+    UINT64 lastEnumTick = 0;
+    bool pollActive = false;
+
+    VOID clearConsole()
+    {
+        input.reset();
+        reply.reset();
+        hw.lineState = 0;
+        hw.hostReady = false;
+    }
+#else
     DaguUsbScreenState screen;
     DaguUsbStatsState stats;
     IOBufferMemoryDescriptor *replyMem = nullptr;
@@ -3107,10 +3164,12 @@ struct DaguSession {
     bool threadExit = false;
     CHAR8 cmdLine[256] = {};
     UINT32 cmdLen = 0;
+#endif
 };
 
 static DaguSession *gSession = nullptr;
 
+#if !defined(DAGU_MACOS_USB_CDC)
 // Implemented further down, next to the controller code they drive; the command dispatcher above
 // them is where an operator reaches them.
 static VOID daguUsbSmmuStatus(DaguSession &s);
@@ -3231,6 +3290,7 @@ static VOID daguUsbSmmuStatus(DaguSession &s)
              static_cast<UINT32>(DAGU_SMMU_PROTECTED_COUNT));
     s.reply.writeStr(buf);
 }
+#endif
 
 static VOID daguHandleEp0Setup(struct DaguUsbHw &hw)
 {
@@ -3239,6 +3299,13 @@ static VOID daguHandleEp0Setup(struct DaguUsbHw &hw)
     const UINT8 req = setup[1];
     const UINT16 val = static_cast<UINT16>(setup[2] | (setup[3] << 8));
     const UINT16 len = static_cast<UINT16>(setup[6] | (setup[7] << 8));
+#if defined(DAGU_MACOS_USB_CDC)
+    const UINT16 index = static_cast<UINT16>(setup[4] | (setup[5] << 8));
+    if (!dagu_cdc::setupAllowed(rt, req, val, index, len)) {
+        daguEp0Restart(hw);
+        return;
+    }
+#endif
 
     // A request with wLength != 0 has a data stage (IN when bit 7 of bmRequestType is set), and
     // then the status stage runs on the *other* direction's endpoint.
@@ -3271,7 +3338,7 @@ static VOID daguHandleEp0Setup(struct DaguUsbHw &hw)
             const UINT32 dtype = val >> 8;
             // The identity switch. In legacy mode both branches below are exactly what this console
             // has always sent (67-byte CDC-only configuration, VID 0x1209/0x0001); in apple mode they
-            // are the IAD composite device (98-byte configuration, VID 0x05AC/0x8600).
+            // are an IAD device (75 bytes on macOS, 98 on iPadOS, VID 0x05AC/0x8600).
             const bool appleId = (gDaguUsbIdMode == DAGU_USB_ID_APPLE);
             if (dtype == 1u) {
                 const UINT8 *dev = appleId ? daguUsbDeviceDescApple : daguUsbDeviceDesc;
@@ -3307,6 +3374,13 @@ static VOID daguHandleEp0Setup(struct DaguUsbHw &hw)
             resp = 1;
             break;
         case 0x09:   // SET_CONFIGURATION
+#if defined(DAGU_MACOS_USB_CDC)
+            gSession->clearConsole();
+            if (!val) {
+                daguEndDepTransfer(hw, 2, hw.ep2RscIdx, hw.ep2Armed);
+                daguEndDepTransfer(hw, 3, hw.ep3RscIdx, hw.ep3Busy);
+            }
+#endif
             hw.configured = static_cast<UINT8>(val & 0xFFu);
             if (hw.configured) {
                 ++hw.usbCfgCount;
@@ -3334,6 +3408,14 @@ static VOID daguHandleEp0Setup(struct DaguUsbHw &hw)
             // The payload arrives in the OUT data stage; the values are captured there.
             resp = len > 64u ? 64u : len;
         } else if (req == DAGU_CDC_SET_CONTROL_LINE_STATE) {
+#if defined(DAGU_MACOS_USB_CDC)
+            if (!(val & 1u)) {
+                gSession->clearConsole();
+                daguEndDepTransfer(hw, 3, hw.ep3RscIdx, hw.ep3Busy);
+            }
+            hw.lineState = val;
+            hw.hostReady = (val & 1u) != 0u;
+#else
             // bit 0 = DTR, bit 1 = RTS. DTR is the "a terminal is attached" signal: it is what
             // triggers the one-shot log replay, so a client that reopens the port gets the log
             // again without having to ask.
@@ -3345,6 +3427,7 @@ static VOID daguHandleEp0Setup(struct DaguUsbHw &hw)
             } else {
                 hw.hostReady = false;
             }
+#endif
         } else if (req == DAGU_CDC_SEND_BREAK) {
             // Nothing to do: a break has no meaning for a log console.
         } else {
@@ -3372,6 +3455,7 @@ static VOID daguHandleEp0Setup(struct DaguUsbHw &hw)
     }
 }
 
+#if !defined(DAGU_MACOS_USB_CDC)
 // ---------------------------------------------------------------------------------------------
 // SPMI: reach the PM8150 PON block through the PMIC arbiter's observer (read) and channel
 // (write) windows, so the reboot reason lands in the PMIC as well as in IMEM.
@@ -3543,6 +3627,7 @@ static VOID daguRebootFactsWrite(DaguRebootFacts &f, UINT8 ponReason, UINT32 ime
     }
     if (imemMap) imemMap->release();
 }
+#endif
 
 // Stop the controller before resetting: leaving RUN_STOP set through a PSCI reset makes some
 // SM8250 bootloaders come up with the PHY still trained and fastboot never sees a connect.
@@ -3559,6 +3644,9 @@ extern "C" VOID dagu_usb_quiesce_for_reset(VOID)
     __asm__ volatile("dsb sy" ::: "memory");
 }
 
+#if defined(DAGU_MACOS_USB_CDC)
+#include "DaguUsbReadOnlyReply.h"
+#else
 static VOID daguStopControllerForReboot(DaguUsbHw &hw)
 {
     if (!hw.core) return;
@@ -5534,11 +5622,6 @@ static VOID daguHandleCommand(CHAR8 *raw)
                 s.reply.writeStr(buf);
             }
         }
-#if defined(DAGU_MACOS_USB_CDC)
-    } else if (daguStrEq(raw, "usb.hostmarker") || daguStrEq(raw, "usb.muxhost") ||
-               daguStrStarts(raw, "usb.muxhost ")) {
-        s.reply.writeStr("[usb] iPadOS host markers unavailable on macOS\r\n");
-#else
     } else if (daguStrEq(raw, "usb.muxhost")) {
         s.reply.writeStr("[usb] usb.muxhost: usage: usb.muxhost resync\r\n");
     } else if (daguStrStarts(raw, "usb.muxhost ")) {
@@ -5595,7 +5678,6 @@ static VOID daguHandleCommand(CHAR8 *raw)
         } else {
             s.reply.writeStr("[usb] HOSTMARKER: matching failed (no dictionary)\r\n");
         }
-#endif
     } else if (daguStrEq(raw, "usb.procs") || daguStrStarts(raw, "usb.procs ")) {
         // pid -> ppid/status/name through proc_name + the procdiag helper, 64 lines at most;
         // `[filter]` is a case-insensitive substring match. Nothing here is called from the USB
@@ -5773,6 +5855,7 @@ static VOID daguHandleCommand(CHAR8 *raw)
         s.reply.writeStr(buf);
     }
 }
+#endif
 
 // ---------------------------------------------------------------------------------------------
 // Event handling.
@@ -5807,7 +5890,14 @@ static VOID daguHandleDepEvent(DaguSession &s, UINT32 ev)
                 }
             }
             // An OUT data stage of exactly the line-coding size is a SET_LINE_CODING payload.
+#if defined(DAGU_MACOS_USB_CDC)
+            // The OUT TRB was posted for 64 bytes. Ignore a short or
+            // superseded request, so GET_LINE_CODING never echoes stale DMA.
+            if (!setupPending && !hw.ep0In && hw.ep0Armed == 7u &&
+                (daguEp0TrbPtr(hw, 0)[2] & DWC3_TRB_SIZE_MASK) == 64u - 7u) {
+#else
             if (!hw.ep0In && hw.ep0Armed == 7u) {
+#endif
                 daguUsbCacheRange(hw.dmaVirt + DAGU_USB_DMA_EP0_BUF_OFF, 64u, 2);
                 memcpy(hw.lineCoding, hw.dmaVirt + DAGU_USB_DMA_EP0_BUF_OFF, 7);
             }
@@ -5832,6 +5922,12 @@ static VOID daguHandleDepEvent(DaguSession &s, UINT32 ev)
         const UINT32 rem = t[2] & DWC3_TRB_SIZE_MASK;
         const UINT32 got = (rem <= hw.bulkMps) ? (hw.bulkMps - rem) : 0u;
         const UINT8 *rx = hw.dmaVirt + DAGU_USB_DMA_EP2_BUF_OFF;
+#if defined(DAGU_MACOS_USB_CDC)
+        if (hw.configured && got) {
+            hw.hostReady = true;
+            for (UINT32 i = 0; i < got; ++i) daguMacReply(s, s.input.feed(rx[i]));
+        }
+#else
         hw.hostReady = true;
         for (UINT32 i = 0; i < got; ++i) {
             const CHAR8 c = static_cast<CHAR8>(rx[i]);
@@ -5845,6 +5941,7 @@ static VOID daguHandleDepEvent(DaguSession &s, UINT32 ev)
                 s.cmdLine[s.cmdLen++] = c;
             }
         }
+#endif
         daguArmBulkOut(hw);
         return;
     }
@@ -5855,6 +5952,7 @@ static VOID daguHandleDepEvent(DaguSession &s, UINT32 ev)
         return;
     }
 
+#if !defined(DAGU_MACOS_USB_CDC)
     // Vendor pair (interface 2, Apple identity only). An OUT completion is the only place that sees
     // how much the host really sent: CSP made the controller write the residual length back into the
     // TRB, exactly as it does for the command endpoint above. The payload is counted and dropped --
@@ -5896,6 +5994,7 @@ static VOID daguHandleDepEvent(DaguSession &s, UINT32 ev)
         gVendorInRsc = 0u;
         return;
     }
+#endif
 }
 
 static VOID daguPollUsbEventsInner(DaguSession &s);
@@ -5950,13 +6049,15 @@ static VOID daguPollUsbEventsInner(DaguSession &s)
                     // A bus reset invalidates every queued transfer and the assigned address.
                     daguEndDepTransfer(hw, 2, hw.ep2RscIdx, hw.ep2Armed);
                     daguEndDepTransfer(hw, 3, hw.ep3RscIdx, hw.ep3Busy);
+#if defined(DAGU_MACOS_USB_CDC)
+                    s.clearConsole();
+#else
                     daguEndDepTransfer(hw, DAGU_USB_DEP_VENDOR_OUT, gVendorOutRsc, gVendorOutArmed);
                     daguEndDepTransfer(hw, DAGU_USB_DEP_VENDOR_IN, gVendorInRsc, gVendorInBusy);
                     // The host is gone: its TCP sessions go with the bus. Leaving a socket connected
                     // to lockdownd past a reset would keep a slot and a peer alive for nobody.
                     daguMuxResetAll();
                     gVendorConfigured = 0;
-#if !defined(DAGU_MACOS_USB_CDC)
                     dagu_usb_host_marker_withdraw(); /* v44: the host is gone */
 #endif
                     hw.configured = 0;
@@ -5972,11 +6073,13 @@ static VOID daguPollUsbEventsInner(DaguSession &s)
                 } else if (type == DWC3_DEV_EVENT_DISCONNECT) {
                     daguEndDepTransfer(hw, 2, hw.ep2RscIdx, hw.ep2Armed);
                     daguEndDepTransfer(hw, 3, hw.ep3RscIdx, hw.ep3Busy);
+#if defined(DAGU_MACOS_USB_CDC)
+                    s.clearConsole();
+#else
                     daguEndDepTransfer(hw, DAGU_USB_DEP_VENDOR_OUT, gVendorOutRsc, gVendorOutArmed);
                     daguEndDepTransfer(hw, DAGU_USB_DEP_VENDOR_IN, gVendorInRsc, gVendorInBusy);
                     daguMuxResetAll();
                     gVendorConfigured = 0;
-#if !defined(DAGU_MACOS_USB_CDC)
                     dagu_usb_host_marker_withdraw(); /* v44: the host is gone */
 #endif
                     hw.configured = 0;
@@ -6013,10 +6116,14 @@ static bool daguBringUpController(DaguSession &s)
     hw.ep3RscIdx = 0;
     hw.ep3ArmTick = 0;
     hw.evtOff = 0;
+#if defined(DAGU_MACOS_USB_CDC)
+    s.clearConsole();
+#else
     // The vendor pair (Apple identity) is re-armed from SET_CONFIGURATION like the CDC endpoints, so
     // its bookkeeping is cleared here too -- otherwise a transfer the reset just killed would leave
     // dep6 marked armed and daguArmVendorOut would never queue another one.
     daguResetVendorState();
+#endif
     if (!hw.dmaDesc) {
         // One physically-contiguous 64 KiB block. The mask keeps it in the low 36 bits, which is
         // what both the SMMU bypass window and the controller's 64-bit addressing accept.
@@ -6048,6 +6155,16 @@ static bool daguBringUpController(DaguSession &s)
     if (!hw.smmuBypassHandle.active || hw.smmuRestored) {
         (void)daguUsbConfigureSmmuBypass(hw);
     }
+#if defined(DAGU_MACOS_USB_CDC)
+    // The ring uses physical addresses. A preserved live translation has
+    // no verified mapping to it. Only a verified firmware bypass sets
+    // bankWasReady together with keptFirmware (QcomAppsSmmu::AttachBypass).
+    if (!hw.smmuBypassHandle.active ||
+        (hw.smmuBypassHandle.keptFirmware && !hw.smmuBypassHandle.bankWasReady)) {
+        LOG_ERROR(TAG_USB, USB_CORE, "USB DMA disabled: no confirmed bypass\n");
+        return false;
+    }
+#endif
     if (!daguUsbGccAndPhyInit(hw)) {
         LOG_ERROR(TAG_USB, USB_CORE, "GCC/PHY bring-up failed\n");
         return false;
@@ -6161,6 +6278,7 @@ static bool daguBringUpController(DaguSession &s)
     return true;
 }
 
+#if !defined(DAGU_MACOS_USB_CDC)
 // ---------------------------------------------------------------------------------------------
 // Stop / restore / re-bring-up (M3 handover groundwork).
 //
@@ -6504,6 +6622,7 @@ static VOID daguSelftestRecover(DaguSession &s)
     s.selftestArmed = false;
     s.selftestRunning = false;
 }
+#endif
 
 // ---------------------------------------------------------------------------------------------
 // The polled console thread.
@@ -6517,9 +6636,21 @@ static VOID daguUsbThread(VOID *arg, wait_result_t waitResult)
     if (!s) return;
     memset(s, 0, sizeof(DaguSession));
     s->hw.initDefaults();
+#if !defined(DAGU_MACOS_USB_CDC)
     s->logStreamEnabled = true;
+#endif
     gSession = s;
 
+#if defined(DAGU_MACOS_USB_CDC)
+    const UINT32 kReplyBytes = 16u * 1024u;
+    s->replyMem = IOBufferMemoryDescriptor::inTaskWithOptions(kernel_task, kIODirectionInOut,
+                                                             kReplyBytes, 4096);
+    if (!s->replyMem || s->replyMem->prepare() != kIOReturnSuccess) return;
+    s->reply.buf = static_cast<UINT8 *>(s->replyMem->getBytesNoCopy());
+    if (!s->reply.buf) return;
+    s->reply.cap = kReplyBytes;
+    s->clearConsole();
+#else
     // Two heap buffers: the reply ring (text waiting for the wire, plus a whole GSC1 frame) and
     // the RGB scratch the encoder writes into. Both are ordinary kernel memory, not DMA.
     const UINT32 kReplyBytes = DAGU_USB_REPLY_BYTES;
@@ -6549,6 +6680,7 @@ static VOID daguUsbThread(VOID *arg, wait_result_t waitResult)
     }
     dagu_board_cmds_register_all();
     __atomic_store_n(&gBoardCmdsRegistered, 1u, __ATOMIC_RELEASE);
+#endif
     if (!daguBringUpController(*s)) return;
 
     UINT8 *txScratch = static_cast<UINT8 *>(IOMalloc(DAGU_USB_TX_CHUNK));
@@ -6558,6 +6690,7 @@ static VOID daguUsbThread(VOID *arg, wait_result_t waitResult)
     UINT32 replugs = 0;
 
     for (;;) {
+#if !defined(DAGU_MACOS_USB_CDC)
         // `usb.teardown` with no recovery scheduled: the controller has been handed back and the
         // thread must not touch it again, so this is the whole exit path.
         if (s->threadExit) break;
@@ -6586,7 +6719,9 @@ static VOID daguUsbThread(VOID *arg, wait_result_t waitResult)
             daguSelftestRecover(*s);
             continue;
         }
+#endif
         daguPollUsbEvents(*s);
+#if !defined(DAGU_MACOS_USB_CDC)
         // A command can tear the controller down from inside the poll above; the rest of this
         // iteration (fallback replug, log pump, pending reboot) must not run against a controller
         // this console no longer owns.
@@ -6597,6 +6732,7 @@ static VOID daguUsbThread(VOID *arg, wait_result_t waitResult)
         // are no-ops while no session exists, so a legacy boot pays nothing for them.
         daguMuxPoll();
         daguMuxPumpTx(s->hw);
+#endif
 
         const UINT64 now = nowMs();
         // A Bulk IN that never completes would otherwise wedge the console forever; 2 s is far
@@ -6613,12 +6749,22 @@ static VOID daguUsbThread(VOID *arg, wait_result_t waitResult)
             s->hw.phyInitMode = 1u;
             s->hw.wr(DWC3_DCTL, s->hw.rd(DWC3_DCTL) & ~DWC3_DCTL_RUN_STOP);
             IOSleep(50);
+#if defined(DAGU_MACOS_USB_CDC)
+            if (!daguBringUpController(*s)) return;
+#else
             (void)daguBringUpController(*s);
+#endif
             // No event ever arrived, so the PHY state UEFI left behind was not good enough.
             LOG_WARN(TAG_USB, USB_CORE, "fallback Femto v2 HS PHY + UTMI mux replug issued\n");
         }
 
         if (s->hw.configured && s->hw.hostReady) {
+#if defined(DAGU_MACOS_USB_CDC)
+            if (!s->hw.ep3Busy && s->reply.used) {
+                const UINT32 n = s->reply.pop(txScratch, DAGU_USB_TX_CHUNK);
+                (void)daguStartBulkIn(s->hw, txScratch, n);
+            }
+#else
             if (s->hw.needReplay) {
                 s->hw.needReplay = false;
                 daguReplayKernelLog(*s);
@@ -6653,8 +6799,10 @@ static VOID daguUsbThread(VOID *arg, wait_result_t waitResult)
                     }
                 }
             }
+#endif
         }
 
+#if !defined(DAGU_MACOS_USB_CDC)
         // A pending reboot waits for the wire to drain so the operator sees the diagnostic line
         // explaining what was written; then it executes. Power-off never writes the reason.
         if (s->pendingReboot &&
@@ -6662,6 +6810,7 @@ static VOID daguUsbThread(VOID *arg, wait_result_t waitResult)
             IOSleep(50);
             daguExecuteReset(s->hw, s->pendingRebootPoweroff);
         }
+#endif
 
         // Fast-poll only during active enumeration (~2 s after pull-up or USB_RESET); sleep
         // cleanly otherwise so an idle console costs essentially no CPU.
@@ -6671,10 +6820,14 @@ static VOID daguUsbThread(VOID *arg, wait_result_t waitResult)
             } else {
                 IOSleep(10);
             }
+#if defined(DAGU_MACOS_USB_CDC)
+        } else if (s->hw.ep3Busy || s->reply.used > 0) {
+#else
         } else if (s->hw.ep3Busy || s->reply.used > 0 || s->screen.streaming ||
                    gMuxTxqCount > 0u) {
             // A queued usbmux frame means a host TCP handshake or a lockdownd reply is waiting on the
             // next dep7 slot, so the 1 ms pace applies for the same reason a busy bulk IN does.
+#endif
             IOSleep(1);
         } else {
             IOSleep(5);
