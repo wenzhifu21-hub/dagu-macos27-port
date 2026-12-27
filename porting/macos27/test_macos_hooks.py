@@ -15,6 +15,7 @@ from pathlib import Path
 import shutil
 import struct
 import subprocess
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -23,6 +24,9 @@ from unittest.mock import patch
 DEVICE = Path(__file__).resolve().parents[2]
 MAC = "macos-27.3-26C5035r"
 IPAD = "ipados-17.7.11-21H461"
+sys.path.insert(0, str(DEVICE / 'scripts/dagu'))
+import macos27_runtime as runtime_builder
+
 SHIM = "bootshim/apfs_boot_util"
 MAKE = shutil.which("gmake") or shutil.which("make")
 spec = importlib.util.spec_from_file_location("compose_hooks", DEVICE / "scripts/dagu/compose-hooks.py")
@@ -57,24 +61,7 @@ def check_runtime(directory):
     data = path.read_bytes()
     if hashlib.sha256(data).hexdigest() != addon["sha256"]:
         raise ValueError("runtime addon SHA-256 mismatch")
-    files = hooks.parse_addon(data)
-    hooks.validate_addon(data, [dict(name=name, mode=mode, body=body) for name, mode, body in files])
-    found = False
-    for name, mode, body in files:
-        if name == SHIM:
-            # MH_MAGIC_64, CPU_TYPE_ARM64, CPU_SUBTYPE_ARM64E (low byte), MH_EXECUTE.
-            if not (mode & 0o111) or len(body) < 32:
-                raise ValueError(f"{SHIM} missing executable bits or header")
-            magic, cpu, sub, kind = struct.unpack_from("<4I", body)
-            if (magic, cpu, sub & 0xff, kind) != (0xfeedfacf, 0x100000c, 2, 2):
-                raise ValueError(f"{SHIM} is not an arm64e Mach-O executable")
-            found = True
-        if (name == "hooks.manifest" or name.startswith(("xpc/launchd.plist", "lockdown/",
-                                                          "GPUBundles/", "gpu/", "wifi-bin/"))
-                or "NativeAdrenoMetal" in name):
-            raise ValueError(f"unexpected hook or GPU addon path {name!r}")
-    if not found:
-        raise ValueError(f"runtime is missing {SHIM}")
+    runtime_builder.check_addon(data)
 
 
 class ProfileTests(unittest.TestCase):
@@ -87,6 +74,7 @@ class ProfileTests(unittest.TestCase):
         self.assertFalse(set(args) & {"syshook=1", "gpu-addon=1", "wifi-addon=1", "audio-addon=1"})
         runtime = payload["runtime"]
         self.assertEqual((runtime["target"], runtime["build"]), ("macos27", "26C5035r"))
+        self.assertEqual(runtime["tool"], "device:scripts/dagu/macos27_runtime.py")
         self.assertIs(runtime["gpu_addon"], False)
         self.assertIs(runtime["boot_shims"], True)
         self.assertEqual(set(runtime["trust_components"]),
@@ -157,6 +145,37 @@ class ProfileTests(unittest.TestCase):
 
 
 class ArtifactTests(unittest.TestCase):
+    def fixture(self):
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        trust = [folder / f"module{i}" for i in range(3)]
+        for i, path in enumerate(trust):
+            path.write_bytes(struct.pack("<I16sI", 2, bytes([i])*16, 0))
+        seed = folder / "unused.dbr"
+        seed.write_bytes(b"Data fixture, no disk")
+        return dict(target="macos27", build="26C5035r", page_size=4096, boot_shims=True,
+                    gpu_addon_enabled=False, trust_components=list(runtime_builder.TRUST),
+                    trust_modules=list(map(str, trust)), data_ramdisk=str(seed), output=str(folder),
+                    tree=str(DEVICE.parent / "UniXNU"))
+
+    def test_reject_overrides(self):
+        request = self.fixture()
+        runtime_builder.validate(request)
+        for change in (dict(boot_shims=False), dict(page_size=16384), dict(skip_setup=True),
+                       dict(gpu_addon="injected"), dict(trust_cache="external"), dict(trust_modules=[]),
+                       dict(trust_components=list(reversed(runtime_builder.TRUST)))):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                runtime_builder.validate(dict(request, **change))
+
+    @unittest.skipUnless(sys.platform == "darwin", "requires Xcode and codesign")
+    def test_xcode_helpers(self):
+        request = self.fixture()
+        runtime_builder.build(request)
+        out = Path(request["output"])
+        report = json.loads((out / "generated.json").read_text())
+        self.assertEqual(report["data_ramdisk"], request["data_ramdisk"])
+        self.assertTrue(Path(report["trust_cache"]).is_file())
+        runtime_builder.check_addon(Path(report["gpu_addon"]).read_bytes())
+
     def test_mixed_archive_rejected(self):
         markers = b"!<arch>\nSysHookProfileMacos.o SysHookMount.o SysHookConsole.o " + MAC.encode()
         check_archive(markers)
@@ -170,6 +189,7 @@ class ArtifactTests(unittest.TestCase):
         manifest = directory / "inputs.json"
         header = struct.pack("<8I", 0xfeedfacf, 0x100000c, 0x80000002, 2, 0, 0, 0, 0)
         shim = dict(name=SHIM, mode=0o755, body=header)
+        absent = dict(shim, name='bin/unixnu-absentd')
         service = dict(name="Library/LaunchDaemons/bridge.plist", mode=0o644, body=b"fixture")
 
         def stage(*entries):
@@ -182,12 +202,13 @@ class ArtifactTests(unittest.TestCase):
         manifest.write_text('{"inputs": {}}', encoding="utf-8")
         with self.assertRaisesRegex(ValueError, "boot shim"):
             check_runtime(directory)
-        stage(shim, service)
+        stage(shim, absent)
         check_runtime(directory)
         addon.write_bytes(b"changed")
         with self.assertRaisesRegex(ValueError, "SHA-256"):
             check_runtime(directory)
-        for entries in ([service], [dict(shim, mode=0o644)], [dict(shim, body=b"bad" * 20)],
+        for entries in ([service], [shim], [shim, absent, service], [dict(shim, mode=0o644), absent],
+                        [dict(shim, body=b"bad" * 32), absent],
                         [shim, dict(service, name="hooks.manifest")],
                         [shim, dict(service, name="xpc/launchd.plist")]):
             with self.subTest(entries=entries), self.assertRaises(ValueError):

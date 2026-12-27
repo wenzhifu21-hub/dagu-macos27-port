@@ -13,7 +13,7 @@ jobs:
   probes:
     if: "!contains(github.event.head_commit.message, '[media only]')"
     runs-on: macos-26-intel
-    timeout-minutes: 10
+    timeout-minutes: 16
     steps:
       - uses: actions/checkout@v4
         with:
@@ -42,17 +42,21 @@ jobs:
           python3 -m venv "$RUNNER_TEMP/dagu-verifier"
           "$RUNNER_TEMP/dagu-verifier/bin/python" -m pip install cryptography
           "$RUNNER_TEMP/dagu-verifier/bin/python" package/drivers/UfsDisk/tests/test_mac_windows.py
+          python3 package/drivers/UfsDisk/tests/test_data_cow.py
           python3 porting/macos27/test_storage_abi.py
           python3 porting/macos27/test_providers.py
   kernel:
     if: "!contains(github.event.head_commit.message, '[firmware only]') && !contains(github.event.head_commit.message, '[media only]')"
     runs-on: macos-26-intel
-    timeout-minutes: 130
+    timeout-minutes: 150
+    env:
+      DAGU_UFS_READ_ONLY: "1"
     steps:
       - name: Checkout dagu device repo
         uses: actions/checkout@v4
         with:
           path: device
+          persist-credentials: false
       - name: Checkout official UniXNU at ccd2dc1
         uses: actions/checkout@v4
         with:
@@ -61,6 +65,7 @@ jobs:
           path: UniXNU
           submodules: recursive
           fetch-depth: 1
+          persist-credentials: false
       - name: Checkout uefi-dagu
         uses: actions/checkout@v4
         with:
@@ -68,6 +73,7 @@ jobs:
           ref: dbfb86c09ec253a61535ea4096abe8b4f164b510
           path: uefi-dagu
           fetch-depth: 1
+          persist-credentials: false
       - name: Validate profile and host tools
         working-directory: device
         run: |
@@ -192,7 +198,7 @@ jobs:
           shasum -a 256 "$candidate"
           python3 ../device/scripts/dagu/dagu-gop-display.py --macos27 --audit --candidate "$candidate"
           python3 ../device/porting/macos27/test_storage_abi.py --candidate "$candidate"
-          python3 ../device/porting/macos27/check_final_kernel.py --wifi "$candidate"
+          python3 ../device/porting/macos27/check_final_kernel.py --wifi --read-only "$candidate"
           python3 ../device/scripts/dagu/macos27_accelerator.py --plan scripts/data/ioaccelerator-base-abi-26C5035r.json --candidate "$candidate"
           python3 ../device/scripts/dagu/check-modules.py --device ../device --defconfig configs/dagu_macos_defconfig \
             --archives-dir "$(dirname "$candidate")/../tree/build/dagu"
@@ -236,7 +242,7 @@ jobs:
           export DAGU_ROOT_PUBLIC_PEM="$RUNNER_TEMP/installation/build/verified-root-host/keys/owner-public.pem"
           python3 ./unixnu build kernel payload --init-data "${opts[@]}"
           work=../device/out/dagu/macos-27.3-26C5035r/dagu_macos
-          python3 ../device/porting/macos27/check_final_kernel.py --wifi "$work/kernel/kernel.macho"
+          python3 ../device/porting/macos27/check_final_kernel.py --wifi --read-only "$work/kernel/kernel.macho"
           python3 ../device/porting/macos27/test_storage_abi.py --candidate "$work/kernel/kernel.macho"
           python3 ../device/porting/macos27/test_macos_hooks.py --archive "$work/tree/build/dagu/libSysHook.a" --runtime-dir "$work/runtime"
           python3 ./unixnu bootimg "${opts[@]}" --output "$RUNNER_TEMP/boot.img"
@@ -255,6 +261,8 @@ jobs:
         run: |
           python3 package/drivers/Wifi/macos27/build-supplicant.py --build
           python3 package/drivers/Wifi/macos27/build-supplicant.py --verify-only
+          python3 package/drivers/Wifi/macos27/build-addon.py --build
+          python3 package/drivers/Wifi/macos27/build-addon.py --verify-only
       - name: Upload build diagnostics
         if: always()
         uses: actions/upload-artifact@v4

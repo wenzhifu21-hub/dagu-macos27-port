@@ -1,0 +1,70 @@
+#!/usr/bin/env python3
+"""Offline tests for dagu on a Windows development PC. Does not open a device."""
+from __future__ import annotations
+
+import argparse
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+
+DEVICE = Path(__file__).resolve().parents[2]
+HERE = 'porting/macos27/'
+DAGU = 'scripts/dagu/'
+UFS = 'package/drivers/UfsDisk/tests/'
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--zig', default=os.environ.get('ZIG', 'zig'))
+    parser.add_argument('--candidate', type=Path, help='optional 26C5035r prelink for display and HID ABI tests')
+    parser.add_argument('--final', action='store_true', help='also require Stage B providers and the three storage pins')
+    args = parser.parse_args()
+    if os.name != 'nt' or sys.version_info < (3, 11) or not __debug__:
+        parser.error('use Windows Python 3.11+ without -O')
+    if args.final and not args.candidate:
+        parser.error('--final needs --candidate')
+    zig = shutil.which(args.zig)
+    if not zig or not shutil.which('git') or not shutil.which('openssl'):
+        parser.error('install Zig 0.15.2, Git and OpenSSL 3, or set their paths')
+    if not (DEVICE.parent / 'UniXNU/kits/VerifiedRoot/src/verified_root.c').is_file():
+        parser.error('missing sibling UniXNU or submodules')
+    jobs = [
+        [HERE + 'check_macos_static.py'],
+        [DAGU + 'check-modules.py', '--defconfig', 'configs/dagu_macos_defconfig', '--check-unixnu-clean'],
+        [DAGU + 'test-rewrite-arm64e-pac.py'],
+        [UFS + 'test_build_mode.py'],
+        *[[HERE + 'test_' + name + '.py'] for name in (
+            'modules', 'providers', 'ath11k_sources', 'wifi_build', 'macos_hooks',
+            'macos_image', 'macos_root', 'storage_abi')],
+        [UFS + 'test_mac_windows.py'],
+        [UFS + 'test_data_cow.py'],
+        [HERE + 'run_windows_drivers.py'],
+    ]
+    if args.candidate:
+        kernel = args.candidate.resolve(strict=True)
+        jobs += [[DAGU + 'test_macos27_hid.py', '--candidate', kernel],
+                 [HERE + 'test_display_abi.py', '--candidate', kernel]]
+        if args.final:
+            jobs += [[HERE + 'test_storage_abi.py', '--candidate', kernel],
+                     [HERE + 'check_final_kernel.py', '--wifi', '--read-only', kernel]]
+    out = DEVICE / 'out'
+    out.mkdir(exist_ok=True)
+    failed = []
+    with tempfile.TemporaryDirectory(prefix='host-', dir=out) as work:
+        env = dict(os.environ, ZIG=str(Path(zig).resolve()), TEMP=work, TMP=work, PYTHONUTF8='1',
+                   PYTHONDONTWRITEBYTECODE='1', ZIG_LOCAL_CACHE_DIR=str(Path(work) / 'local'),
+                   ZIG_GLOBAL_CACHE_DIR=str(Path(work) / 'global'))
+        for job in jobs:
+            print('==', *job, flush=True)
+            if subprocess.run([sys.executable, *job], cwd=DEVICE, env=env).returncode:
+                failed.append(job[0])
+    if failed:
+        raise SystemExit('FAILED: ' + ', '.join(failed))
+    print(f'PASS: {len(jobs)} host commands. No XNU build, boot or hardware test.')
+
+
+if __name__ == '__main__':
+    main()

@@ -225,7 +225,7 @@ root_match_volume_uuid = "84581E99-85BE-4957-AC53-2947E887B3E4"
 
 [os_overrides."macos-27.3-26C5035r".payload.runtime]
 # Host staging only. A seed is not a disk layout or a provisioned macOS Data volume.
-tool = "scripts/build-boot-runtime.py"
+tool = "device:scripts/dagu/macos27_runtime.py"
 target = "macos27"
 build = "26C5035r"
 gpu_addon = false
