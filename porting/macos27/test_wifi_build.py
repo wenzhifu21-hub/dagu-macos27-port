@@ -21,6 +21,7 @@ sys.path.insert(0, str(SCRIPTS))
 driver = runpy.run_path(str(SCRIPTS / 'dagu-wifi.py'))
 headers = runpy.run_path(str(WIFI / 'tests/kernel_network_headers.py'))
 supplicant = runpy.run_path(str(WIFI / 'macos27/build-supplicant.py'))
+addon = runpy.run_path(str(WIFI / 'macos27/build-addon.py'))
 MachO = runpy.run_path(str(SCRIPTS / 'dagu-gop-display.py'))['MachO']
 PROFILE = {'UNIXNU_XNU_TARGET': 'macosx', 'UNIXNU_XNU_ARCH': 'arm64e', 'UNIXNU_IOS_VERSION': '27.0'}
 
@@ -104,6 +105,73 @@ class WifiBuildTests(unittest.TestCase):
         (self.work / 'unexpected').touch()
         with self.assertRaisesRegex(SystemExit, 'unexpected staged files'):
             supplicant['verify'](self.work)
+
+    def test_optional_wifi_addon_is_separate_and_disabled(self):
+        # Substitute only the three Xcode tools. Exercise the real staging
+        # checks, arm64e deployment, binary codec and upstream addon reader.
+        root, out = self.work / 'ROOT', self.work / 'wifi-only.bin'
+        executable = (struct.pack('<8I', 0xfeedfacf, 0x100000c, 2, 2, 1, 24, 0, 0)
+                      + struct.pack('<6I', 0x32, 24, 1, 27 << 16, 0, 0))
+        daemon = supplicant['daemon']()
+        expected = [(supplicant['PROGRAM'], 0o755, executable),
+                    (supplicant['CONFIG'], 0o644, b'ap_scan=1\n'),
+                    (supplicant['PLIST'], 0o644, plistlib.dumps(daemon))]
+        for name, _, body in expected:
+            (root / name).parent.mkdir(parents=True, exist_ok=True)
+            (root / name).write_bytes(body)
+        symbols = '_wpa_driver_sheng_ops _nw_control_client_open _nw_control_client_exchange'
+        reader = runpy.run_path(str(DEVICE.parent / 'UniXNU/scripts/addon-add-dir.py'))['read']
+        process = addon['process']
+        with patch.object(subprocess, 'run', side_effect=subprocess.CalledProcessError(1, 'codesign')):
+            with self.assertRaises(subprocess.CalledProcessError):
+                process(root, out, True)
+            self.assertFalse(out.exists())
+        with patch.object(subprocess, 'run'), patch.object(subprocess, 'check_output', return_value=''):
+            with self.assertRaisesRegex(SystemExit, 'missing sheng backend symbol'):
+                process(root, out, True)
+            self.assertFalse(out.exists())
+        with patch.object(subprocess, 'run') as tool, \
+                patch.object(subprocess, 'check_output', return_value=symbols) as nm:
+            digest = process(root, out, True)
+            self.assertEqual([call.args[0][0] for call in tool.call_args_list], ['codesign', 'plutil'])
+            self.assertEqual(nm.call_args.args[0][:3], ['xcrun', 'nm', '-gU'])
+            self.assertEqual(reader(out), expected)
+            self.assertTrue(daemon['Disabled'])
+            self.assertFalse(daemon['RunAtLoad'])
+            self.assertEqual(digest, hashlib.sha256(out.read_bytes()).hexdigest())
+            self.assertEqual(digest, process(root, out, False))
+            with self.assertRaisesRegex(SystemExit, 'preserving existing'):
+                process(root, out, True)
+            out.write_bytes(b'X' + out.read_bytes()[1:])
+            with self.assertRaisesRegex(SystemExit, 'differs'):
+                process(root, out, False)
+            out.write_bytes(out.read_bytes() + b'extra')
+            with self.assertRaisesRegex(SystemExit, 'differs'):
+                process(root, out, False)
+
+    def test_optional_wifi_addon_rejects_unsafe_inputs(self):
+        root, out = self.work / 'ROOT', self.work / 'wifi-only.bin'
+        files = {key: root / supplicant[key] for key in ('PROGRAM', 'CONFIG', 'PLIST')}
+        for path in files.values():
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.touch()
+        files['CONFIG'].write_bytes(supplicant['SETTINGS'])
+        files['PLIST'].write_bytes(plistlib.dumps(supplicant['daemon']()))
+
+        def rejected(reason):
+            with self.assertRaisesRegex(SystemExit, reason):
+                addon['process'](root, out, True)
+            self.assertFalse(out.exists())
+
+        rejected('Mach-O')
+        files['PLIST'].write_bytes(plistlib.dumps(dict(supplicant['daemon'](), Disabled=False)))
+        rejected('launchd')
+        files['CONFIG'].write_bytes(b'network={}\n')
+        rejected('network configuration')
+        (root / 'firmware.bin').touch()
+        rejected('unexpected staged files')
+        files['PROGRAM'].unlink()
+        rejected('missing or linked')
 
     def test_profile_selection_and_partial_abi(self):
         tree, checkout = self.work / 'tree', self.work / 'checkout'
