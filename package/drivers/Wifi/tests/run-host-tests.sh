@@ -562,13 +562,13 @@ done
 
 echo "== wifi: the new runtime TUs type-check against Apple's own kernel headers"
 # DaguWifiStack.cpp and DaguWifiNet.cpp use ifnet, kern_ctl, kev, mbuf and OSMetaClass. There is no
-# honest hand-written stub for that surface. Check against the selected XNU
-# tree, or the actual macOS SDK when running outside a kernel build.
+# honest hand-written stub for that surface. A fetch-only build uses the
+# public SDK plus the pinned BSD headers. Never test against just the public SDK.
 XNU_FW=
 for CAND in "${DAGU_KERNEL_FRAMEWORK:-}" \
             "$REPO/out/dagu/macos-27.3-26C5035r/dagu_macos/tree/.cache/fakeroot/System/Library/Frameworks/Kernel.framework/Versions/A" \
             "$REPO/out/dagu/ipados-17.7.11-21H461/dagu/tree/.cache/fakeroot/System/Library/Frameworks/Kernel.framework/Versions/A" \
-            "$SDK/System/Library/Frameworks/Kernel.framework/Versions/A"; do
+            "${SDK:-}/System/Library/Frameworks/Kernel.framework/Versions/A"; do
     if [ -n "$CAND" ] && { [ -f "$CAND/PrivateHeaders/net/kpi_interface.h" ] || [ -f "$CAND/Headers/net/kpi_interface.h" ]; }; then
         XNU_FW=$CAND
         break
@@ -576,15 +576,27 @@ for CAND in "${DAGU_KERNEL_FRAMEWORK:-}" \
     if [ -n "${DAGU_KERNEL_FRAMEWORK:-}" ]; then fail "selected Kernel.framework lacks net/kpi_interface.h"; fi
 done
 [ -n "$XNU_FW" ] || fail "no Kernel.framework headers found: build the matching XNU headers first"
-echo "   using $XNU_FW"
+NETWORK_HEADERS=$(python3 "$WIFI/tests/kernel_network_headers.py" "$XNU_FW" "$OUT/network-headers") ||
+    fail "private BSD network headers missing or incompatible"
+echo "   using $XNU_FW with network headers from $NETWORK_HEADERS"
+# The host API check uses the macOS SDK's platform macros. Stage B separately
+# uses the kernel's arm64e iOS-platform compile record and XNU_TARGET_OS_OSX.
+NET_FLAGS="-target arm64-apple-darwin"
+ALLOW_NET_CTOR=1
+case "${UNIXNU_XNU_TARGET:-}:$XNU_FW:$NETWORK_HEADERS" in
+    macosx:*|:*macos-27.3-26C5035r*|:*"$OUT/network-headers")
+        NET_FLAGS="-target arm64e-apple-macos -DDAGU_WIFI_MACOS_IFNET_ONLY=1"
+        ALLOW_NET_CTOR=0
+        ;;
+esac
 for TU in DaguWifiStack DaguWifiNet; do
     # shellcheck disable=SC2086
     "$CXX" $SYSROOT_FLAG -Wall -Wextra -Werror -Wno-unused-parameter -std=c++11 \
-        -target arm64-apple-darwin -c -DKERNEL -DKERNEL_PRIVATE=1 -DPRIVATE=1 \
-        -I"$XNU_FW/PrivateHeaders" -I"$XNU_FW/Headers" \
+        $NET_FLAGS -c -DKERNEL -DKERNEL_PRIVATE=1 -DPRIVATE=1 \
+        -I"$NETWORK_HEADERS" -I"$XNU_FW/PrivateHeaders" -I"$XNU_FW/Headers" \
         -I"$REPO/package" -I"$REPO/package/core/Common" -I"$WIFI" \
         "$WIFI/$TU.cpp" -o "$OUT/$TU.kernel.o" || fail "$TU.cpp: kernel half does not compile (see above)"
-    if [ "$TU" != "DaguWifiNet" ]; then
+    if [ "$TU" != "DaguWifiNet" ] || [ "$ALLOW_NET_CTOR" = 0 ]; then
         if otool -l "$OUT/$TU.kernel.o" | grep -q '__mod_init_func'; then
             fail "$TU.kernel.o has a __mod_init_func section (static constructor)"
         fi
@@ -606,12 +618,12 @@ if [ -f "$ABI_INC/nw_abi.h" ]; then
     echo "== wifi: the same two TUs against the library's own ABI headers"
     for TU in DaguWifiStack DaguWifiNet; do
         "$CXX" $SYSROOT_FLAG -Wall -Wextra -Werror -Wno-unused-parameter -std=c++11 \
-            -target arm64-apple-darwin -c -DKERNEL -DKERNEL_PRIVATE=1 -DPRIVATE=1 \
-            -I"$XNU_FW/PrivateHeaders" -I"$XNU_FW/Headers" -I"$ABI_INC" \
+            $NET_FLAGS -c -DKERNEL -DKERNEL_PRIVATE=1 -DPRIVATE=1 \
+            -I"$NETWORK_HEADERS" -I"$XNU_FW/PrivateHeaders" -I"$XNU_FW/Headers" -I"$ABI_INC" \
             -I"$REPO/package" -I"$REPO/package/core/Common" -I"$WIFI" \
             "$WIFI/$TU.cpp" -o "$OUT/$TU.abio.o" ||
             fail "$TU.cpp: does not compile against the library's ABI headers"
-        if [ "$TU" != "DaguWifiNet" ]; then
+        if [ "$TU" != "DaguWifiNet" ] || [ "$ALLOW_NET_CTOR" = 0 ]; then
             otool -l "$OUT/$TU.abio.o" | grep -q '__mod_init_func' &&
                 fail "$TU.abio.o has a __mod_init_func section (static constructor)"
         fi

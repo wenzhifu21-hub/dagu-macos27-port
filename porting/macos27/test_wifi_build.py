@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import os
+import hashlib
 from pathlib import Path
 import runpy
 import subprocess
@@ -16,6 +17,7 @@ WIFI = DEVICE / 'package/drivers/Wifi'
 SCRIPTS = DEVICE / 'scripts/dagu'
 sys.path.insert(0, str(SCRIPTS))
 driver = runpy.run_path(str(SCRIPTS / 'dagu-wifi.py'))
+headers = runpy.run_path(str(WIFI / 'tests/kernel_network_headers.py'))
 MachO = runpy.run_path(str(SCRIPTS / 'dagu-gop-display.py'))['MachO']
 PROFILE = {'UNIXNU_XNU_TARGET': 'macosx', 'UNIXNU_XNU_ARCH': 'arm64e', 'UNIXNU_IOS_VERSION': '27.0'}
 
@@ -25,6 +27,33 @@ class WifiBuildTests(unittest.TestCase):
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
         self.work = Path(temporary.name)
+
+    def test_network_header_selection(self):
+        framework, fallback = self.work / 'Kernel.framework', self.work / 'overlay'
+        private = framework / 'PrivateHeaders'
+        source = self.work / 'xnu'
+        digest = hashlib.sha256()
+        # Synthetic content exercises selection only. A real build always uses
+        # the Apple revision digest from kernel_network_headers.py.
+        for name in sorted(headers['HEADERS']):
+            path = source / 'bsd' / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            data = name.encode() + b'\n'
+            path.write_bytes(data)
+            digest.update(name.encode() + b'\0' + hashlib.sha256(data).digest())
+        select = headers['select']
+        with self.assertRaisesRegex(SystemExit, 'public SDK alone'):
+            select(framework, fallback, [source])
+        self.assertFalse(fallback.exists())
+        with patch.dict(select.__globals__, SHA256=digest.hexdigest()):
+            self.assertEqual(select(framework, fallback, [source]), fallback)
+            self.assertTrue((fallback / 'sys/kern_control_private.h').is_file())
+            (source / 'bsd/sys/kpi_mbuf.h').write_bytes(b'drift')
+            with self.assertRaisesRegex(SystemExit, 'public SDK alone'):
+                select(framework, self.work / 'bad', [source])
+        framework.mkdir()
+        fallback.rename(private)
+        self.assertEqual(select(framework, fallback, []), private)
 
     def test_profile_selection_and_partial_abi(self):
         tree, checkout = self.work / 'tree', self.work / 'checkout'

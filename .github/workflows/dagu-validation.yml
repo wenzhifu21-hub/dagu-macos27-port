@@ -15,6 +15,8 @@ permissions:
 jobs:
   host:
     runs-on: macos-26
+    env:
+      UNIXNU_XNU_TARGET: macosx
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
