@@ -12,8 +12,8 @@ permissions:
 jobs:
   probes:
     if: "!contains(github.event.head_commit.message, '[media only]')"
-    runs-on: macos-26-intel
-    timeout-minutes: 16
+    runs-on: ${{ contains(github.event.head_commit.message, '[desktop]') && 'macos-26' || 'macos-26-intel' }}
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
         with:
@@ -45,6 +45,7 @@ jobs:
           python3 -m venv "$RUNNER_TEMP/dagu-verifier"
           "$RUNNER_TEMP/dagu-verifier/bin/python" -m pip install cryptography
           "$RUNNER_TEMP/dagu-verifier/bin/python" porting/macos27/test_recover_signed_root.py
+          "$RUNNER_TEMP/dagu-verifier/bin/python" package/drivers/UfsDisk/experimental/UsbStorage/tests/test_usb_storage.py
           "$RUNNER_TEMP/dagu-verifier/bin/python" package/drivers/UfsDisk/tests/test_mac_windows.py
           "$RUNNER_TEMP/dagu-verifier/bin/python" package/drivers/UfsDisk/experimental/test_usb_root.py
           "$RUNNER_TEMP/dagu-verifier/bin/python" package/drivers/UfsDisk/experimental/test_usb_bot.py
@@ -58,6 +59,7 @@ jobs:
     timeout-minutes: 210
     env:
       DAGU_UFS_READ_ONLY: "1"
+      DAGU_REQUIRE_USB_ROOT: ${{ contains(github.event.head_commit.message, '[usb root]') && '1' || '0' }}
     steps:
       - name: Checkout dagu device repo
         uses: actions/checkout@v4
@@ -319,6 +321,7 @@ jobs:
           if [[ -n "${DAGU_METAL_TREE:-}" ]]; then
             opts+=(--kernel-arg dagu-gpu-start=1 --kernel-arg dagu-metal=1 --kernel-arg gpu-addon=1)
           fi
+          if [[ "$DAGU_REQUIRE_USB_ROOT" = 1 ]]; then opts+=(--kernel-arg dagu-usb-root=1); fi
           python3 ./unixnu build kernel payload --init-data "${opts[@]}"
           python3 ../device/porting/macos27/check_final_kernel.py --wifi --read-only "$work/kernel/kernel.macho"
           python3 ../device/porting/macos27/test_storage_abi.py --candidate "$work/kernel/kernel.macho"
