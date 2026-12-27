@@ -58,7 +58,11 @@ extern "C" void dagu_accelerator_set_new_user_client(DaguNewUserClientFn fn)
 	gNewUserClient = fn;
 }
 
+#if defined(DAGU_MACOS27_ACCELERATOR)
+class AGXAccelerator : public IOAccelerator {
+#else
 class AGXAccelerator : public IOAcceleratorES {
+#endif
 	OSDeclareDefaultStructors(AGXAccelerator)
 public:
 	bool start(IOService *provider) override;
@@ -69,7 +73,11 @@ public:
 	OSObject *copyProperty(const char *key) const override;
 };
 
+#if defined(DAGU_MACOS27_ACCELERATOR)
+OSDefineMetaClassAndStructors(AGXAccelerator, IOAccelerator)
+#else
 OSDefineMetaClassAndStructors(AGXAccelerator, IOAcceleratorES)
+#endif
 
 /*
  * 由 IOKit 按 personality 实例化时调用（见 A650Accelerator.cpp 的 addAcceleratorPersonality）。

@@ -1708,13 +1708,20 @@ Result PublishAccelerator(GpuDevice *device)
      * 它的类名就是 `IOAcceleratorES`，Metal 的发现流程（IOServiceMatching("IOAcceleratorES")
      * → 读 MetalPluginName）才能看到我们。alloc 失败就只是少一个服务，不影响现有链路。 */
     {
-        const OSReturn kr = OSKextLoadKextWithIdentifier("com.apple.iokit.IOGPUFamily");
-        const OSSymbol *sym = OSSymbol::withCStringNoCopy("IOAcceleratorES");
+#if defined(DAGU_MACOS27_ACCELERATOR)
+        const CHAR8 *family = "com.apple.iokit.IOGraphicsFamily";
+        const CHAR8 *base = "IOAccelerator";
+#else
+        const CHAR8 *family = "com.apple.iokit.IOGPUFamily";
+        const CHAR8 *base = "IOAcceleratorES";
+#endif
+        const OSReturn kr = OSKextLoadKextWithIdentifier(family);
+        const OSSymbol *sym = OSSymbol::withCStringNoCopy(base);
         const OSMetaClass *mc = sym ? OSMetaClass::getMetaClassWithName(sym) : nullptr;
         const unsigned size = mc ? mc->getClassSize() : 0u;
         LOG_DEBUG(TAG_GPU, GPU_PROBE,
-            "IOGPUFamily load=0x%x IOAcceleratorES metaclass=%p classSize=%u (expect 136)\n",
-            (UINT32)kr, (const void *)mc, size);
+            "%s load=0x%x %s metaclass=%p classSize=%u (expect 136)\n",
+            family, (UINT32)kr, base, (const void *)mc, size);
 
         /* 防御性检查（对照参考机 J716fGpuProbe.cpp:1159-1178）：kext 没装成功，或父元类
          * 尺寸不是预期的 136，就不在错误的父类上发布 AGXAccelerator——少一个服务，
@@ -1722,8 +1729,8 @@ Result PublishAccelerator(GpuDevice *device)
         const BOOL parentOk = (kr == kOSReturnSuccess && mc != nullptr && mc->getClassSize() == 136);
         if (!parentOk) {
             LOG_ERROR(TAG_GPU, GPU_PROBE,
-                "AGXAccelerator skipped: IOGPUFamily load=0x%x metaclass=%p classSize=%u (expect 136)\n",
-                (UINT32)kr, (const void *)mc, size);
+                "AGXAccelerator skipped: %s load=0x%x metaclass=%p classSize=%u (expect 136)\n",
+                family, (UINT32)kr, (const void *)mc, size);
         }
 
         /* 真继承路径：AGXAccelerator 由 scripts/dagu/dagu-gpu-accelerator.py 预编译成
@@ -1744,7 +1751,7 @@ Result PublishAccelerator(GpuDevice *device)
                 agx->registerService();
                 gAgxService = agx;
                 LOG_DEBUG(TAG_GPU, GPU_PROBE,
-                    "=== published AGXAccelerator (real IOAcceleratorES subclass) ===\n");
+                    "published AGXAccelerator (%s subclass)\n", base);
 
                 /* 一次性判据：用**与 Metal 相同的匹配字典**查一次注册表，确认我们的实例
                  * 会被 IOServiceMatching("IOAcceleratorES") 命中。这样即使本轮没有进程

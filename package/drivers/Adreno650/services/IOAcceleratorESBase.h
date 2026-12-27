@@ -25,6 +25,14 @@
 
 #include <IOKit/IOService.h>
 
+#if defined(DAGU_MACOS27_ACCELERATOR)
+// 26C5035r exports IOAccelerator in IOGraphicsFamily. The iPadOS class is absent.
+class IOAccelerator : public IOService {
+	OSDeclareAbstractStructors(IOAccelerator)
+};
+static_assert(sizeof(IOService) == 136 && sizeof(IOAccelerator) == 136,
+    "26C5035r IOAccelerator base extent changed");
+#else
 class IOAcceleratorES : public IOService {
 	OSDeclareAbstractStructors(IOAcceleratorES)
 };
@@ -33,3 +41,4 @@ class IOAcceleratorES : public IOService {
  * getMetaClass 外没有操作级覆盖（见 ABI 审计的 "operational_overrides": []）。 */
 static_assert(sizeof(IOService) == 136 && sizeof(IOAcceleratorES) == 136,
     "IOAcceleratorES base must keep the audited 136-byte IOService layout");
+#endif

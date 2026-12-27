@@ -15,12 +15,20 @@ $(_A650_GMU_C): $(wildcard $(DEVICE)/package/drivers/Adreno650/firmware/*)
 	@$(DAGU_CC) --device "$(DEVICE)" gen-a650-fw --out-gmu "$(_A650_GMU_C)" --out-zap "$(_A650_ZAP_CPP)"
 $(_A650_ZAP_CPP): $(_A650_GMU_C) ; @true
 
+ifeq ($(UNIXNU_XNU_TARGET),macosx)
+DEFINES += DAGU_MACOS27_ACCELERATOR=1
+_A650_BIND_O := $(OBJ_ROOT)/Adreno650/accel-code.o $(OBJ_ROOT)/Adreno650/accel-addresses.o
+_A650_ABI := $(TREE)/scripts/data/ioaccelerator-base-abi-26C5035r.json
+$(_A650_BIND_O): $(_A650_ABI) $(DEVICE)/scripts/dagu/macos27_accelerator.py $(DEVICE)/scripts/dagu/macos27_display.py
+	@$(PYTHON) "$(DEVICE)/scripts/dagu/macos27_accelerator.py" --plan "$<" --out "$@"
+else
 $(_A650_BIND_O): $(DEVICE)/package/drivers/Adreno650/docs/ioaccelerator-base-abi.json
 	@echo "  AS    [Adreno650] accelerator-bindings.o"
 	@$(DAGU_CC) --device "$(DEVICE)" gen-aliases --json "$<" --out "$@" \
 		--map __ZN15IOAcceleratorESC2EPK11OSMetaClass="protected_compatible_constructor_aliases[0]" \
 		--map __ZN15IOAcceleratorESD2Ev="nondeleting_destructor" \
 		--map __ZN15IOAcceleratorES10gMetaClassE="metaclass"
+endif
 
 SRCS := \
 	kernel/GpuDevice.cpp kernel/GpuPlatformData.cpp \
