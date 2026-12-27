@@ -1,17 +1,16 @@
 /* SPDX-License-Identifier: BSD-2-Clause-Patent */
 /* package/UfsDisk/iokit/UfsWholeDiskDevice.h
  *
- * The one and only block device the single-container board publishes: `disk0`, the 47.00 GiB RW
- * region of the `unixnu` partition, seen by Apple's IOStorageFamily as a 512-byte-sector whole disk.
+ * One 512-byte-sector disk per signed window on macOS. The iPadOS profile
+ * publishes one 47 GiB whole disk instead.
  *
  * Layer D of package/UfsDisk (see ../ARCHITECTURE.md). Everything the class does on the data path
  * is delegated to the zero-IOKit engine contract (include/UfsEngineContract.h), so this file is the
  * only place where an IOStorageFamily virtual is answered.
  *
- * ABI note (measured, not assumed): compiled with TARGET_OS_OSX=0 the pinned IOBlockStorageDevice
- * has 190 vtable slots, with reportMediaState at 179 and doAsyncReadWrite at 184. The build script
- * (scripts/dagu/dagu-ufs-disk.py) prepends the iPhoneOS SDK's TargetConditionals.h to force that,
- * exactly like scripts/dagu/dagu-ufs-native.py does for the legacy driver.
+ * The pinned IOBlockStorageDevice layout is target-specific. In 26C5035r
+ * reportMediaState and doAsyncReadWrite occupy slots 285 and 291. For iPadOS
+ * 17.7.11 the corresponding measured indices are 179 and 184.
  */
 #ifndef DAGU_UFSDISK_WHOLE_DISK_DEVICE_H
 #define DAGU_UFSDISK_WHOLE_DISK_DEVICE_H

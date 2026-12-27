@@ -1,9 +1,10 @@
 /* SPDX-License-Identifier: BSD-2-Clause-Patent */
 /* package/UfsDisk/iokit/UfsBootstrap.cpp
  *
- * `native_source_storage_start()`: the single entry point that turns the `unixnu` partition into one
- * `disk0` during early kernel init (called from bsd/kern/bsd_init.c right after vfsinit()
- * by patches/xnu/dagu-single-apfs-mount.patch, the same hook the legacy driver used).
+ * `native_source_storage_start()` publishes storage during early kernel init.
+ * macOS verifies all three signed policies and publishes their original disks,
+ * with a separate NativeRamBlock Data seed. The single-container sequence
+ * below applies only to the iPadOS profile.
  *
  * Why by hand instead of a matching personality: the C++ class initializers that register our
  * IOBlockStorageDevice subclass live in __DATA,__mod_init_func, and those run before
@@ -111,8 +112,7 @@ VOID setLastError(const CHAR8 *reason)
     strlcpy(gLastError, reason && reason[0] ? reason : "unspecified", sizeof(gLastError));
 }
 
-/* Publish the single whole disk under the platform expert, the way a kext-attached storage device
- * would be. Keeps the reference: exactly one UfsWholeDiskDevice may ever exist on this board. */
+/* Keep each published whole-disk object alive under the platform expert. */
 #if DAGU_MACOS_VERIFIED_ROOT
 BOOL publishRootWindows(const dagu_ufsdisk::MacLayout &layout)
 {
@@ -326,8 +326,7 @@ extern "C" VOID native_source_storage_start(VOID)
 
     if (!dagu_ufsdisk::partitionScanAndValidate(&gGeometry, &why)) {
         setLastError(why);
-        /* Rejected geometry is a build/image problem (for example an inner partition still at the
-         * old SHNGROOT offset instead of 512-byte LBA 40). Say so and touch nothing. */
+        /* A mismatch between the selected profile and partition format is fatal to storage. */
         LOG_ERROR(TAG_UFS, UFS_CORE, "geometry rejected: %s\n", why ? why : "?");
         LOG_ERROR(TAG_UFS, UFS_CORE, "  unixnu first4k=%llu blocks4k=%llu disk0 blocks4k=%llu "
                                      "inner apfs@%llu +%llu\n",

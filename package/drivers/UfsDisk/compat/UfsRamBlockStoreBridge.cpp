@@ -10,6 +10,9 @@
  * `-Wl,-force_load,libUfsDisk.a` fails to link the moment NativeRamBlock.o is a member and nothing
  * defines them (measured: 7 undefined symbols from NativeRamBlock::attachStore/directReadWrite).
  *
+ * macOS uses the VerifiedRoot directory and a separate bounded persistence window, disabled
+ * by default. The remainder of this description covers only the iPadOS configuration.
+ *
  * In the single-container board the RAM disk exists for exactly one reason - the UEFI payload's
  * `gpu-addon` / `_SysHook` archive, which NativeRamBlock hands to bsd/kern/kern_exec.c - and the
  * 32 GiB Data shadow disk that used the store is gone: /private/var is a real APFS volume of the

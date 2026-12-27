@@ -259,6 +259,9 @@ def main():
     record["_storage_flags"] = target_flags(out, record["arguments"])
     record["_storage_flags"].append(f"-DDAGU_UFS_READ_ONLY={int(read_only)}")
     verified = os.environ.get("UNIXNU_XNU_TARGET") == "macosx"
+    if not verified and any(arg in ("-DXNU_TARGET_OS_OSX", "-DXNU_TARGET_OS_OSX=1")
+                            for arg in record["arguments"]):
+        raise SystemExit("macOS UFS requires UNIXNU_XNU_TARGET=macosx and VerifiedRoot")
     root = tree / "build/dagu/obj/VerifiedRoot"
     if verified:
         if os.environ.get("UNIXNU_DATA_GIB", "").strip() not in ("", "16"):
