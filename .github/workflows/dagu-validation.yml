@@ -15,7 +15,7 @@ permissions:
 
 jobs:
   host:
-    runs-on: macos-26-intel
+    runs-on: macos-26
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
@@ -29,10 +29,21 @@ jobs:
           path: UniXNU
           submodules: recursive
           persist-credentials: false
+      - name: Resolve the pinned SM8250 platform kit
+        working-directory: UniXNU
+        run: |
+          opts=(-D ../device --config ../device/unixnu.gha.toml --os macos-27)
+          python3 ./unixnu defconfig dagu_macos_defconfig "${opts[@]}"
+          python3 ./unixnu fetch "${opts[@]}"
       - name: Run Mach-O checks and all board host suites
         working-directory: device
         run: |
-          export PATH="$(brew --prefix llvm@20)/bin:$PATH"
+          # Use the system Xcode clang and its macOS sanitizer runtimes.
+          llvm_bin="$(brew --prefix llvm@20)/bin"
+          if ! test -x "$llvm_bin/llvm-objcopy"; then llvm_bin="$(brew --prefix llvm)/bin"; fi
+          export PATH="$PATH:$llvm_bin"
+          xcrun clang --version
+          uname -m
           bash scripts/check-device.sh
 
   wifi:
