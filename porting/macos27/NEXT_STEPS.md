@@ -1,15 +1,31 @@
-# macOS 27.3 移植下一步（M1 → M2）
+# 双系统与真机验收
 
-当前阶段：只是差异审计。以下按顺序做；箭头前必须确认前一步完成。
+## 当前边界
 
-1. [ ] 把 pipa 的 macOS 27.3 profile 处理为 dagu 可选 profile 草稿：macos-27.3-26C5035r -> configs/dagu_macos_defconfig（先放 `porting/macos27/drafts/`，不接 build）。
-2. [ ] 逐项映射 8 个值不同的共享配置（见 CONFIG_DELTA.md），先别碰 `CONFIG_XNU_DAGU_SINGLE_APFS` / owner chain 旧路径。
-3. [ ] 对照 pipa 的 `patches/xnu-12377` 与 dagu 的 `patches/xnu` 结构，建立共同的 xnu-12377 arm64e patch 队列；(blocker: 需要 pipa 的 XNU 12377 源码和 IPSW，当前机器没有)。
-4. [ ] 用 dagu 的 UEFI / DarwinBoot 构建链验证单模块 host tests / `check-device.sh`。
-5. [ ] 第一次只做 `fastboot boot` 临时启动测试，不 `flash boot_b`；失败就回 Android。
+选用独立的 `unixnu` 分区，保留 Android。当前目标机的主 GPT 检查显示没有这个分区，也没有连续未分配空间。Android 文件系统里显示的剩余容量属于现有加密 F2FS，不能把它作为空白扇区使用。直接截断或缩小 GPT 条目会损坏数据。现有备份未覆盖完整用户数据、super 和备 GPT，恢复过程也未演练。
 
-## 硬阻塞
+没有设备写入、调整分区、切换槽位、重启或临时启动授权。本仓的检查脚本不执行这些操作。仅向内存加载引导镜像也不能保证整个固件及驱动链不落盘。镜像打包成功本身不能证明 ABL 会接受它。
 
-- macOS 27.3 IPSW 26C5035r 约数 GB，尚未下载；需要 macOS/Xcode 或相应 Linux 工具链。
-- UniXNU 官方框架 + pipa 的 xnu-12377 patches 还没拉进本地依赖目录。
-- 目前没有修改 dagu 的 board.toml 或 defconfig；必须在完成配置映射后才建立第一个可构建 commit。
+## 建议的独立存储布局
+
+布局中的地址都相对未来的专用分区。驱动只接受 LUN 0 上通过 GPT 检查的 48 GiB `unixnu`。禁止借用其他机型的绝对 LBA。当前方案不提供改分区命令。
+
+| 区域 | 约束 |
+|---|---|
+| 目录 | 第一个 4 KiB 块，SHNGROOT v2，6 项，带目录摘要 |
+| 只读镜像 | 从相对 1 MiB 开始，OS、SystemOS、App 原始整盘，按 1 MiB 对齐 |
+| 策略 | OS.vroot、SystemOS.vroot、App.vroot 各含完整 544 字节签名头和逐块摘要。内核内置公钥及三个原始卷的摘要、UUID |
+| 间隔 | 所有根盘对象结束后到 Data 至少留 4 MiB |
+| 持久化区域 | 16 GiB 数据页、128 页位图、1 页头，共 4,194,433 个 4 KiB 块，结束于相对 47 GiB |
+| 末尾 | 保留 1 GiB。macOS 分支禁用 UFS 日志窗口 |
+
+默认不打开持久化区域。启动所需的 Data 由本次安装专属的 PackedRAMDisk 提供。它绑定内核里的 Data UUID。替换 seed 要求重新构建内核和配套启动文件，不能把不同构建的文件拼在一起。诊断版可在独立构建树中使用 `DAGU_UFS_READ_ONLY=1`，其保证范围限于 dagu UFS 驱动。首次启动前仍需审查其余固件和日志路径。
+
+## 验收顺序
+
+1. 确认宿主回归、含显示和真实网络库的最终预链接、成品符号和类检查、根盘签名逐块验证、Data 的内核绑定、启动盘解压回读均通过。需要同一次构建的镜像和摘要。
+2. 先确认私有交付渠道。公开仓库和现有工作流仅保留源码与文本诊断。安装密钥、系统、固件、Data 和设备备份都应留在受控环境。不要把工作流临时密钥当作可恢复安装密钥。
+3. 实机存储方案必须单独确认。先完成可验证的数据备份、主备分区表一致性检查、Android 恢复流程和救援通道验证。只在明确批准后考虑预留专用空间。保留现有可正常启动的 Android 槽。
+4. 另行确认临时引导后，先验证 ABL 向 UEFI 传递的 DTB 与实际 initrd 范围。原厂 Android 使用 v3 头，dagu UEFI 方案使用 v1。若仍看到旧 DTB 内的固定 initrd 地址，停止并检查加载器。确认串口或 USB 日志和恢复路径。
+5. 检查 DarwinBoot 实际选择的物理窗口。当前只声明 `[0xc0000000, 0x280000000)`。6 GiB 窗口起点应落在 `0xc0000000` 至 `0x100000000` 之间，且排除固件保留区。仅配置下限不能证明上界。确认原厂完整 RAM 表前不扩展到 12 GB。
+6. 按顺序记录控制台、八核启动和时钟、三卷校验与挂载、可写 Data、launchd、WindowServer、桌面和基础输入。再检查 GPU、音频、视频、USB、Wi-Fi、蓝牙、触控笔、传感器、充电、温控、休眠、重启和 Android 回切。每项都应有独立的真机结果。

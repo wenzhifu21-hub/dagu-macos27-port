@@ -1,3 +1,5 @@
+> 历史记录，保留当时的错误和判断。当前配置与验证结果请看 [移植进度](README.md)。
+
 # dagu macOS 27.3 — macOS kernel.archives 阻塞清单
 
 状态：**未解决**。目前 `[os_overrides."macos-27.3-26C5035r"]` 没有 `kernel.archives` / `components.include` / `kernel.embedded_components`，所以会继承 iPadOS 17 的值。我们打开了 `CONFIG_XNU_BUILD_ARCHIVES=y`（官方 macOS 27.3 文档要求），`unixnu/kernel.py:build_archives()` 就会真的执行那些 iPadOS 17 配方，所以这不是“无害继承”。

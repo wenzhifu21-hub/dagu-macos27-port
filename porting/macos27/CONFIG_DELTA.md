@@ -1,3 +1,5 @@
+> 历史记录，保留当时的错误和判断。当前配置与验证结果请看 [移植进度](README.md)。
+
 # dagu macOS 27.3 与 pipa macOS 27.3 的 defconfig 差异
 
 - pipa 参考：`DevEslam1/UniXNU-pipa-macos27` @ `5b8a73fbfd2b` 的 `configs/pipa_macos_defconfig`（56 个键）

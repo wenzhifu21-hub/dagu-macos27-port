@@ -1,3 +1,5 @@
+> 历史记录，保留当时的错误和判断。当前配置与验证结果请看 [移植进度](README.md)。
+
 # dagu macOS 27.3 — Stage 3：single-APFS 存储补丁 xnu-12377 rebase（静态）
 
 在 192-patch Stage-2 树上，将 `patches/xnu/dagu-single-apfs-mount.patch` 的 3 个文件、`kern_exec.c` 两个 reject 和 macOS 新 owner Data 路径重新对齐。结果作为 `patches/xnu-12377/dagu-macos27-storage-stage3.patch` 追加到 `storage-series`。

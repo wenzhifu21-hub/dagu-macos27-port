@@ -1,3 +1,5 @@
+> 历史记录，保留当时的错误和判断。当前配置与验证结果请看 [移植进度](README.md)。
+
 # dagu macOS 27.3 — GitHub Actions build loop (2026-12-26)
 
 Private repo: `wenzhifu21-hub/dagu-macos27-port`（token 通过 git credential 使用，不写进仓库）。

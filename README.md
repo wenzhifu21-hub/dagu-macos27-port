@@ -1,3 +1,15 @@
+# dagu 上的 macOS 27.3 移植实验
+
+目标机型为小米平板 5 Pro 12.4，`dagu` / `22081281AC`，配置 12 GB + 512 GB。目标系统为 `26C5035r`。本分支保留 Android 双系统方向，目前没有真机启动证据，不能作为安装包使用。
+
+- [macOS 构建记录与验证方法](porting/macos27/README.md)
+- [双系统存储约束与真机验收顺序](porting/macos27/NEXT_STEPS.md)
+- [构建记录](https://github.com/wenzhifu21-hub/dagu-macos27-port/actions?query=branch%3Acodex%2Fdagu-26c5035r)
+
+**下面是上游 dagu 的 iPadOS 17 文档。** 其中的硬件进度、镜像制作和安装命令仅适用于原项目，不适用于本分支的 macOS 实验。切勿把任一 macOS 测试文件写入 Android 的 `userdata`、`boot` 或 `vendor_boot`。
+
+---
+
 <div align="center">
 
 # UniXNU-dagu

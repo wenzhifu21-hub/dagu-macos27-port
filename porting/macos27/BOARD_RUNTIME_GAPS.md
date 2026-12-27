@@ -1,3 +1,5 @@
+> 历史记录，保留当时的错误和判断。当前配置与验证结果请看 [移植进度](README.md)。
+
 # dagu macOS 27.3 — Stage 2 后剩余 board/runtime 缺口
 
 > 更新：single-APFS 的 193-patch 静态 rebase 已在 Stage 3 落地（见 `STORAGE_REBASE.md`），但仍未编译/未验证；本节剩余 runtime 缺口仍有效。

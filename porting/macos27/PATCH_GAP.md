@@ -1,3 +1,5 @@
+> 历史记录，保留当时的错误和判断。当前配置与验证结果请看 [移植进度](README.md)。
+
 # XNU patch gap（macOS 27.3 vs dagu 当前 iPadOS 17.7.11）
 
 - pipa 参考仓：`patches/xnu-12377/`，14 个 patch + series，目标是 xnu-12377.121.6 (macOS 27.3 / arm64e)。
