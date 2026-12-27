@@ -109,6 +109,7 @@ int fps(DaguDispFpsTracker *tracker, UINT64 now) {
     suite('display', registry, compile_unit(DISPLAY / 'tests/test_dagu_disp_fps_tracker.cpp',
           'c++20', [DISPLAY, COMMON], '-DHW_MONITOR_HOST_TEST', '-Wdeprecated-enum-compare-conditional'))
     touch_includes = [PKG, COMMON, COMMON / 'mmio', QCOM / 'geni', QCOM, TOUCH]
+    suite('mac_pointer', compile_unit(TOUCH / 'tests/mac_pointer_test.cpp', 'c++17', touch_includes))
     sources = [TOUCH / 'Hx83121.c', QCOM / 'geni/QcomGeniSe.c', QCOM / 'geni/QcomGeniSpi.c']
     touch = [compile_unit(src, 'c11', touch_includes, '-ffreestanding') for src in sources]
     suite('touch', *touch, compile_unit(TOUCH / 'tests/touch_test.cpp', 'c++20', touch_includes))
@@ -136,7 +137,7 @@ int fps(DaguDispFpsTracker *tracker, UINT64 now) {
                           f'#include "package/drivers/Sensors/tests/sensors_{name}_test.cpp"\n',
                           encoding='ascii')
         suite(source.stem, compile_unit(source, 'c++17', includes, *opts), registry, *debug)
-    print('PASS: Windows logic tests (Display, Touch, 11 Sensors suites). No sanitizers or IOKit runtime.')
+    print('PASS: Windows logic tests (Display, macOS pointer, Touch, 11 Sensors suites). No sanitizers or IOKit runtime.')
 
 
 if __name__ == '__main__':

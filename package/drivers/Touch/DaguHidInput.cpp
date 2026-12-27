@@ -1,17 +1,10 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 // The dagu touch screen's owned HID device (Xiaomi Pad 5 Pro 12.4, SM8250-AC).
-// On macOS 27.3 the first contact drives an absolute mouse, as on pipa.
+// On macOS 27.3 the first contact drives an absolute mouse, with optional two-finger wheel input.
 // Only iPadOS uses the ten-finger report and SpringBoard edge handling below.
 // Started by DaguTouchProbe.cpp after `dagu-touch=1`; frames arrive from DaguTouchRuntime.cpp through
 // dagu_hid_touch_send(). Layout follows the reference touch stack (SM8250_UniXNU-tb371fc ShengHidInput/
-// NativeHidInput.cpp) with the arm64e vtable patch removed: this build has no pointer authentication, so an
-// ordinary IOHIDDevice subclass registers with its own metaclass and answers the generic event personality.
-//
-// This is a digitizer-only device: a touch screen is a separate service from a keyboard, and backboardd
-// classifies it by primary usage page/usage (Digitizer / Touch Screen) plus the Built-In flag, which a
-// keyboard-first descriptor could not provide. The device attaches to the first IOHIDResource, so
-// IOHIDEventDriver (com.apple.iokit.IOHIDEventDriver, loaded by the probe) drives it exactly as it drives
-// a platform digitizer.
+// NativeHidInput.cpp). The generated IOHIDDevice declaration follows the selected kernel ABI.
 /* A kernel TU: IOKit/XNU headers first (they define BOOL/boolean_t and their own width types), then the
  * project headers, which reuse those names. */
 #include <IOKit/IOService.h>
@@ -31,6 +24,10 @@
 #include "Hx83121.h"
 #include "DaguHidInput.h"
 #include "DaguHidReport.h"
+#if defined(DAGU_MACOS27_HID)
+#include <pexpert/pexpert.h>
+#include "DaguMacPointer.h"
+#endif
 #include "DaguButtonsCore.h"
 #include "Display/DaguHidStage.h"
 
@@ -38,14 +35,12 @@ namespace {
 
 #if defined(DAGU_MACOS27_HID)
 constexpr UINT32 kFingers = 1u;
-constexpr UINT32 kReportBytes = DAGU_MOUSE_HID_REPORT_BYTES;
-constexpr auto packReport = dagu_hid_mouse_pack;
 #else
 constexpr UINT32 kFingers = DAGU_TOUCH_HID_FINGERS;
 constexpr UINT32 kReportBytes = DAGU_TOUCH_HID_REPORT_BYTES;
 constexpr auto packReport = dagu_hid_touch_pack;
 #endif
-constexpr UINT32 kReportId = DAGU_TOUCH_HID_REPORT_ID;  // input reports: 10 fingers + contact count
+constexpr UINT32 kReportId = DAGU_TOUCH_HID_REPORT_ID;
 /* Report 2: the Consumer collection's four one-bit buttons (Menu, Power, Volume+, Volume-). */
 constexpr UINT32 kConsumerReportId = 2u;
 
@@ -94,7 +89,10 @@ const UINT8 kTouchDescriptor[] = {
     0x05, 0x09, 0x09, 0x01, 0x15, 0x00, 0x25, 0x01, 0x75, 0x01, 0x95, 0x01, 0x81, 0x02,
     0x75, 0x07, 0x95, 0x01, 0x81, 0x03,
     0x05, 0x01, 0x09, 0x30, 0x09, 0x31, 0x15, 0x00, 0x26, 0xff, 0x7f, 0x35, 0x00,
-    0x46, 0xff, 0x7f, 0x75, 0x10, 0x95, 0x02, 0x81, 0x02, 0xc0, 0xc0
+    0x46, 0xff, 0x7f, 0x75, 0x10, 0x95, 0x02, 0x81, 0x02,
+    /* Report 4: signed relative wheel, emitted only with dagu-touch-scroll=1. */
+    0x85, 0x04, 0x09, 0x38, 0x15, 0x81, 0x25, 0x7f, 0x35, 0x00, 0x45, 0x00,
+    0x75, 0x08, 0x95, 0x01, 0x81, 0x06, 0xc0, 0xc0
 #else
     /* Digitizer / Touch Screen collection (Report ID 3, 10 fingers) */
     0x05, 0x0d, 0x09, 0x04, 0xa1, 0x01, 0x85, 0x03,
@@ -108,7 +106,9 @@ const UINT8 kTouchDescriptor[] = {
 /* Last COMMITTED report state (zero init: id 0 = no finger). A failed submit leaves it untouched so the next
  * frame regenerates the same tip-ups instead of silently losing them. Slots are indexed by report slot; the
  * contact identifiers themselves (1..10) only travel as byte values, and 0 is reserved for empty slots. */
+#if !defined(DAGU_MACOS27_HID)
 DaguHidTouchState gTouchState;
+#endif
 volatile UINT32 gReports;
 volatile UINT32 gReportErrors;
 volatile UINT32 gTipUps;
@@ -261,7 +261,12 @@ class DaguHidInput : public IOHIDDevice {
 
 private:
     IOWorkLoop *inputLoop = nullptr;
-#if !defined(DAGU_MACOS27_HID)
+#if defined(DAGU_MACOS27_HID)
+    DaguMacPointerState pointer = {};
+    // Apple's 26C5035r absolute mouse maps Y=0 to the bottom on pipa. Verify on dagu.
+    bool flipY = true;
+    bool twoFingerScroll = false;
+#else
     bool eventDriverSeen = false;
 #endif
 
@@ -288,6 +293,33 @@ private:
     /* Runs on inputLoop's gate (matching NativeHidInput.cpp). The report is built and submitted first; the
      * committed state only moves when submitReport() succeeded. On failure the old state survives, so the
      * next frame (or dagu_hid_touch_release_all) regenerates the very same tip-ups. */
+#if defined(DAGU_MACOS27_HID)
+    INT32 touchSendLocked(const HxTouchFrame *frame, bool cancel = false)
+    {
+        if (!frame) return kIOReturnBadArgument;
+        if (!readyForReports()) return kIOReturnNotReady;
+        for (UINT32 pass = 0; pass < 2u; ++pass) {
+            DaguMacPointerStep step;
+            dagu_mac_pointer_step(pointer, *frame, flipY, twoFingerScroll, cancel, step);
+            if (step.length) {
+                IOBufferMemoryDescriptor *buffer = IOBufferMemoryDescriptor::withBytes(
+                    step.bytes, step.length, kIODirectionNone);
+                const IOReturn result = buffer ? submitReport(buffer) : kIOReturnNoMemory;
+                OSSafeReleaseNULL(buffer);
+                if (result != kIOReturnSuccess) {
+                    gReportErrors = gReportErrors + 1u;
+                    return (INT32)result;
+                }
+                if (pointer.mouse.count && !pointer.pending && !step.next.mouse.count)
+                    gTipUps = gTipUps + 1u;
+                gReports = gReports + 1u;
+            }
+            pointer = step.next;
+            if (!step.again) return kIOReturnSuccess;
+        }
+        return kIOReturnError;
+    }
+#else
     INT32 touchSendLocked(const HxTouchFrame *frame)
     {
         if (frame == nullptr) return kIOReturnBadArgument;
@@ -316,6 +348,7 @@ private:
         }
         return (INT32)result;
     }
+#endif
 
     /* Runs on inputLoop's gate. Lift every finger the event driver last saw down with one explicit all-up
      * report (each at its last reported position), then clear the committed state. A failure keeps the state
@@ -323,7 +356,11 @@ private:
     INT32 releaseLocked()
     {
         HxTouchFrame empty = {};                // count 0, every slot down 0
+#if defined(DAGU_MACOS27_HID)
+        return touchSendLocked(&empty, true);
+#else
         return touchSendLocked(&empty);
+#endif
     }
 
     static IOReturn releaseAction(OSObject *owner, VOID *, VOID *, VOID *, VOID *)
@@ -425,7 +462,13 @@ public:
          * entitlement), and mark it a built-in display-integrated digitizer. */
         if (!setProperty("HIDDefaultBehavior", true)) return false;
         setProperty("Built-In", true);
-#if !defined(DAGU_MACOS27_HID)
+#if defined(DAGU_MACOS27_HID)
+        UINT32 arg = 0;
+        if (PE_parse_boot_argn("dagu-touch-flipy", &arg, sizeof arg)) flipY = arg != 0;
+        twoFingerScroll = PE_parse_boot_argn("dagu-touch-scroll", &arg, sizeof arg) && arg == 1;
+        LOG_INFO(TAG_TOUCH, TOUCH_HID, "absolute pointer flipY=%u two-finger wheel=%u\n",
+                 (UINT32)flipY, (UINT32)twoFingerScroll);
+#else
         setProperty("DisplayIntegrated", true);
         /* IOHIDEventDriver (setDigitizerProperties) reads DigitizerCollectionDispatch up the service plane and
          * then sends each report's fingers as one digitizer collection with a child per finger. Without it a
