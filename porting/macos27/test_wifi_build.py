@@ -1,0 +1,113 @@
+"""Wi-Fi profile, network symbol and arm64e compile checks. Uses clang/ar or ZIG."""
+from __future__ import annotations
+
+import os
+from pathlib import Path
+import runpy
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+
+DEVICE = Path(__file__).resolve().parents[2]
+WIFI = DEVICE / 'package/drivers/Wifi'
+SCRIPTS = DEVICE / 'scripts/dagu'
+sys.path.insert(0, str(SCRIPTS))
+driver = runpy.run_path(str(SCRIPTS / 'dagu-wifi.py'))
+MachO = runpy.run_path(str(SCRIPTS / 'dagu-gop-display.py'))['MachO']
+PROFILE = {'UNIXNU_XNU_TARGET': 'macosx', 'UNIXNU_XNU_ARCH': 'arm64e', 'UNIXNU_IOS_VERSION': '27.0'}
+
+
+class WifiBuildTests(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.work = Path(temporary.name)
+
+    def test_profile_selection_and_partial_abi(self):
+        tree, checkout = self.work / 'tree', self.work / 'checkout'
+        resolve = driver['resolve_abi']
+        plan = driver['build_plan']
+        self.assertEqual(resolve(tree, checkout), (None, None, []))
+        self.assertEqual(plan(True, None)[2], ['-DDAGU_WIFI_PROBE_ONLY=1'])
+        include = checkout / 'include'
+        include.mkdir(parents=True)
+        archive = checkout / driver['ATH11K_ARCHIVE']
+        archive.touch()
+        self.assertTrue(resolve(tree, checkout)[2])
+        for name in driver['ATH11K_PROBE_HEADERS']:
+            (include / name).touch()
+        self.assertEqual(resolve(tree, checkout), (include, archive, []))
+        self.assertEqual(plan(True, archive), plan(False, None))
+        self.assertIn('DaguWifiNet.cpp', plan(True, archive)[0])
+        self.assertIn('DaguWifiStack.cpp', plan(False, None)[0])
+        (tree / 'include').mkdir(parents=True)
+        (tree / 'include/nw_abi.h').touch()
+        self.assertTrue(resolve(tree, checkout)[2])
+        with patch.dict(os.environ, PROFILE):
+            self.assertEqual(driver['toolchain_flags'](None), ['-target', 'arm64e-apple-ios27.0'])
+
+    def test_network_contract(self):
+        audit = driver['check_network_symbols']
+        valid = 'U _nw_wifi_start\n0 T _nw_wifi_start\n0 S _nw_wifi_stats\nU _nw_wifi_stats'
+        audit(valid, False)
+        for failure in (valid.replace('0 S', '0 T'), valid + '\nU _nw_wifi_poll',
+                        valid + '\n0 T _nw_wifi_start'):
+            with self.assertRaises(SystemExit):
+                audit(failure, False)
+        for network in ('U _nw_wifi_step', '0 T _dagu_wifi_stack_start', 'U _dagu_wifi_net_stop'):
+            with self.assertRaises(SystemExit):
+                audit(network, True)
+
+    def test_arm64e_probe_objects(self):
+        # Real diagnostics and generated firmware assembly. Only IOKit APIs are test headers.
+        if os.environ.get('ZIG'):
+            zig = Path(os.environ['ZIG']).resolve(strict=True)
+            clang = [zig, 'clang', '-isystem', zig.parent / 'lib/include']
+            ar = [zig, 'ar']
+        else:
+            clang, ar = ['clang'], ['ar']
+        with patch.dict(os.environ, PROFILE):
+            target = runpy.run_path(str(DEVICE.parent / 'UniXNU/scripts/kernel_target.py'))
+        sources, required, flags = driver['build_plan'](True, None)
+        self.assertEqual(len(sources), 4)
+        assembly, mask, size = driver['generate_blob'](self.work, self.work)
+        self.assertEqual((mask, size), (0, 0))
+        includes = [WIFI / 'tests/stubs', DEVICE / 'package', DEVICE / 'package/core/Common',
+                    DEVICE / 'package/core', DEVICE / 'package/soc', DEVICE / 'package/drivers', WIFI]
+        cxx = ['-ffreestanding', '-fno-exceptions', '-fno-rtti', '-std=c++17',
+               '-Wall', '-Wextra', '-Werror', '-Wno-unused-parameter',
+               *(f'-I{path}' for path in includes), *flags]
+        objects, listing, defined = [], [], set()
+        for source in [*(WIFI / name for name in sources), assembly]:
+            obj = self.work / (source.stem + '.o')
+            options = cxx if source.suffix == '.cpp' else []
+            subprocess.run([*clang, '-target', target['TRIPLE'], *options, '-c', source, '-o', obj],
+                           check=True)
+            objects.append(obj)
+            image = MachO(obj)
+            if source.name == 'DaguWifiPhaseA.cpp':
+                self.assertIn(b'unavailable: built without ath11k', image.blob)
+                self.assertNotIn(b'bring en0 up', image.blob)
+            for name, kind, _ in image.table():
+                if kind & 1:
+                    listing.append(('T ' if kind & 0xe == 0xe else 'U ') + name)
+                    if kind & 0xe == 0xe:
+                        defined.add(name)
+        driver['check_network_symbols']('\n'.join(listing), True)
+        self.assertFalse(set(required + driver['BLOB_SYMBOLS']) - defined)
+        archive = self.work / 'probe.a'
+        subprocess.run([*ar, 'rcs', archive, *objects], check=True)
+        driver['check_library_target'](archive, target['check_object'], ar)
+        # Even a single old iPadOS object at the end of an otherwise valid archive is rejected.
+        old = self.work / 'old.o'
+        subprocess.run([*clang, '-target', 'arm64-apple-ios17.0', '-c', assembly, '-o', old], check=True)
+        subprocess.run([*ar, 'rcs', archive, old], check=True)
+        with self.assertRaisesRegex(SystemExit, 'old.o'):
+            driver['check_library_target'](archive, target['check_object'], ar)
+
+
+if __name__ == '__main__':
+    unittest.main()

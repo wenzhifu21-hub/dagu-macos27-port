@@ -6,7 +6,7 @@ The upstream `Ath12kWifi` checkout is the chip-agnostic half of the port: the Li
 `tools/apply-os-patches.py`) and the locked source versions in `tools/source-lock.json`. This script
 overlays the dagu ath11k adapters from `package/drivers/Wifi/ath11k/` (the same five files j716f carries in
 `package/wireless/ath11k/`, retargeted at QCA6390 instead of WCN7850) onto that workspace, stages the
-generated trees, compiles every object for arm64-apple-ios17.0, namespaces every internal symbol
+generated trees, compiles every object for the kernel target, namespaces every internal symbol
 with the `_nwk` prefix, and emits one archive whose only global symbols are the `_nw_wifi_*`
 control surface in KEEP_SYMBOLS.
 
@@ -14,16 +14,16 @@ Why ath11k and not the workspace's ath12k: dagu's WCN6855/QCA6390 is an ath11k p
 own `src/nw_wifi.c` and `src/nw_debug.c` bind ath12k entry points and are therefore *not* compiled;
 `src/nw_wifi_ath11k.c` and `src/nw_debug_ath11k.c` from package/drivers/Wifi/ath11k/ take their place.
 
-Usage (host, macOS: needs an LLVM clang that accepts `-target arm64-apple-ios17.0 -mkernel`):
+Usage (macOS host, LLVM clang with -mkernel support):
 
     # fetch the pinned Linux/supplicant sources once (they stay in build/dagu-wifi/Ath12kWifi/deps)
     python3 build/dagu-wifi/Ath12kWifi/tools/fetch-sources.py
 
-    # compile the archive
-    scripts/dagu/build-dagu-ath11k-wifi.py
+    # compile for the dagu macOS 27.3 profile (iPadOS keeps arm64-apple-ios17.0)
+    UNIXNU_XNU_TARGET=macosx scripts/dagu/build-dagu-ath11k-wifi.py
 
     # re-verify an archive a previous run left behind (no compiler)
-    scripts/dagu/build-dagu-ath11k-wifi.py --verify-only
+    UNIXNU_XNU_TARGET=macosx scripts/dagu/build-dagu-ath11k-wifi.py --verify-only
 
 Nothing here writes outside build/dagu-wifi. The archive is a build input for
 scripts/dagu/userland/dagu-wifi-userland.py, which packages the userland overlay.
@@ -34,6 +34,7 @@ import argparse
 from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import json
+import os
 from pathlib import Path
 import re
 import shutil
@@ -481,7 +482,7 @@ def build_archive(work: Path, out_archive: Path, target: str, jobs_count: int) -
             'defined_before_rename': len(defined), 'renamed': len(defined - KEEP_SYMBOLS)}
 
 
-def verify_archive(archive: Path, work: Path | None = None) -> dict:
+def verify_archive(archive: Path, target: str) -> dict:
     """Re-derive every claim about the archive from the archive itself."""
     if not archive.is_file():
         die(f'missing archive {rel(archive)}; run the script without --verify-only first')
@@ -493,10 +494,14 @@ def verify_archive(archive: Path, work: Path | None = None) -> dict:
     members = [line.strip() for line in run([llvm_ar, 't', str(archive)]).stdout.splitlines() if line.strip()]
     if not members:
         die(f'{rel(archive)} has no members')
+    if len(set(members)) != len(members) or any(Path(n).name != n or not n.endswith('.o') for n in members):
+        die(f'{rel(archive)} requires unique object basenames')
     defined = set()
     for line in run([llvm_nm, '-g', '--defined-only', str(archive)]).stdout.splitlines():
         parts = line.split()
         if len(parts) == 3:
+            if parts[2] == '_nw_wifi_stats' and parts[1] not in ('B', 'D', 'S'):
+                die(f'{rel(archive)}: nw_wifi_stats must be data')
             defined.add(parts[2])
     missing = sorted(KEEP_SYMBOLS - defined)
     if missing:
@@ -505,9 +510,9 @@ def verify_archive(archive: Path, work: Path | None = None) -> dict:
     if leaked:
         die(f'{rel(archive)} exports non-namespaced symbols: {", ".join(leaked[:8])}')
 
-    arch = run([lipo, '-info', str(archive)]).stdout.strip()
-    if 'arm64' not in arch:
-        die(f'{rel(archive)}: lipo reports no arm64 architecture: {arch}')
+    arch = run([lipo, '-archs', str(archive)]).stdout.strip()
+    if arch != target.split('-', 1)[0]:
+        die(f'{rel(archive)}: lipo reports {arch}, expected target {target}')
 
     # No object may contribute a constructor: a __mod_init_func section would run at kernel link
     # time and call ath11k init from an archive the kernel only pulls symbols from on demand.
@@ -559,11 +564,15 @@ def main() -> int:
                         help='Ath12kWifi checkout with fetched deps/ (default: %s)' % rel(DEFAULT_WORKSPACE))
     parser.add_argument('--out', type=Path, default=DEFAULT_OUT,
                         help='output archive (default: %s)' % rel(DEFAULT_OUT))
-    parser.add_argument('--target', default='arm64-apple-ios17.0')
+    macos = os.environ.get('UNIXNU_XNU_TARGET') == 'macosx'
+    default_target = 'arm64e-apple-ios27.0' if macos else 'arm64-apple-ios17.0'
+    parser.add_argument('--target', default=default_target)
     parser.add_argument('--jobs', type=int, default=8)
     parser.add_argument('--verify-only', action='store_true',
                         help='re-verify --out without compiling')
     args = parser.parse_args()
+    if macos and args.target != default_target:
+        die(f'dagu macOS 27.3 requires --target {default_target}')
     work = args.workspace.resolve()
     archive = args.out.resolve()
 
@@ -581,7 +590,7 @@ def main() -> int:
             die('missing deps/linux ath11k sources; run tools/fetch-sources.py in the workspace first')
         prepare_ath11k_tree(work)
         report['build'] = build_archive(work, archive, args.target, args.jobs)
-    report['archive'] = verify_archive(archive, work)
+    report['archive'] = verify_archive(archive, args.target)
     REPORT.parent.mkdir(parents=True, exist_ok=True)
     REPORT.write_text(json.dumps(report, indent=2) + '\n', encoding='utf-8')
 

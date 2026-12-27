@@ -873,8 +873,16 @@ VOID emitLine(const WifiOut &out, const CHAR8 *text)
     out.emit(out.ctx, "\r\n");
 }
 
+#if defined(DAGU_WIFI_PROBE_ONLY)
+constexpr CHAR8 kNetworkUnavailable[] =
+    "[wifi] wifi.stack, wifi.net and wifi.scan unavailable: built without ath11k (probe only)";
+#endif
+
 VOID emitStatus(const WifiOut &out)
 {
+#if defined(DAGU_WIFI_PROBE_ONLY)
+    emitLine(out, kNetworkUnavailable);
+#endif
     // Sized for the *Phase B* record, not just Phase A's: both formatters share this array and the
     // Phase B one is the longer (v66 lost `arena=0x00013a759000/0x0080` to a 320-byte buffer here).
     CHAR8 line[DAGU_WIFI_STATUS_CONSOLE_MAX];
@@ -975,16 +983,21 @@ VOID printHelp(const WifiOut &out)
     emitLine(out, "[wifi]                + Q6 heap + BDF/regdb + m3.bin -> FW_INIT_DONE (needs C1 ee=2)");
     emitLine(out, "[wifi]                chains A, then B with the 64 MiB arena (`b2 v2`), then C1 if needed");
     emitLine(out, "[wifi] wifi.phaseb b2 v2   Phase B alone with the 64 MiB arena (what C-2 needs)");
+#if defined(DAGU_WIFI_PROBE_ONLY)
+    emitLine(out, kNetworkUnavailable);
+#else
     emitLine(out, "[wifi] wifi.stack     report the ath11k runtime (stage/err/abi/msi/dma/iova/mac)");
     emitLine(out, "[wifi] wifi.stack start   hand the link+CB72 chip to libDaguAth11kWifi.a and bring en0 up");
     emitLine(out, "[wifi] wifi.stack stop    stop the library and tear the interface down");
     emitLine(out, "[wifi] wifi.net       en0 counters (ifnet, ioctls, scan results, packets)");
     emitLine(out, "[wifi] wifi.scan      one radio scan; prints how many networks the driver holds");
     emitLine(out, "[wifi] the stack loads its own firmware: never run wifi.phasec/phasec2 on the same boot");
+#endif
 }
 
 }  // namespace
 
+#if !defined(DAGU_WIFI_PROBE_ONLY)
 // The two halves that own the network stack (DaguWifiStack.cpp / DaguWifiNet.cpp). Weak imports for
 // the same reason the board glue imports this archive weakly: a build that leaves either out must
 // still answer `wifi.status`, and the console must never call through a null pointer.
@@ -997,6 +1010,7 @@ extern "C" BOOL dagu_wifi_net_handle_command(const CHAR8 *cmd,
 extern "C" VOID dagu_wifi_stack_start_async(VOID) __attribute__((weak_import));
 extern "C" VOID dagu_wifi_stack_publish_identity(VOID) __attribute__((weak_import));
 extern "C" VOID dagu_wifi_net_publish_identity(VOID) __attribute__((weak_import));
+#endif
 
 // ---------------------------------------------------------------------------------------------
 // Exports.
@@ -1009,6 +1023,13 @@ extern "C" VOID dagu_wifi_phase_a_init(VOID)
 
     openLogBits();
 
+#if defined(DAGU_WIFI_PROBE_ONLY)
+    UINT32 autoStart = 0u;
+    if (PE_parse_boot_argn(DAGU_WIFI_STACK_BOOTARG_AUTO, &autoStart, sizeof(autoStart)) &&
+        (autoStart == 1u)) {
+        LOG_ERROR(TAG_WIFI, WIFI_CORE, "dagu-wifi-auto refused: built without ath11k (probe only)\n");
+    }
+#else
     // MobileGestalt's Wi-Fi capability is read from /chosen/mac-address-wifi0, and Settings decides
     // whether to draw the Wi-Fi row from that capability. It has to be published *before any userland
     // reads it*, which is here -- the boot call site -- and not on the path that waits for the chip.
@@ -1019,6 +1040,7 @@ extern "C" VOID dagu_wifi_phase_a_init(VOID)
     } else if (&dagu_wifi_net_publish_identity) {
         dagu_wifi_net_publish_identity();
     }
+#endif
 
     // `dagu-wifi`; absent, unparsed or anything but exactly 1 means off. A typo can never power
     // a rail, which is the point of accepting only the value 1.
@@ -1037,6 +1059,7 @@ extern "C" VOID dagu_wifi_phase_a_init(VOID)
     }
     probeOnce();
 
+#if !defined(DAGU_WIFI_PROBE_ONLY)
     // `dagu-wifi-auto=1` starts the network stack in a background thread. Never in-line: the worker
     // is what waits for MHI/BHI/AMSS/QMI, and holding the boot thread there would stall the console
     // and the display probe that called us.
@@ -1047,6 +1070,7 @@ extern "C" VOID dagu_wifi_phase_a_init(VOID)
         LOG_DEBUG(TAG_WIFI, WIFI_CORE, "wifi: dagu-wifi-auto=1, starting the stack\n");
         dagu_wifi_stack_start_async();
     }
+#endif
 }
 
 extern "C" VOID dagu_wifi_phase_a_run_once(VOID)
@@ -1073,6 +1097,15 @@ extern "C" BOOL dagu_wifi_handle_command(const CHAR8 *cmd, VOID (*emit)(VOID *, 
     if (id == DAGU_WIFI_CMD_NOT_OURS) {
         return false;
     }
+
+#if defined(DAGU_WIFI_PROBE_ONLY)
+    // A rejected network command must not trigger hardware init. The return value means
+    // "answered" in the console protocol. The message conveys the actual failure.
+    if (id == DAGU_WIFI_CMD_STACK || id == DAGU_WIFI_CMD_NET || id == DAGU_WIFI_CMD_SCAN) {
+        emitLine({emit, ctx}, kNetworkUnavailable);
+        return true;
+    }
+#endif
 
     // The archive can be reachable through the console before the board glue called init (a boot
     // argument that turns the display path off, for instance). Claiming it here keeps `wifi.*`
@@ -1251,6 +1284,7 @@ extern "C" BOOL dagu_wifi_handle_command(const CHAR8 *cmd, VOID (*emit)(VOID *, 
         return true;
     }
 
+#if !defined(DAGU_WIFI_PROBE_ONLY)
     case DAGU_WIFI_CMD_STACK:
     case DAGU_WIFI_CMD_NET:
     case DAGU_WIFI_CMD_SCAN: {
@@ -1267,6 +1301,7 @@ extern "C" BOOL dagu_wifi_handle_command(const CHAR8 *cmd, VOID (*emit)(VOID *, 
         emitLine(out, "[wifi] that half is not linked into this kernel; `wifi.help` lists what is");
         return true;
     }
+#endif
 
     case DAGU_WIFI_CMD_HELP:
         printHelp(out);

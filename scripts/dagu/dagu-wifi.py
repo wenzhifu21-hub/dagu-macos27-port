@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build the M5 Wi-Fi archive for dagu (package/drivers/Wifi) into build/dagu-wifi/libDaguWifi.a.
+"""Build the M5 Wi-Fi archive for dagu (package/drivers/Wifi) into build/dagu/libWifi.a.
 
 Four phases (A, B, C-1, C-2), seven headers, four translation units:
 
@@ -45,9 +45,9 @@ with the Apple80211 ioctl surface. Neither needs a new header from us beyond the
 The library itself -- `libDaguAth11kWifi.a`, built by the ath11k builder from
 `package/drivers/Wifi/ath11k/` and the upstream Ath12kWifi workspace -- is *merged* into this archive when it
 is present (`libtool -static`), because board.toml can only name one archive and both halves have to
-be force-loaded together. Every symbol this package imports from it is a weak import: a tree that has
-not built the library still links, and `wifi.stack` then reports `abi=0` instead of the kernel failing
-to link an undefined `_nw_wifi_start`.
+be force-loaded together. macOS kernel prelink requires definitions even for weak imports.
+Without ath11k the macOS archive retains A/B/C/C2 hardware diagnostics only, omits both
+network translation units and declines network commands. iPadOS keeps its weak-import path.
 
 Nine entry points, all plain C linkage so the archive links without C++ mangling:
 
@@ -88,7 +88,9 @@ exactly as the kernel would compile it.
 import argparse
 import json
 import os
+import runpy
 import subprocess
+import tempfile
 from pathlib import Path
 
 CXX_RECORD = "build/xnu/ios-obj/DEVELOPMENT_ARM64_BCM2837/iokit/DEVELOPMENT/IOPlatformExpert.cpo.json"
@@ -106,11 +108,9 @@ OUTPUT_DIR = "build/dagu/obj/Wifi"
 # link bring-up, Phase B the app-SMMU/BAR0/MHI step, Phase C the firmware handover and Phase C-2 the
 # QMI conversation the running firmware answers. None of them has an OSMetaClass, a thread or a kext,
 # so there is nothing to split further and nothing to order.
-SOURCES = ["DaguWifiPhaseA.cpp", "DaguWifiPhaseB.cpp", "DaguWifiPhaseC.cpp",
-           "DaguWifiPhaseC2.cpp",
-           # The ath11k runtime and en0. DaguWifiDma.h is header-only on purpose: the heap is a
-           # pure transformation of Phase B's arena, so it belongs where it can be unit-tested.
-           "DaguWifiStack.cpp", "DaguWifiNet.cpp"]
+PROBE_SOURCES = ["DaguWifiPhaseA.cpp", "DaguWifiPhaseB.cpp", "DaguWifiPhaseC.cpp",
+                 "DaguWifiPhaseC2.cpp"]
+RUNTIME_SOURCES = ["DaguWifiStack.cpp", "DaguWifiNet.cpp"]
 
 # The board/core/phase headers are part of the contract even though the compile does not emit them:
 # a stale header next to a fresh .cpp is the one failure mode an object-only gate cannot see.
@@ -121,14 +121,13 @@ HEADERS = ["DaguWifiBoard.h", "DaguWifiCore.h", "DaguWifiPhaseA.h", "DaguWifiPha
 
 # What the kernel and the console refer to by name. Missing any of these means the archive is
 # force-loaded and still dead, which the link would not report (the imports are weak).
-REQUIRED = ["_dagu_wifi_phase_a_init", "_dagu_wifi_handle_command", "_dagu_wifi_phase_a_status",
+PROBE_REQUIRED = [
+            "_dagu_wifi_phase_a_init", "_dagu_wifi_handle_command", "_dagu_wifi_phase_a_status",
             "_dagu_wifi_phase_b_execute", "_dagu_wifi_phase_b_status",
             "_dagu_wifi_phase_c_execute", "_dagu_wifi_phase_c_status",
             "_dagu_wifi_phase_c2_execute", "_dagu_wifi_phase_c2_status",
-            # The runtime half. Everything below is a *weak* import from the board glue or from
-            # DaguWifiPhaseA.cpp's console handler, so a missing one is a command that does nothing
-            # rather than a link error -- which is exactly why it is checked here.
-            "_dagu_wifi_phase_a_run_once",
+            "_dagu_wifi_phase_a_run_once"]
+RUNTIME_REQUIRED = [
             "_dagu_wifi_stack_start", "_dagu_wifi_stack_start_async", "_dagu_wifi_stack_stop",
             "_dagu_wifi_stack_handle_command", "_dagu_wifi_stack_publish_identity",
             "_dagu_wifi_stack_scan_now", "_dagu_wifi_stack_status", "_dagu_wifi_stack_status_lines",
@@ -144,6 +143,7 @@ REQUIRED = ["_dagu_wifi_phase_a_init", "_dagu_wifi_handle_command", "_dagu_wifi_
 ATH11K_INCLUDE_DIR = "include"
 ATH11K_ARCHIVE = "libDaguAth11kWifi.a"
 ATH11K_PROBE_HEADERS = ["nw_abi.h", "nw_control.h", "nw_control_endpoint.h"]
+MACOS_TRIPLE = "arm64e-apple-ios27.0"
 
 # ---- firmware blob ------------------------------------------------------------------------------
 # The four QCA6390 images, pinned by length *and* digest. They live in package/drivers/Wifi/firmware/ (which
@@ -263,8 +263,10 @@ def toolchain_flags(record):
     "building for iOS, but linking in object file built for macOS". Keep every spelling and fall
     back to the iOS triple, never to darwin -- this object only ever links into the iOS kernel.
     """
-    fallback = ["-target", "arm64-apple-ios" + (os.environ.get("UNIXNU_IOS_VERSION")
-                                                   or os.environ.get("IOS_VERSION") or "17.0")]
+    arch = os.environ.get("UNIXNU_XNU_ARCH", "arm64")
+    ios = os.environ.get("UNIXNU_IOS_VERSION") or os.environ.get("IOS_VERSION") or "17.0"
+    fallback = ["-target", MACOS_TRIPLE if os.environ.get("UNIXNU_XNU_TARGET") == "macosx"
+                else f"{arch}-apple-ios{ios}"]
     if record is None:
         return fallback
     values = record["arguments"]
@@ -390,10 +392,8 @@ def check_blob_gates(obj, symbols_expected):
 def resolve_abi(wifi_out, device_build=None):
     """Where the library's ABI headers and archive are, and what to tell the operator about them.
 
-    Returns (include_dir_or_None, archive_or_None, problems). A *missing* pair is not an error: the
-    archive then compiles with DaguWifiAbiMirror.h and every library call in it is guarded by a weak
-    import that resolves to 0. A *half* pair is an error -- headers without the archive would compile
-    calls that can never link, and the archive without the headers is a builder that has not finished.
+    Absence selects the profile's fallback. A partial installation must not silently
+    select a different ABI or build mode.
 
     `device_build` is the sibling builder's own output directory (`<repo>/build/dagu-wifi`).
     `build-dagu-ath11k-wifi.py` is repo-rooted on purpose -- its BUILD is `REPO / 'build/dagu-wifi'`
@@ -411,32 +411,65 @@ def resolve_abi(wifi_out, device_build=None):
         missing_headers = [n for n in ATH11K_PROBE_HEADERS if not (include_dir / n).is_file()]
         if not missing_headers and archive.is_file():
             return include_dir, archive, []
-    include_dir = wifi_out / ATH11K_INCLUDE_DIR
-    archive = wifi_out / ATH11K_ARCHIVE
-    missing_headers = [name for name in ATH11K_PROBE_HEADERS if not (include_dir / name).is_file()]
-    have_headers = not missing_headers
-    have_archive = archive.is_file()
-    problems = []
-    if have_headers and not have_archive:
-        problems.append(f"{include_dir} has the ABI headers but {archive.name} is missing: build the "
-                        "library first (the runtime would compile calls it can never make)")
-    if have_archive and not have_headers:
-        problems.append(f"{archive.name} exists but {include_dir} is missing "
-                        f"({', '.join(missing_headers)}): the library's own ABI headers must be "
-                        "copied next to it")
-    return (include_dir if have_headers else None), (archive if have_archive else None), problems
+        if archive.is_file() or len(missing_headers) != len(ATH11K_PROBE_HEADERS):
+            missing = missing_headers + ([] if archive.is_file() else [archive.name])
+            return None, None, [f"{candidate}: incomplete ath11k build, missing {', '.join(missing)}"]
+    return None, None, []
 
 
-def print_config(wifi, wifi_out, include_dir, archive):
+def build_plan(macos, library):
+    if macos and library is None:
+        return PROBE_SOURCES, PROBE_REQUIRED, ["-DDAGU_WIFI_PROBE_ONLY=1"]
+    return PROBE_SOURCES + RUNTIME_SOURCES, PROBE_REQUIRED + RUNTIME_REQUIRED, []
+
+
+def check_network_symbols(listing, probe_only):
+    """Audit all actual references, including weak imports. nw_wifi_stats is a struct."""
+    definitions = {}
+    for line in listing.splitlines():
+        fields = line.split()
+        if len(fields) < 2:
+            continue
+        kind, name = fields[-2:]
+        if probe_only and name.startswith(("_nw_wifi_", "_dagu_wifi_stack_", "_dagu_wifi_net_")):
+            raise SystemExit(f"{ARCHIVE_NAME}: probe-only build contains {name}")
+        if name.startswith("_nw_wifi_"):
+            types = definitions.setdefault(name, [])
+            if kind != "U":
+                types.append(kind)
+    if not probe_only:
+        for name in ("_nw_wifi_start", "_nw_wifi_stats"):
+            definitions.setdefault(name, [])
+        for name, types in definitions.items():
+            expected = {"B", "D", "S"} if name == "_nw_wifi_stats" else {"T"}
+            if len(types) != 1 or types[0] not in expected:
+                raise SystemExit(f"{ARCHIVE_NAME}: {name} has invalid definitions {types}")
+
+
+def check_library_target(library, check_object, ar=("xcrun", "ar")):
+    """Validate every member, including ones with no public nw_wifi_* symbols."""
+    library = library.resolve()
+    members = subprocess.check_output([*ar, "-t", library], text=True).splitlines()
+    if not members or len(set(members)) != len(members) or any(
+            Path(n).name != n or not n.endswith(".o") for n in members):
+        raise SystemExit(f"{library}: expected unique object basenames")
+    with tempfile.TemporaryDirectory() as scratch:
+        subprocess.run([*ar, "-x", library], cwd=scratch, check=True)
+        for name in members:
+            check_object((Path(scratch) / name).read_bytes(), f"{library.name}({name})")
+
+
+def print_config(wifi, sources, include_dir, archive, probe_only):
     """The `--check-config` report: what will be compiled, included and linked, and with what."""
-    print(f"DaguWifi sources ({len(SOURCES)}): " + ", ".join(SOURCES))
+    print(f"DaguWifi sources ({len(sources)}): " + ", ".join(sources))
     print(f"DaguWifi headers ({len(HEADERS)}): " + ", ".join(HEADERS))
-    print(f"ABI headers: {include_dir if include_dir else 'none -- DaguWifiAbiMirror.h'}")
-    print(f"ABI archive: {archive if archive else 'none -- every nw_wifi_* import stays weak'}")
-    if archive is not None:
-        print("link plan: xcrun libtool -static -o libDaguWifi.a <ours>.a " + str(archive))
+    if probe_only:
+        print("DaguWifi: probe only (no ath11k). Networking and en0 unavailable.")
+    elif archive is not None:
+        print(f"ABI headers: {include_dir}")
+        print(f"link plan: xcrun libtool -static -o {ARCHIVE_NAME} <ours>.a {archive}")
     else:
-        print("link plan: xcrun ar rcs libDaguWifi.a <our objects> (runtime reports abi=0)")
+        print(f"link plan: xcrun ar rcs {ARCHIVE_NAME} <objects> (iPadOS weak imports, abi=0)")
     print(f"firmware: {wifi / 'firmware'} (4 images, pinned by size and sha256)")
 
 
@@ -465,21 +498,21 @@ def main():
         raise SystemExit("UNIXNU_DEVICE is not set; cannot locate package/drivers/Wifi")
     wifi = device / "package/drivers/Wifi"
     common = device / "package/core/Common"
-
-    if args.check_config:
-        # Deliberately before anything that needs a kernel tree: the wiring this reports -- the source
-        # and header lists, the library's ABI include directory, whether its archive exists, and the
-        # link plan -- is exactly what a tree-independent review wants to see.
-        out = (args.directory or tree / OUTPUT_DIR).resolve()
-        include_dir, library, abi_problems = resolve_abi(out, device / "build/dagu-wifi")
-        for problem in abi_problems:
-            raise SystemExit(problem)
-        for name in SOURCES + HEADERS:
+    macos = os.environ.get("UNIXNU_XNU_TARGET") == "macosx"
+    if not args.blob_only or args.check_config:
+        include_dir, library, problems = resolve_abi(tree / "build/dagu-wifi", device / "build/dagu-wifi")
+        if problems:
+            raise SystemExit("; ".join(problems))
+        sources, required, options = build_plan(macos, library)
+        probe_only = macos and library is None
+        for name in sources + HEADERS:
             if not (wifi / name).is_file():
                 raise SystemExit(f"wifi source missing: {wifi / name}")
         if not (common / "types.h").is_file():
             raise SystemExit(f"{common / 'types.h'} missing: package/core/Common owns the project types")
-        print_config(wifi, out, include_dir, library)
+        print_config(wifi, sources, include_dir, library, probe_only)
+
+    if args.check_config:
         return
 
     if args.blob_only:
@@ -495,13 +528,6 @@ def main():
               f"present=0x{present:X}) via {' '.join(command)}")
         return
 
-    for name in SOURCES + HEADERS:
-        if not (wifi / name).is_file():
-            raise SystemExit(f"wifi source missing: {wifi / name}")
-    # types.h is the project's shared header and DebugUtil is the only logger this TU may use; both
-    # are checked by path so a moved package/core/Common fails loudly instead of "file not found".
-    if not (common / "types.h").is_file():
-        raise SystemExit(f"{common / 'types.h'} missing: package/core/Common owns the project types")
     for shared in ("package/soc/Qcom/smmu/QcomAppsSmmu.h",
                    "package/soc/Qcom/smmu/IoSmmuPgtable.h"):
         if not (device / shared).is_file():
@@ -522,9 +548,12 @@ def main():
     archive_dir = args.directory.resolve() if args.directory else (tree / "build/dagu").resolve()
     archive_dir.mkdir(parents=True, exist_ok=True)
     out.mkdir(parents=True, exist_ok=True)
-    include_dir, library, abi_problems = resolve_abi(tree / "build/dagu-wifi", device / "build/dagu-wifi")
-    if abi_problems:
-        raise SystemExit("; ".join(abi_problems))
+    if macos:
+        target = runpy.run_path(str(tree / "scripts/kernel_target.py"))
+        if target["TRIPLE"] != MACOS_TRIPLE:
+            raise SystemExit(f"dagu macOS Wi-Fi needs {MACOS_TRIPLE}, got {target['TRIPLE']}")
+        if library:
+            check_library_target(library, target["check_object"])
     # types.h resolves as "types.h" from package/core/Common, the logger as "debug/DebugUtil.h"; the
     # module's own headers come from package/drivers/Wifi. package/ itself is on the path so Wi-Fi includes
     # the shared Apps SMMU controller ("_Qcom/smmu/QcomAppsSmmu.h", linked once in libDaguQcom.a)
@@ -547,10 +576,10 @@ def main():
     assemble_blob(generated, blob_obj, record)
 
     objects = []
-    for name in SOURCES:
+    for name in sources:
         obj = out / (Path(name).stem + ".o")
         result = subprocess.run(
-            [str(part) for part in command_for(record, wifi / name, obj, FLAGS + includes)],
+            [str(part) for part in command_for(record, wifi / name, obj, FLAGS + options + includes)],
             cwd=record["directory"], capture_output=True, text=True)
         (out / (Path(name).stem + "-compile.log")).write_text(
             (result.stdout or "") + (result.stderr or ""))
@@ -572,6 +601,8 @@ def main():
     # SECT_MODINITFUNC), so the constructors execute during kernel init, not before memory exists.
     CONSTRUCTOR_TUS = {"DaguWifiNet"}
     for obj in objects:
+        if macos:
+            target["check_object"](obj.read_bytes(), obj.name)
         entries = section_sizes(obj).get(MOD_INIT_SECTION, 0)
         if entries and obj.stem not in CONSTRUCTOR_TUS:
             raise SystemExit(f"{obj.name}: unexpected __DATA,{MOD_INIT_SECTION} ({entries} bytes); "
@@ -600,12 +631,11 @@ def main():
         print(f"DaguWifi: merged {library.name} ({library.stat().st_size} bytes) into {archive.name}")
 
     listing = symbols(archive)
-    missing = [name for name in REQUIRED if name not in listing]
-    if missing:
-        raise SystemExit(f"{ARCHIVE_NAME} missing: " + ", ".join(missing))
+    if macos:
+        check_network_symbols(listing, probe_only)
     # Both hooks are weak imports from the board glue. A copy defined here would shadow the other
     # archive's, so each must be defined *once*, in this archive, as text.
-    for name in REQUIRED:
+    for name in required:
         if symbol_type(listing, name) != "T":
             raise SystemExit(f"{ARCHIVE_NAME}: {name} is '{symbol_type(listing, name) or 'absent'}' "
                              "not 'T' -- the entry points must be plain extern \"C\" functions")

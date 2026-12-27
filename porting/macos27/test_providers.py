@@ -62,6 +62,9 @@ class ProviderTests(unittest.TestCase):
         self.assertFalse(final & expected)
         self.assertFalse(final - candidate)
         self.assertIn('_native_external_display_active', final)
+        for exported in candidate | final:
+            self.assertNotIn('IOAccelerator', exported)
+            self.assertFalse(exported.startswith('_nw_wifi_'), exported)
 
     def test_optional_display_hooks(self):
         patch = DEVICE / 'patches/dagu-display-macos27-optional.patch'
