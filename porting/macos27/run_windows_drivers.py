@@ -1,4 +1,4 @@
-"""Run the device-free HWMonitor, Touch, Sensors and Display logic tests on Windows x64.
+"""Run the device-free HWMonitor, SysHook, Touch, Sensors and Display tests on Windows x64.
 
 Set ZIG to zig.exe (tested with 0.15.2), and install the MSVC x64 tools
 and Windows 10/11 SDK. This runner uses Zig's Clang frontend and lld-link.
@@ -71,13 +71,13 @@ def run_tests(out):
         run(*command, *(f'-I{path}' for path in includes), *options, '-c', src, '-o', obj)
         return obj
 
-    def suite(name, *objects):
+    def suite(name, *objects, args=()):
         print(f'== {name}', flush=True)
         exe = out / (name + '.exe')
         run(zig, 'lld-link', '/NOLOGO', '/SUBSYSTEM:CONSOLE', '/DEFAULTLIB:libcmt.lib',
             '/DEFAULTLIB:libvcruntime.lib', '/DEFAULTLIB:libucrt.lib', '/DEFAULTLIB:kernel32.lib',
             *objects, '/OUT:' + str(exe))
-        run(exe)
+        run(exe, *args)
 
     # HWMonitor uses a monotonic clock. DebugTrace only needs getpid from unistd.
     (out / 'win_clock.h').write_text('''#include <time.h>
@@ -99,6 +99,21 @@ static inline int clock_gettime(int clock, struct timespec *ts) {
     concurrency = compile_unit(monitor / 'tests/test_hwmonitor_mt.cpp', 'c++20', [COMMON, out],
                                '-DHW_MONITOR_HOST_TEST', '-Wdeprecated-enum-compare-conditional')
     suite('hwmonitor_mt', registry, concurrency)
+    syshook = PKG / 'core/SysHook'
+
+    def hook_unit(relative):
+        return compile_unit(syshook / relative, 'c++20', [COMMON, syshook],
+                            '-DHW_MONITOR_HOST_TEST', '-DDAGU_SYSHOOK_HOST_TEST',
+                            '-Wdeprecated-enum-compare-conditional', '-D_CRT_SECURE_NO_WARNINGS')
+
+    hook_core = [registry, hook_unit('core/SysHookMount.cpp'), hook_unit('core/SysHookConsole.cpp')]
+    ipados = hook_unit('profiles/SysHookProfileIpados17.cpp')
+    macos = hook_unit('profiles/SysHookProfileMacos.cpp')
+    profiles = hook_unit('tests/test_profiles.cpp')
+    suite('syshook', *hook_core, ipados, hook_unit('tests/test_syshook.cpp'))
+    suite('syshook_mac', *hook_core, macos, profiles, args=['macos-27.3-26C5035r'])
+    suite('syshook_ipad', *hook_core, ipados, profiles, args=['ipados-17.7.11-21H461'])
+
     for suffix, std in [('c', 'c11'), ('cpp', 'c++20')]:
         probe = out / ('fps.' + suffix)
         probe.write_text('''#include "DaguDispFpsTracker.h"
@@ -141,7 +156,8 @@ int fps(DaguDispFpsTracker *tracker, UINT64 now) {
                           f'#include "package/drivers/Sensors/tests/sensors_{name}_test.cpp"\n',
                           encoding='ascii')
         suite(source.stem, compile_unit(source, 'c++17', includes, *opts), registry, *debug)
-    print('PASS: Windows logic tests (HWMonitor concurrency, Display, macOS pointer, Touch, 11 Sensors suites). No sanitizers or IOKit runtime.')
+    print('PASS: Windows logic tests (HWMonitor concurrency, SysHook including both OS profiles, '
+          'Display, macOS pointer, Touch, 11 Sensors suites). No sanitizers or IOKit runtime.')
 
 
 if __name__ == '__main__':
