@@ -47,7 +47,7 @@ jobs:
   kernel:
     if: "!contains(github.event.head_commit.message, '[firmware only]') && !contains(github.event.head_commit.message, '[media only]')"
     runs-on: macos-26-intel
-    timeout-minutes: 90
+    timeout-minutes: 130
     steps:
       - name: Checkout dagu device repo
         uses: actions/checkout@v4
@@ -218,7 +218,8 @@ jobs:
         run: |
           set -euo pipefail
           export HOMEBREW_NO_AUTO_UPDATE=1
-          brew install mtools nasm acpica dtc blacktop/tap/ipsw
+          brew install mtools nasm acpica dtc blacktop/tap/ipsw openssl@3
+          export PATH="$(brew --prefix openssl@3)/bin:$PATH"
           if ! command -v lld-link; then brew install llvm lld; fi
           export PATH="$PATH:$(brew --prefix llvm)/bin:$(brew --prefix lld)/bin"
           opts=(-D ../device --config ../device/unixnu.gha.toml --os macos-27)
@@ -226,12 +227,20 @@ jobs:
           # or Apple binaries are uploaded. Bind a fresh volume to its own kernel.
           export UNIXNU_UNIQUE_CHIP_ID="$(python3 -c 'import secrets; print(secrets.token_hex(8))')"
           python3 ./unixnu build firmware "${opts[@]}"
+          # Make a fresh owner policy set, then replace the kernel-only public
+          # key with the one paired with this signed root. Never upload either.
+          df -h .
+          python3 -u ../device/scripts/dagu/fetch-macos27-volumes.py --images "$RUNNER_TEMP/raw-volumes"
+          python3 -u ../device/scripts/dagu/macos27_root.py --prepare --images "$RUNNER_TEMP/raw-volumes" \
+            --workspace "$RUNNER_TEMP/installation" --output "$RUNNER_TEMP/root"
+          export DAGU_ROOT_PUBLIC_PEM="$RUNNER_TEMP/installation/build/verified-root-host/keys/owner-public.pem"
           python3 ./unixnu build kernel payload --init-data "${opts[@]}"
           work=../device/out/dagu/macos-27.3-26C5035r/dagu_macos
           python3 ../device/porting/macos27/check_final_kernel.py --wifi "$work/kernel/kernel.macho"
           python3 ../device/porting/macos27/test_storage_abi.py --candidate "$work/kernel/kernel.macho"
           python3 ../device/porting/macos27/test_macos_hooks.py --archive "$work/tree/build/dagu/libSysHook.a" --runtime-dir "$work/runtime"
           python3 ./unixnu bootimg "${opts[@]}" --output "$RUNNER_TEMP/boot.img"
+          python3 ../device/porting/macos27/check_handoff.py --boot "$RUNNER_TEMP/boot.img" --root-dir "$RUNNER_TEMP/root"
           python3 - "$RUNNER_TEMP/boot.json" <<'PY'
           import json, sys
           from pathlib import Path

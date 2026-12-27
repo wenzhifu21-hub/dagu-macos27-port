@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Read back the generated ADT and UEFI payload. Never touches a physical disk."""
 import argparse
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -116,7 +117,29 @@ def extract_ramdisk(boot, packed):
         packed.write_bytes(data)
 
 
-def check_boot(ctx, boot, scratch, transport_only):
+def check_pair(kernel, root_dir):
+    sys.path.insert(0, str(DEVICE / 'scripts/dagu'))
+    from macos27_fileset import Fileset
+    import macos27_root
+    layout = json.loads((root_dir / 'root-report.json').read_text())
+    root_file = root_dir / 'unixnu-root.img'
+    require(macos27_root.readback(root_file, layout) == layout['sha256'], 'root readback mismatch')
+    fs = Fileset(kernel)
+    symbols = fs.symbols('com.apple.kernel')
+    key = fs.read(symbols['_verified_root_key'], 395)
+    require(key[:8] == b'VROOTKEY' and hashlib.sha256(key).hexdigest() == layout['owner_anchor_sha256'],
+            'kernel has a different owner anchor')
+    hashes = fs.read(symbols['_dagu_root_sha256'], 96)
+    require(hashes == b''.join(bytes.fromhex(r['sha256']) for r in layout['extents'][:3]),
+            'kernel pins do not match the root disks')
+    with macos27_root.regular_input(root_file) as disk:
+        for part in layout['extents'][3:]:
+            disk.seek(part['offset'] + 120)
+            require(disk.read(32) == hashlib.sha256(key).digest(), 'root policy names another anchor')
+    print('PASS same owner anchor and signed volume pins in the FAT kernel and all root policies')
+
+
+def check_boot(ctx, boot, scratch, transport_only, root_dir):
     packed = scratch / 'packed'
     raw = scratch / 'decoded.img'
     extract_ramdisk(boot, packed)
@@ -147,14 +170,19 @@ def check_boot(ctx, boot, scratch, transport_only):
     require(logical == 16 << 30 and identity != '00000000-0000-0000-0000-000000000000'
             and identity == ctx.need_config()['XNU_OWNER_DATA_VOLUME_UUID']
             and identity.encode() in (scratch / 'kernel.macho').read_bytes(), 'Data seed and kernel mismatch')
+    if root_dir:
+        check_pair(scratch / 'kernel.macho', root_dir)
     print('PASS FAT payloads, loader menu, kernel and packed Data identity')
 
 
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument('--boot', type=Path)
+    p.add_argument('--root-dir', type=Path, help='read back the paired unixnu-root.img and root-report.json')
     p.add_argument('--transport-test', action='store_true')
     args = p.parse_args()
+    if args.root_dir and not args.boot:
+        p.error('--root-dir needs --boot')
     ctx = Context(parser().parse_args(['build', 'kernel', '--os', 'macos-27', '-D', str(DEVICE),
                                        '--config', str(DEVICE / 'unixnu.gha.toml')]))
     adt = devicetree.generate(devicetree.compile_hardware(ctx), ctx.board, unique_chip_id='12345',
@@ -175,7 +203,7 @@ def main():
                             '--config', DEVICE / 'unixnu.gha.toml', '--ramdisk', fat, '--output', args.boot],
                            cwd=UNIXNU, check=True)
         if args.boot:
-            check_boot(ctx, args.boot, scratch, args.transport_test)
+            check_boot(ctx, args.boot, scratch, args.transport_test, args.root_dir)
 
 
 if __name__ == '__main__':
