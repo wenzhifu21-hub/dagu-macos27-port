@@ -192,6 +192,8 @@ description = "Xiaomi Pad 5 Pro 12.4 (dagu 22081281AC), 12+512, conservative 6 G
 # Retain dagu.dts's contiguous bank until the 12 GiB SKU carve-outs are measured.
 # Initial bring-up uses the firmware GOP and CPU copies, not another board's DPU registers.
 title = "UniXNU - dagu macOS 27.3 (26C5035r, experimental)"
+# Logical FAT volume. The actual encoded image must fit one 192 MiB boot slot.
+size_mib = 224
 kernel_args = [
   "-v", "msgbuf=1048576", "smp=1", "armcpu-spi-ipi=1", "armcpu-self-ipi=1", "armcpu-edge=1",
   "vc-text=1", "timebase-hz=24000000", "timebase-user=1", "apfs-boot-shim=1",
@@ -201,6 +203,12 @@ kernel_args = [
   "offline-legacy-cpu-present=1", "dpu-scanout=0", "vsync=60", "vsync-fixed=1",
   "offline-key-events=1", "dagu-touch=1", "dagu-buttons=1", "dagu-usb=1", "dagu-usb-id=apple",
 ]
+
+[os_overrides."macos-27.3-26C5035r".bootimg]
+max_image_bytes = 201326592
+
+[os_overrides."macos-27.3-26C5035r".bootimg.image]
+ramdisk_compression = "uefi-chunks"
 
 [os_overrides."macos-27.3-26C5035r".payload.adt]
 chip_id = "6050"

@@ -1,0 +1,53 @@
+name: dagu firmware assembly
+on:
+  workflow_dispatch:
+  push:
+    branches: ['codex/dagu-26c5035r']
+    paths:
+      - '.github/workflows/dagu-firmware.yml'
+      - 'board.toml'
+      - 'scripts/dagu/prepare-dagu-firmware.py'
+      - 'dts/dagu.dts'
+
+permissions:
+  contents: read
+
+jobs:
+  firmware:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: device
+      - uses: actions/checkout@v4
+        with:
+          repository: UniXNU/UniXNU
+          ref: ccd2dc1b4e25d518e007812f39ce375164c8cebe
+          path: UniXNU
+          submodules: recursive
+      - uses: actions/checkout@v4
+        with:
+          repository: hysonli1/UniXNU-uefi-dagu
+          ref: dbfb86c09ec253a61535ea4096abe8b4f164b510
+          path: uefi-dagu
+      - name: Install matching EDK II tools
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y --no-install-recommends llvm-18 clang-18 lld-18 uuid-dev nasm acpica-tools
+          echo /usr/lib/llvm-18/bin >> "$GITHUB_PATH"
+      - name: Build dagu firmware
+        working-directory: UniXNU
+        run: |
+          set -euo pipefail
+          opts=(-D ../device --config ../device/unixnu.gha.toml --os macos-27)
+          python3 ./unixnu defconfig dagu_macos_defconfig "${opts[@]}"
+          python3 ./unixnu build firmware "${opts[@]}"
+      - name: Verify firmware-only boot container without publishing it
+        working-directory: UniXNU
+        run: |
+          set -euo pipefail
+          python3 ./unixnu bootimg -D ../device --config ../device/unixnu.gha.toml --os macos-27 \
+            --ramdisk none --output "$RUNNER_TEMP/firmware-only.img"
+          cat "$RUNNER_TEMP/boot.json"
+          echo "UEFI packing only. No macOS payload or hardware test." >> "$GITHUB_STEP_SUMMARY"

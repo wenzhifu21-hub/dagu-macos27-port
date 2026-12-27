@@ -4,13 +4,14 @@ on:
   workflow_dispatch:
   push:
     branches: ['codex/dagu-26c5035r']
-    paths-ignore: ['**/*.md']
+    paths-ignore: ['**/*.md', '.github/workflows/dagu-firmware.yml']
 
 permissions:
   contents: read
 
 jobs:
   kernel:
+    if: "!contains(github.event.head_commit.message, '[firmware only]')"
     runs-on: macos-26-intel
     timeout-minutes: 90
     steps:
