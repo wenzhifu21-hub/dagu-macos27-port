@@ -11,7 +11,7 @@ permissions:
 jobs:
   media:
     runs-on: macos-26-intel
-    timeout-minutes: 55
+    timeout-minutes: 85
     env:
       HOMEBREW_NO_AUTO_UPDATE: 1
     steps:
@@ -24,49 +24,47 @@ jobs:
           repository: UniXNU/UniXNU
           ref: ccd2dc1b4e25d518e007812f39ce375164c8cebe
           path: UniXNU
+          submodules: recursive
           persist-credentials: false
       - name: Prepare official image readers
         run: |
           df -h .
-          brew install blacktop/tap/ipsw
+          brew install blacktop/tap/ipsw openssl@3
           command -v aea
           command -v ipsw
       - name: Read all three original images using the pinned UniXNU profile
         working-directory: device
         run: |
-          python3 -u - <<'PY'
-          import os, sys
+          python3 -u scripts/dagu/fetch-macos27-volumes.py --images "$RUNNER_TEMP/raw-volumes"
+      - name: Sign volume policies, verify every block and read back the dedicated root file
+        working-directory: device
+        run: |
+          set -euo pipefail
+          umask 077
+          df -h .
+          export PATH="$(brew --prefix openssl@3)/bin:$PATH"
+          python3 -u scripts/dagu/macos27_root.py --prepare --images "$RUNNER_TEMP/raw-volumes" \
+            --workspace "$RUNNER_TEMP/owner-check" --output "$RUNNER_TEMP/root-check"
+          echo "Verified offline root only. No system, keys or device image published." >> "$GITHUB_STEP_SUMMARY"
+      - name: Build a fresh packed Data seed from the same OS
+        working-directory: device
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import os, subprocess, sys
           from pathlib import Path
           sys.path.insert(0, str(Path('../UniXNU/scripts').resolve()))
           from unixnu.cli import Context, parser
           from unixnu.ipsw import Ipsw
-          from unixnu.userdata import disk_blocks, image_size
-          # Only construct a context. Unlike ipsw info, build permits fetching the SoC profile.
+          from unixnu.runtime import seed_uuid
           ctx = Context(parser().parse_args(['build', 'kernel', '--os', 'macos-27', '-D', '.',
                                              '--config', 'unixnu.gha.toml']))
-          windows = ctx.board['userdata']['windows']
-          if [w['name'] for w in windows] != ['OS', 'SystemOS', 'App']:
-              raise SystemExit('unexpected root image set')
-          target = Path(os.environ['RUNNER_TEMP']) / 'raw-volumes'
-          target.mkdir(mode=0o700)
-          source = Ipsw(ctx)
-          for window in windows:
-              name = window['name']
-              image = source.disk_image(window['component'])
-              size = image_size(image)
-              if not 8192 <= size < 47 * 1024**3 or size % 512:
-                  raise SystemExit(f'unexpected {name} size')
-              path = target / (name + '.raw.dmg')
-              with path.open('xb') as out:
-                  for block in disk_blocks(image, size):
-                      out.write(block)
-                  if out.tell() != size:
-                      raise SystemExit(f'{name} length mismatch')
-              print(name, size)
+          system = Ipsw(ctx).disk_image('OS')
+          seed = Path(os.environ['RUNNER_TEMP']) / 'seed-test' / 'data.dbr'
+          seed.parent.mkdir(mode=0o700)
+          subprocess.run(['sudo', '-n', sys.executable, '../UniXNU/scripts/make-macos-data-seed.py',
+                          str(system), str(seed), '--gib', '16'], check=True)
+          subprocess.run(['sudo', '-n', 'chown', str(os.getuid()), str(seed)], check=True)
+          assert seed_uuid(Path('../UniXNU'), seed) not in ctx.board['root'].values()
+          print('Packed Data, unique UUID, bytes:', seed.stat().st_size)
           PY
-      - name: Verify raw inputs and read back the offline test layout
-        working-directory: device
-        run: |
-          df -h .
-          python3 scripts/dagu/build-macos27-image.py --stage-system --images "$RUNNER_TEMP/raw-volumes"
-          echo "Only host GPT / APFS checks. No system or device image published." >> "$GITHUB_STEP_SUMMARY"
