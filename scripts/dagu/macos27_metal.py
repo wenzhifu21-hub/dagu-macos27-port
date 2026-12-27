@@ -23,12 +23,44 @@ def rev(path):
     return subprocess.check_output(['git', '-C', path, 'rev-parse', 'HEAD'], text=True).strip()
 
 
+def stage_frontend(directory):
+    """Adapt the staged A7xx defaults to A650 without changing the qualified Rust bridge."""
+    for filename, edits in {
+        'NativeAdrenoMetalPlugin.mm': [
+            ('bootArgSet("tu-cb=0") ? "false" : "true"', '"false"'),
+            ('bootArgSet("tu-fbc=0") ? "false" : "true"', '"false"'),
+        ],
+        'NativeBridgeMetalFrontend.mm': [
+            ('if(!strcmp(name,"supportsExtendedXR10Formats") && (!strstr(getprogname(),"Poster") || !strcmp(getprogname(),"PosterBoard")))value=0;',
+             'if(!strcmp(name,"supportsExtendedXR10Formats"))value=0;'),
+            ('static BOOL familyForCaller(id self,SEL _cmd,NSUInteger family) {',
+             'static BOOL familyForCaller(id self,SEL _cmd,NSUInteger family) {\n'
+             ' if(family>=1001 && family<2000)return NO; // A650: withhold Apple GPU families'),
+        ]
+    }.items():
+        path = directory / filename
+        source = path.read_text()
+        for old, new in edits:
+            if source.count(old) != 1:
+                raise ValueError('unreviewed A650 frontend input in ' + filename)
+            source = source.replace(old, new)
+        path.write_text(source)
+
+
 def stage(tree):
     if rev(UPSTREAM) != PIN or rev(UPSTREAM / 'drivers/AdrenoMetal') != METAL:
         raise ValueError('expected the reviewed UniXNU and AdrenoMetal revisions')
     run('git', '-C', UPSTREAM, 'diff', '--exit-code', '--quiet', 'HEAD')
     tree.mkdir(exist_ok=False)
-    for name in ('drivers', 'kits', 'patches', 'profiles'):
+    drivers = tree / 'drivers'
+    drivers.mkdir()
+    for name in ('Adreno740', 'GopFramebuffer'):
+        (drivers / name).symlink_to(UPSTREAM / 'drivers' / name, target_is_directory=True)
+    plugin = drivers / 'AdrenoMetal'
+    run('git', 'clone', '--quiet', '--no-hardlinks', '--no-checkout', UPSTREAM / 'drivers/AdrenoMetal', plugin)
+    run('git', '-C', plugin, 'checkout', '--detach', METAL)
+    stage_frontend(plugin)
+    for name in ('kits', 'patches', 'profiles'):
         (tree / name).symlink_to(UPSTREAM / name, target_is_directory=True)
     shutil.copytree(UPSTREAM / 'scripts', tree / 'scripts', ignore=shutil.ignore_patterns('__pycache__'))
     bridge = tree / 'scripts/build-adreno-metal-bridge.py'

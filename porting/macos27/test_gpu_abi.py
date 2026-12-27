@@ -10,6 +10,7 @@ from pathlib import Path
 import re
 import sys
 import unittest
+import tempfile
 
 
 DEVICE = Path(__file__).resolve().parents[2]
@@ -190,6 +191,23 @@ class GpuWireTest(unittest.TestCase):
         self.assertEqual(number(flags, 'SUBMIT_MANIFEST_FLEX'), 64)
         for name in WIRE_SIZES:
             self.assertEqual(record(self.abi, name), record(rust, name, upstream=True, rust=True), name)
+
+    def test_staged_desktop_frontend(self):
+        sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts/dagu"))
+        from macos27_metal import stage_frontend
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            for name in ('NativeAdrenoMetalPlugin.mm', 'NativeBridgeMetalFrontend.mm'):
+                (folder / name).write_text(self.upstream('drivers/AdrenoMetal/' + name), encoding='utf8')
+            stage_frontend(folder)
+            frontend = (folder / 'NativeBridgeMetalFrontend.mm').read_text(encoding='utf8')
+            self.assertIn('if(family>=1001 && family<2000)return NO;', frontend)
+            self.assertIn('if(!strcmp(name,"supportsExtendedXR10Formats"))value=0;', frontend)
+            plugin = (folder / 'NativeAdrenoMetalPlugin.mm').read_text(encoding='utf8')
+            for option in ('tu_allow_concurrent_binning', 'tu_enable_fast_border_color_for_undefined_formats'):
+                self.assertIn('setenv("' + option + '", "false", 1);', plugin)
+            with self.assertRaises(ValueError):
+                stage_frontend(folder)
 
     def test_native_runtime_chip_gate(self):
         root = 'drivers/NativeMetal/'
