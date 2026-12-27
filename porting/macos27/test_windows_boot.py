@@ -212,5 +212,140 @@ class FileTests(unittest.TestCase):
                     boot.read_file(path, 4)
 
 
+class PairTests(unittest.TestCase):
+    DATA = 'DEAD0000-1111-2222-3333-444444444444'
+
+    def setUp(self):
+        self.folder = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+
+    @staticmethod
+    def kernel(identity):
+        # One mapped kernel string section. Appending a UUID outside that
+        # section must not allow a different installation's seed to pass.
+        text = identity.encode() + b'\0'
+        blob = bytearray(152)
+        struct.pack_into('<I', blob, 64, 1)
+        blob[72:81] = b'__cstring'
+        struct.pack_into('<QQ', blob, 104, 0x1000, len(text))
+        return SimpleNamespace(entries={'com.apple.kernel': (0, 0)},
+                               _commands=lambda off, kinds: [(0x19, 0, 152)],
+                               blob=bytes(blob) + text + PairTests.DATA.encode() + b'\0',
+                               read=lambda address, size: text[:size])
+
+    def seed(self, identity):
+        import uuid
+
+        def superblock(magic):
+            block = bytearray(4096)
+            block[32:36] = magic
+            if magic == b'NXSB':
+                struct.pack_into('<IQ', block, 36, 4096, 1 << 22)
+            else:
+                block[240:256] = uuid.UUID(identity).bytes
+            words = struct.unpack('<1022I', block[8:])
+            mod = 0xffffffff
+            a, b = sum(words), sum(i * word for i, word in enumerate(reversed(words), 1))
+            struct.pack_into('<II', block, 0, mod - (a + b) % mod, mod - (-b) % mod)
+            return block
+
+        path = self.folder / 'scratch-data.img'
+        header = struct.pack('<8sIIQQQQ', b'DBRDISK1', 1, 4096, 16 << 30, 1, 0, 8192)
+        path.write_bytes(header + superblock(b'NXSB') + superblock(b'APSB'))
+        return path
+
+    def test_seed_binding(self):
+        import check_handoff as handoff
+        import check_final_kernel  # Adds the device scripts to the trusted host search path.
+        import macos27_root as root
+
+        def inspect(path, identity):
+            return boot.check_seed(path, self.kernel(identity), handoff.UNIXNU, handoff.runtime, root)
+
+        path = self.seed(self.DATA)
+        self.assertEqual(inspect(path, self.DATA), self.DATA)
+        with self.assertRaisesRegex(ValueError, 'kernel UUID mismatch'):
+            inspect(path, 'FFFF0000-1111-2222-3333-444444444444')
+        data = path.read_bytes()
+        for location in (16, 48, 48 + 4096):
+            path.write_bytes(changed(data, location, 5))
+            with self.assertRaises(ValueError):
+                inspect(path, self.DATA)
+        for identity in ('00000000-0000-0000-0000-000000000000', handoff.ROOT):
+            with self.assertRaisesRegex(ValueError, 'invalid or reused'):
+                inspect(self.seed(identity), identity)
+
+    def test_transport_cannot_skip_pair(self):
+        with self.assertRaisesRegex(ValueError, 'cannot skip'):
+            boot.verify(self.folder / 'unused', root_dir=self.folder, transport_only=True)
+
+    def test_missing_root_components(self):
+        with self.assertRaises(FileNotFoundError):
+            boot.check_installation(self.folder, self.folder, '-v')
+        self.fake_root()
+        (self.folder / 'unixnu-root.img').write_bytes(b'short')
+        with self.assertRaisesRegex(ValueError, 'wrong root image length'):
+            boot.check_installation(self.folder, self.folder, '-v')
+
+    def fake_root(self):
+        (self.folder / 'unixnu-root.img').write_bytes(bytes(4096))
+        (self.folder / 'owner-public.pem').write_bytes(b'invalid fixture')
+        report = {'image_bytes': 4096, 'owner_anchor_sha256': '00' * 32}
+        (self.folder / 'root-report.json').write_text(json.dumps(report))
+
+    def test_wrong_pair_and_mode(self):
+        import check_handoff as handoff
+        import check_final_kernel as final
+        import macos27_fileset
+        self.fake_root()
+        self.seed(self.DATA)
+        (self.folder / 'kernel.macho').write_bytes(b'mock')
+        with patch.object(boot, 'check_runtime', return_value=2), \
+                patch.object(final, 'Fileset', return_value=self.kernel(self.DATA)), \
+                patch.object(final, 'check') as stage, \
+                patch.object(macos27_fileset, 'Fileset') as root_kernel:
+            root_kernel.return_value.symbols.return_value = {'_verified_root_key': 1}
+            root_kernel.return_value.read.return_value = b'VROOTKEY' + bytes(387)
+            with self.assertRaisesRegex(ValueError, 'different owner anchor'):
+                boot.check_installation(self.folder, self.folder, '-v')
+            stage.assert_called_once_with(final.Fileset.return_value, wifi=True, read_only=True)
+
+    def test_no_payload_report_still_validates_adt(self):
+        import check_handoff as handoff
+        self.fake_root()
+        image = self.folder / 'boot.img'
+        image.write_bytes(android(pack(FIRST, *([ZERO] * 223))))
+        with patch.object(handoff, 'check_adt', wraps=handoff.check_adt) as adt, \
+                patch.object(boot, 'check_installation', wraps=boot.check_installation) as pair:
+            with self.assertRaises((ValueError, struct.error)):
+                boot.verify(image, root_dir=self.folder)
+            adt.assert_called_once_with(b'adt', ['-v', 'smp=1'])
+            self.assertFalse(pair.call_args.args[0].exists())
+
+    def test_addon_and_trust_count(self):
+        import runpy
+        import check_final_kernel
+        import macos27_runtime as runtime
+        import macos27_trust as trust
+        from test_trust import fixture
+
+        hooks = runpy.run_path(str(Path(runtime.__file__).with_name('compose-hooks.py')))
+        code = struct.pack('<4I', 0xfeedfacf, 0x100000c, 2, 2) + bytes(16)
+        addon = hooks['write_addon']([dict(name=name, body=code, mode=0o755) for name in runtime.EXECUTABLES])
+        (self.folder / 'kernel.macho.adt').write_bytes(b'adt')
+        (self.folder / 'kernel.macho.gpuaddon').write_bytes(addon)
+        cache = self.folder / 'kernel.macho.trustcache'
+        cache.write_bytes(fixture())
+        handoff = SimpleNamespace(check_adt=lambda *args: None)
+        self.assertEqual(boot.check_runtime(self.folder, '-v', handoff, runtime, trust), 2)
+        with self.assertRaisesRegex(ValueError, 'incomplete desktop'):
+            boot.check_runtime(self.folder, '-v dagu-metal=1', handoff, runtime, trust)
+        cache.write_bytes(fixture((1, 1, 1, 1)))
+        with self.assertRaisesRegex(ValueError, 'owner CDHashes'):
+            boot.check_runtime(self.folder, '-v', handoff, runtime, trust)
+        for bad in (addon[:-1], changed(addon, 32, 1), changed(addon, 32, 0xffffffff)):
+            with self.assertRaises(ValueError):
+                boot.check_addon_bounds(bad)
+
+
 if __name__ == '__main__':
     unittest.main()
