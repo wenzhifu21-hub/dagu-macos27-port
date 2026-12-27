@@ -64,6 +64,8 @@ jobs:
           python3 package/drivers/UfsDisk/tests/test_data_cow.py
           python3 porting/macos27/test_storage_abi.py
           python3 porting/macos27/test_providers.py
+          python3 porting/macos27/experiments/test_wifi_runtime.py
+          python3 porting/macos27/experiments/test_dsp_inputs.py
   kernel:
     needs: probes
     if: "!contains(github.event.head_commit.message, '[host only]') && !contains(github.event.head_commit.message, '[firmware only]') && !contains(github.event.head_commit.message, '[media only]')"
@@ -423,6 +425,14 @@ jobs:
           compression-level: 0
           retention-days: 1
           if-no-files-found: error
+      # Offline experiment on separate temporary files after packaging. No
+      # experimental runtime or Wi-Fi client is part of the boot image.
+      - name: Verify the separate disabled Wi-Fi client against the desktop runtime
+        if: success() && env.DAGU_METAL_TREE != ''
+        working-directory: device
+        run: |
+          python3 porting/macos27/experiments/wifi_runtime.py \
+            --runtime-dir out/dagu/macos-27.3-26C5035r/dagu_macos/runtime --metal
       - name: Upload build diagnostics
         if: always()
         uses: actions/upload-artifact@v4

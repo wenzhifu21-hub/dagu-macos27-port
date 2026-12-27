@@ -125,6 +125,22 @@ std::atomic<long> gSlowOps{0};
 std::atomic<bool> gStop{false};
 std::atomic<bool> gFinished{false};
 
+// On a saturated runner a whole churn loop can run between reader time
+// slices. Hold three live generations until each reader actually queries
+// the path. All other iterations race normally, with the same assertions.
+std::atomic<UINT32> gPublishedPhase{0}, gReaderAcks{0}, gReleasedPhase{0};
+
+constexpr UINT32 SamplePhase(UINT32 i, UINT32 total)
+{
+    return i == 0 ? 1u : i == total / 2u ? 2u : i == total - 1u ? 3u : 0u;
+}
+
+void WaitAtLeast(const std::atomic<UINT32> &counter, UINT32 target)
+{
+    while (counter.load(std::memory_order_acquire) < target && !gStop.load())
+        std::this_thread::yield();
+}
+
 /* 32 位模式：高半 == 低半。撕裂读必然破坏这个不变式。 */
 UINT64 Pattern(UINT32 k)
 {
@@ -244,9 +260,19 @@ void ReaderThread(UINT32 reader)
 
         /* churn 槽：允许注销后的 ENOENT 与首次发布前的 ESTALE。 */
         {
+            const UINT32 phase = SamplePhase(i, kReaderIters);
+            if (phase) WaitAtLeast(gPublishedPhase, phase);
             UINT64 cv = 0u;
             const INT32 rc = hw_mon_read_u64_fresh(kChurnPath, 0u, &cv, nullptr);
             if (counts.churn.Record(rc) && !PatternValid(cv)) ++gTornReads;
+            if (phase) {
+                const UINT32 index = phase == 1u ? 0u : phase == 2u ? kChurnIters / 2u : kChurnIters - 1u;
+                if (rc != HW_MON_OK || cv != Pattern(index)) ++gUnexpectedRc;
+                gReaderAcks.fetch_add(1u, std::memory_order_acq_rel);
+                // Do not spend the rest of this reader's stress budget on
+                // the held value while the other readers are descheduled.
+                WaitAtLeast(gReleasedPhase, phase);
+            }
         }
 
         /* 偶发的全表读：证明批量路径与并发结构变更共存不崩、不撕裂。 */
@@ -307,10 +333,16 @@ void ChurnThread()
         if (h == HW_MON_INVALID_HANDLE) {
             ++gChurnRegFail;
             ++gUnexpectedRc;
-            continue;
+            gStop.store(true);
+            break;
         }
         ++gChurnRegistered;
         if (!hw_mon_publish_u64(h, Pattern(i))) ++gLivePublishFail;
+        const UINT32 phase = SamplePhase(i, kChurnIters);
+        if (phase) {
+            gPublishedPhase.store(phase, std::memory_order_release);
+            WaitAtLeast(gReaderAcks, phase * kReaderThreads);
+        }
 
         /* 旧句柄（上一个 generation）必须已经失效：写成功就是严重 BUG。 */
         if (previous != HW_MON_INVALID_HANDLE) {
@@ -336,6 +368,7 @@ void ChurnThread()
         }
         /* 注销之后同一个句柄绝不能再写进去。 */
         if (hw_mon_publish_u64(h, 1u)) ++gChurnStaleWrite;
+        if (phase) gReleasedPhase.store(phase, std::memory_order_release);
         previous = h;
     }
 }
@@ -486,6 +519,8 @@ int main()
     Report("churn_stale_write", gChurnStaleWrite.load(), true, &fails);
     Report("single_publish_ok", gPublishOk.load(), false, &fails);
     Report("churn_registered", gChurnRegistered.load(), false, &fails);
+    Report("churn_sample_acks", gReaderAcks.load(), false, &fails);
+    if (gReaderAcks.load() != 3u * kReaderThreads) ++fails;
     Report("  churn_reg_fail", gChurnRegFail.load(), false, &fails);
     Report("  churn_unreg_fail", gChurnUnregFail.load(), false, &fails);
     Report("full_table_batches", gSlowOps.load(), false, &fails);
