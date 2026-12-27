@@ -42,6 +42,7 @@ namespace {
  * 由 SeqLock 保护，无锁读者只读这一片。 */
 struct Slot {
     /* ---- 结构字段（低频；注册期在 used==0 窗口内写） ---- */
+    UINT32 path_hash;   /* 快速排除无关槽。只有注册会更换路径，命中仍须核对全名。 */
     UINT32 group_idx;
     UINT32 level;
     UINT32 inflight;      /* Pull/写回调在跑的个数 */
@@ -148,6 +149,15 @@ BOOL NameIsAll(const CHAR8 *name)
 BOOL NameIsWildcard(const CHAR8 *name)
 {
     return name != nullptr && name[0] == '*' && name[1] == '\0';
+}
+
+UINT32 PathHash(const CHAR8 *path)
+{
+    UINT32 hash = 2166136261u;
+    while (*path != '\0') {
+        hash = (hash ^ static_cast<UINT8>(*path++)) * 16777619u;
+    }
+    return hash;
 }
 
 BOOL SameText(const CHAR8 *a, const CHAR8 *b)
@@ -262,11 +272,16 @@ INT32 FindSlotByPath(const CHAR8 *path, UINTN *out_index, UINT32 *out_generation
     if (path == nullptr || path[0] == '\0') return HW_MON_EINVAL;
     const UINTN want = HwMonStrLen(path);
     if (want >= HW_MON_MAX_PATH) return HW_MON_EINVAL;
+    const UINT32 hash = PathHash(path);
 
     for (UINT32 pass = 0; pass < 2u; ++pass) {
         BOOL sawUnstable = false;
         for (UINTN i = 0; i < HW_MON_MAX_NODES; ++i) {
             Slot *s = &gSlots[i];
+            /* 查询不存在的路径时不应被其他正在发布长字符串的槽阻塞。
+             * 注册时先写 hash 再发布 used。命中（包括冲突）才读取同一代的全名。 */
+            if (__atomic_load_n(&s->used, __ATOMIC_ACQUIRE) == 0u ||
+                __atomic_load_n(&s->path_hash, __ATOMIC_ACQUIRE) != hash) continue;
             BOOL unstable = true;
             for (UINT32 tries = 0; tries < kSeqReadRetries; ++tries) {
                 const UINT32 s1 = __atomic_load_n(&s->seq, __ATOMIC_ACQUIRE);
@@ -391,7 +406,9 @@ BOOL ViewEnabled(const SlotView *view)
 VOID WriteBegin(Slot *s)
 {
     const UINT32 seq = __atomic_load_n(&s->seq, __ATOMIC_RELAXED);
-    __atomic_store_n(&s->seq, seq + 1u, __ATOMIC_RELEASE);
+    __atomic_store_n(&s->seq, seq + 1u, __ATOMIC_RELAXED);
+    /* 在 ARM 上，后续数据写入也必须排在奇数标记之后。 */
+    __atomic_thread_fence(__ATOMIC_RELEASE);
 }
 
 VOID WriteEnd(Slot *s, UINT32 base)
@@ -514,6 +531,7 @@ HwMonHandle RegisterSlotLocked(const SlotSpec &spec)
     __atomic_store_n(&s->writers, 0u, __ATOMIC_RELEASE);
     __atomic_store_n(&s->inflight, 0u, __ATOMIC_RELEASE);
     (VOID)HwMonCopyText(s->path, sizeof(s->path), spec.path);
+    __atomic_store_n(&s->path_hash, PathHash(s->path), __ATOMIC_RELEASE);
     (VOID)HwMonCopyText(s->group, sizeof(s->group), spec.group);
     (VOID)HwMonCopyText(s->unit, sizeof(s->unit), spec.unit);
 
@@ -597,11 +615,13 @@ VOID PublishI64Locked(Slot *s, INT64 value)
 
 VOID PublishStrLocked(Slot *s, const CHAR8 *value)
 {
+    CHAR8 prepared[HW_MON_MAX_VALUE] = {};
+    (VOID)HwMonCopyText(prepared, sizeof(prepared), value);
     const UINT64 updated_us = NowUs();
     const UINT32 base = __atomic_load_n(&s->seq, __ATOMIC_RELAXED);
     WriteBegin(s);
     s->kind = static_cast<UINT8>(HW_MON_STR);
-    (VOID)HwMonCopyText(s->str, sizeof(s->str), value);
+    __builtin_memcpy(s->str, prepared, sizeof(prepared));
     s->valid = 1u;
     s->updated_us = updated_us;
     WriteEnd(s, base);
