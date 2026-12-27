@@ -450,7 +450,7 @@ def check_network_symbols(listing, probe_only):
         for name in ("_nw_wifi_start", "_nw_wifi_stats"):
             definitions.setdefault(name, [])
         for name, types in definitions.items():
-            expected = {"B", "D", "S"} if name == "_nw_wifi_stats" else {"T"}
+            expected = {"B", "D", "S"} if name in ("_nw_wifi_stats", "_nw_wifi_where") else {"T"}
             if len(types) != 1 or types[0] not in expected:
                 raise SystemExit(f"{ARCHIVE_NAME}: {name} has invalid definitions {types}")
 

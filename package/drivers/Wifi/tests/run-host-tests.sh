@@ -593,7 +593,7 @@ for TU in DaguWifiStack DaguWifiNet; do
     # shellcheck disable=SC2086
     "$CXX" $SYSROOT_FLAG -Wall -Wextra -Werror -Wno-unused-parameter -std=c++11 \
         $NET_FLAGS -c -DKERNEL -DKERNEL_PRIVATE=1 -DPRIVATE=1 \
-        -I"$NETWORK_HEADERS" -I"$XNU_FW/PrivateHeaders" -I"$XNU_FW/Headers" \
+        -isystem "$NETWORK_HEADERS" -isystem "$XNU_FW/PrivateHeaders" -isystem "$XNU_FW/Headers" \
         -I"$REPO/package" -I"$REPO/package/core/Common" -I"$WIFI" \
         "$WIFI/$TU.cpp" -o "$OUT/$TU.kernel.o" || fail "$TU.cpp: kernel half does not compile (see above)"
     if [ "$TU" != "DaguWifiNet" ] || [ "$ALLOW_NET_CTOR" = 0 ]; then
@@ -619,7 +619,7 @@ if [ -f "$ABI_INC/nw_abi.h" ]; then
     for TU in DaguWifiStack DaguWifiNet; do
         "$CXX" $SYSROOT_FLAG -Wall -Wextra -Werror -Wno-unused-parameter -std=c++11 \
             $NET_FLAGS -c -DKERNEL -DKERNEL_PRIVATE=1 -DPRIVATE=1 \
-            -I"$NETWORK_HEADERS" -I"$XNU_FW/PrivateHeaders" -I"$XNU_FW/Headers" -I"$ABI_INC" \
+            -isystem "$NETWORK_HEADERS" -isystem "$XNU_FW/PrivateHeaders" -isystem "$XNU_FW/Headers" -I"$ABI_INC" \
             -I"$REPO/package" -I"$REPO/package/core/Common" -I"$WIFI" \
             "$WIFI/$TU.cpp" -o "$OUT/$TU.abio.o" ||
             fail "$TU.cpp: does not compile against the library's ABI headers"

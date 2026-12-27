@@ -67,8 +67,9 @@ def check(image, wifi=False, read_only=False):
     if wifi:
         require('_nw_wifi_stats' in k and all(name in k and image.executable(k[name]) for name in
                 ('_nw_wifi_start', '_dagu_wifi_stack_start', '_dagu_wifi_net_start')), 'ath11k missing')
-    if '_nw_wifi_stats' in k:
-        require(not image.executable(k['_nw_wifi_stats']), 'Wi-Fi statistics bound to code')
+    for symbol in ('_nw_wifi_stats', '_nw_wifi_where'):
+        if wifi or symbol in k:
+            require(symbol in k and not image.executable(k[symbol]), f'missing Wi-Fi data: {symbol}')
     print('PASS final providers, SHA-256', hashlib.sha256(image.blob).hexdigest())
 
 

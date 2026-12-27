@@ -142,7 +142,11 @@ class WifiBuildTests(unittest.TestCase):
     def test_network_contract(self):
         audit = driver['check_network_symbols']
         valid = 'U _nw_wifi_start\n0 T _nw_wifi_start\n0 S _nw_wifi_stats\nU _nw_wifi_stats'
+        # UniXNU/Ath12kWifi 61c3fac, include/nw_abi.h: volatile uint64_t nw_wifi_where[4].
+        valid += '\n0 S _nw_wifi_where'
         audit(valid, False)
+        with self.assertRaises(SystemExit):
+            audit(valid.replace('S _nw_wifi_where', 'T _nw_wifi_where'), False)
         for failure in (valid.replace('0 S', '0 T'), valid + '\nU _nw_wifi_poll',
                         valid + '\n0 T _nw_wifi_start'):
             with self.assertRaises(SystemExit):
