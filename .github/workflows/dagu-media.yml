@@ -1,0 +1,71 @@
+name: dagu macOS volume checks
+on:
+  workflow_dispatch:
+  push:
+    branches: ['codex/dagu-26c5035r']
+    paths: ['.github/workflows/dagu-media.yml']
+
+permissions:
+  contents: read
+
+jobs:
+  media:
+    runs-on: macos-26-intel
+    timeout-minutes: 55
+    env:
+      HOMEBREW_NO_AUTO_UPDATE: 1
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: device
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: UniXNU/UniXNU
+          ref: ccd2dc1b4e25d518e007812f39ce375164c8cebe
+          path: UniXNU
+          persist-credentials: false
+      - name: Prepare official image readers
+        run: |
+          df -h .
+          brew install blacktop/tap/ipsw
+          command -v aea
+          command -v ipsw
+      - name: Read all three original images using the pinned UniXNU profile
+        working-directory: device
+        run: |
+          python3 -u - <<'PY'
+          import os, sys
+          from pathlib import Path
+          sys.path.insert(0, str(Path('../UniXNU/scripts').resolve()))
+          from unixnu.cli import Context, parser
+          from unixnu.ipsw import Ipsw
+          from unixnu.userdata import disk_blocks, image_size
+          ctx = Context(parser().parse_args(['ipsw', 'info', '--os', 'macos-27', '-D', '.',
+                                             '--config', 'unixnu.gha.toml']))
+          windows = ctx.board['userdata']['windows']
+          if [w['name'] for w in windows] != ['OS', 'SystemOS', 'App']:
+              raise SystemExit('unexpected root image set')
+          target = Path(os.environ['RUNNER_TEMP']) / 'raw-volumes'
+          target.mkdir(mode=0o700)
+          source = Ipsw(ctx)
+          for window in windows:
+              name = window['name']
+              image = source.disk_image(window['component'])
+              size = image_size(image)
+              if not 8192 <= size < 47 * 1024**3 or size % 512:
+                  raise SystemExit(f'unexpected {name} size')
+              path = target / (name + '.raw.dmg')
+              with path.open('xb') as out:
+                  for block in disk_blocks(image, size):
+                      out.write(block)
+                  if out.tell() != size:
+                      raise SystemExit(f'{name} length mismatch')
+              print(name, size)
+          PY
+      - name: Verify raw inputs and read back the offline test layout
+        working-directory: device
+        run: |
+          df -h .
+          python3 scripts/dagu/build-macos27-image.py --stage-system --images "$RUNNER_TEMP/raw-volumes"
+          echo "Only host GPT / APFS checks. No system or device image published." >> "$GITHUB_STEP_SUMMARY"

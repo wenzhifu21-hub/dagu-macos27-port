@@ -4,14 +4,15 @@ on:
   workflow_dispatch:
   push:
     branches: ['codex/dagu-26c5035r']
-    paths-ignore: ['**/*.md', '.github/workflows/dagu-firmware.yml']
+    paths-ignore: ['**/*.md', '.github/workflows/dagu-firmware.yml', '.github/workflows/dagu-media.yml', '.github/workflows/dagu-validation.yml']
 
 permissions:
   contents: read
 
 jobs:
   probes:
-    runs-on: macos-26
+    if: "!contains(github.event.head_commit.message, '[media only]')"
+    runs-on: macos-26-intel
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
@@ -39,7 +40,7 @@ jobs:
           python3 porting/macos27/test_storage_abi.py
           python3 porting/macos27/test_providers.py
   kernel:
-    if: "!contains(github.event.head_commit.message, '[firmware only]')"
+    if: "!contains(github.event.head_commit.message, '[firmware only]') && !contains(github.event.head_commit.message, '[media only]')"
     runs-on: macos-26-intel
     timeout-minutes: 90
     steps:
@@ -203,7 +204,7 @@ jobs:
         run: |
           set -euo pipefail
           export HOMEBREW_NO_AUTO_UPDATE=1
-          brew install mtools nasm acpica
+          brew install mtools nasm acpica dtc blacktop/tap/ipsw
           if ! command -v lld-link; then brew install llvm lld; fi
           export PATH="$PATH:$(brew --prefix llvm)/bin:$(brew --prefix lld)/bin"
           opts=(-D ../device --config ../device/unixnu.gha.toml --os macos-27)
