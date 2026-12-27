@@ -121,22 +121,21 @@ def extract_ramdisk(boot, packed):
 def check_pair(kernel, root_dir):
     sys.path.insert(0, str(DEVICE / 'scripts/dagu'))
     from macos27_fileset import Fileset
-    import macos27_root
     layout = json.loads((root_dir / 'root-report.json').read_text())
     root_file = root_dir / 'unixnu-root.img'
-    require(macos27_root.readback(root_file, layout) == layout['sha256'], 'root readback mismatch')
+
     fs = Fileset(kernel)
     symbols = fs.symbols('com.apple.kernel')
     key = fs.read(symbols['_verified_root_key'], 395)
     require(key[:8] == b'VROOTKEY' and hashlib.sha256(key).hexdigest() == layout['owner_anchor_sha256'],
             'kernel has a different owner anchor')
+    from verify_root import verify
+    result = verify(root_file, root_dir / 'owner-public.pem', hashlib.sha256(key).hexdigest())
+    require(all(result[name] == layout[name] for name in ('sha256', 'image_bytes', 'extents')),
+            'root readback mismatch')
     hashes = fs.read(symbols['_dagu_root_sha256'], 96)
     require(hashes == b''.join(bytes.fromhex(r['sha256']) for r in layout['extents'][:3]),
             'kernel pins do not match the root disks')
-    with macos27_root.regular_input(root_file) as disk:
-        for part in layout['extents'][3:]:
-            disk.seek(part['offset'] + 120)
-            require(disk.read(32) == hashlib.sha256(key).digest(), 'root policy names another anchor')
     print('PASS same owner anchor and signed volume pins in the FAT kernel and all root policies')
 
 
@@ -165,6 +164,16 @@ def check_boot(ctx, boot, scratch, transport_only, root_dir):
             and entry['initrd'] == 'Payloads/scratch-data.img' and entry['args'] == report['kernel_args'],
             'unexpected menu selection')
     check_adt((scratch / 'kernel.macho.adt').read_bytes(), entry['args'].split())
+    sys.path.insert(0, str(DEVICE / 'scripts/dagu'))
+    import macos27_runtime
+    from macos27_trust import validate_bundle
+    args = set(entry['args'].split())
+    switches = {'dagu-gpu-start=1', 'dagu-metal=1', 'gpu-addon=1'}
+    metal = switches.issubset(args)
+    require(metal or args.isdisjoint(switches), 'incomplete desktop boot switches')
+    count = macos27_runtime.check_addon((scratch / 'kernel.macho.gpuaddon').read_bytes(), metal=metal)
+    validate_bundle((scratch / 'kernel.macho.trustcache').read_bytes(), count)
+    print('PASS DarwinBoot trust cache layout and runtime file list, owner count:', count)
     seed = scratch / 'scratch-data.img'
     logical, _ = runpy.run_path(str(ctx.tree / 'drivers/DarwinBoot/Test/packed_ramdisk.py'))['regions'](seed.read_bytes())
     identity = runtime.seed_uuid(ctx.tree, seed)

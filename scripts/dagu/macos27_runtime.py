@@ -2,27 +2,72 @@
 """Produce only the early macOS helpers required by the dagu kernel."""
 import argparse
 import json
+import os
+import plistlib
 from pathlib import Path
 import runpy
 import struct
 import tempfile
 
+from macos27_metal import METAL
+from macos27_trust import validate_bundle
+
 TRUST = ['StaticTrustCache', 'Cryptex1,SystemTrustCache', 'Cryptex1,AppTrustCache']
 EXECUTABLES = {'bootshim/apfs_boot_util', 'bin/unixnu-absentd'}
 
 
-def check_addon(data):
+PLUGIN = 'GPUBundles/NativeAdrenoMetal.bundle/Contents/'
+PUBLISH = 'GPUBundles/NativeAdrenoMetal.publish'
+DESKTOP = {PUBLISH, PLUGIN+'Info.plist', PLUGIN+'Resources/gpu-build.json',
+           PLUGIN+'_CodeSignature/CodeResources', PLUGIN+'MacOS/NativeAdrenoMetal',
+           PLUGIN+'MacOS/libvulkan_freedreno.dylib'}
+
+
+def check_addon(data, metal=False):
     hooks = runpy.run_path(str(Path(__file__).with_name('compose-hooks.py')))
     files = hooks['parse_addon'](data)
     hooks['validate_addon'](data, [dict(name=name, mode=mode, body=body) for name, mode, body in files])
-    if len(files) != 2 or {name for name, _, _ in files} != EXECUTABLES:
-        raise ValueError('macOS needs exactly the APFS shim and absentd')
+    allowed = EXECUTABLES | DESKTOP if metal else EXECUTABLES
+    if len(files) != len(allowed) or {name for name, _, _ in files} != allowed:
+        raise ValueError('unexpected macOS runtime file set')
+    binaries = {name: 2 for name in EXECUTABLES}
+    if metal:
+        binaries.update({PLUGIN+'MacOS/NativeAdrenoMetal': 8, PLUGIN+'MacOS/libvulkan_freedreno.dylib': 6})
+        entries = {n: b for n, _, b in files}
+        info = plistlib.loads(entries[PLUGIN+'Info.plist'])
+        build_id = json.loads(entries[PLUGIN+'Resources/gpu-build.json'])
+        if (info.get('CFBundleIdentifier') != 'org.blu-sharky.NativeAdrenoMetal'
+                or info.get('CFBundleExecutable') != 'NativeAdrenoMetal'
+                or info.get('NSPrincipalClass') != 'NativeAdrenoMetalDevice'
+                or build_id.get('component') != METAL or build_id.get('target') != 'macos27'
+                or entries[PUBLISH] != b'1\n'):
+            raise ValueError('unexpected macOS Metal bundle metadata')
     for name, mode, body in files:
+        if name not in binaries:
+            if mode != 0o644:
+                raise ValueError('executable runtime data ' + name)
+            continue
         if mode != 0o755 or len(body) < 32:
-            raise ValueError('expected a signed executable at ' + name)
+            raise ValueError('expected signed code at ' + name)
         magic, cpu, sub, kind = struct.unpack_from('<4I', body)
-        if (magic, cpu, sub & 255, kind) != (0xfeedfacf, 0x0100000c, 2, 2):
-            raise ValueError('expected an arm64e executable at ' + name)
+        if (magic, cpu, sub & 255, kind) != (0xfeedfacf, 0x0100000c, 2, binaries[name]):
+            raise ValueError('unexpected arm64e file type at ' + name)
+    return len(binaries)
+
+
+def stage_desktop(upstream, work, base, tree):
+    # Only take the signed bundle produced by the A650 build, without jobs or applications.
+    bundle = tree / 'build/adreno-metal-plugin-macos27/NativeAdrenoMetal.bundle'
+    if not bundle.is_dir() or bundle.is_symlink() or any(p.is_symlink() for p in bundle.rglob('*')):
+        raise ValueError('missing or linked Metal inputs')
+    upstream['run']('codesign', '--verify', '--strict', '--deep', bundle)
+    extra = work / 'GPUBundles'
+    extra.mkdir()
+    (extra / 'NativeAdrenoMetal.publish').write_bytes(b'1\n')
+    result = work / 'dagu-desktop.bin'
+    upstream['script']('addon-add-dir.py', base, result, 'GPUBundles', extra,
+                       'GPUBundles/NativeAdrenoMetal.bundle', bundle)
+    return result
 
 
 def validate(request):
@@ -51,28 +96,29 @@ def build(request):
         script('absent-service/build.py', absent, 'macos27', '--pagesize', '4096')
         addon = work / 'dagu-helpers.bin'
         script('addon-add-dir.py', shim, addon, 'bin', absent / 'bin')
-        check_addon(addon.read_bytes())
+        desktop = os.environ.get('DAGU_METAL_TREE')
+        if desktop:
+            addon = stage_desktop(upstream, work, addon, Path(desktop).resolve(strict=True))
+        count = check_addon(addon.read_bytes(), metal=bool(desktop))
         hashes = upstream['addon_hashes'](addon, work / 'verified')
-        if len(hashes) != 2:
-            raise ValueError('expected two distinct verified helper signatures')
+        if len(hashes) != count:
+            raise ValueError('expected distinct verified code signatures')
         original = work / 'original.bundle'
         script('bundle-ipsw-trust.py', original, *request['trust_modules'])
         trust = work / 'dagu-owner-trust.bundle'
         script('trust-append-module.py', original, trust, *hashes)
         # The new header has one extra offset. Keep the three IPSW modules intact.
         before, after = original.read_bytes(), trust.read_bytes()
-        count, first, second, third, last = struct.unpack_from('<5I', after)
-        if (count != 4 or (first, second, third) != tuple(4+x for x in struct.unpack_from('<3I', before, 4))
-                or after[first:last] != before[16:] or len(after) - last != 72
-                or struct.unpack_from('<I', after, last)[0] != 2
-                or struct.unpack_from('<I', after, last+20)[0] != 2
-                or after[last+24:] != b''.join(bytes.fromhex(h) + bytes([2, 0, 0, 0]) for h in sorted(hashes))):
+        first, last = 20, struct.unpack_from('<I', after, 16)[0]
+        if (validate_bundle(after, count) != tuple(sorted(hashes)) or
+                struct.unpack_from('<3I', after, 4) != tuple(4+x for x in struct.unpack_from('<3I', before, 4))
+                or after[first:last] != before[16:]):
             raise ValueError('runtime trust modules differ from inputs')
         report = dict(data_ramdisk=request['data_ramdisk'], gpu_addon=str(addon.replace(out / addon.name)),
                       trust_cache=str(trust.replace(out / trust.name)))
         (work / 'generated.json').write_text(json.dumps(report, indent=2) + '\n')
         (work / 'generated.json').replace(out / 'generated.json')
-    print('PASS: original three trust modules and only two signed boot helpers')
+    print(f'PASS: three unchanged system trust modules and {count} verified objects')
 
 
 if __name__ == '__main__':

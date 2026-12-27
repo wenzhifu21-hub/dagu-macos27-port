@@ -11,6 +11,7 @@ import hashlib
 import importlib.util
 import json
 import os
+import plistlib
 from pathlib import Path
 import shutil
 import struct
@@ -47,7 +48,7 @@ def check_archive(data):
             raise ValueError(f"unexpected iPadOS archive marker {old!r}")
 
 
-def check_runtime(directory):
+def check_runtime(directory, metal=False):
     """The upstream runtime still records the boot shim under the gpu_addon key."""
     inputs = json.loads((directory / "inputs.json").read_text(encoding="utf-8"))["inputs"]
     addon = inputs.get("gpu_addon")
@@ -61,7 +62,7 @@ def check_runtime(directory):
     data = path.read_bytes()
     if hashlib.sha256(data).hexdigest() != addon["sha256"]:
         raise ValueError("runtime addon SHA-256 mismatch")
-    runtime_builder.check_addon(data)
+    runtime_builder.check_addon(data, metal=metal)
 
 
 class ProfileTests(unittest.TestCase):
@@ -172,12 +173,53 @@ class ArtifactTests(unittest.TestCase):
     @unittest.skipUnless(sys.platform == "darwin", "requires Xcode and codesign")
     def test_xcode_helpers(self):
         request = self.fixture()
-        runtime_builder.build(request)
+        with patch.dict(os.environ, {'DAGU_METAL_TREE': ''}):
+            runtime_builder.build(request)
         out = Path(request["output"])
         report = json.loads((out / "generated.json").read_text())
         self.assertEqual(report["data_ramdisk"], request["data_ramdisk"])
         self.assertTrue(Path(report["trust_cache"]).is_file())
         runtime_builder.check_addon(Path(report["gpu_addon"]).read_bytes())
+
+    @unittest.skipUnless(sys.platform == 'darwin' and os.environ.get('DAGU_METAL_TREE'),
+                         'requires a freshly built A650 bundle')
+    def test_xcode_desktop(self):
+        request = self.fixture()
+        runtime_builder.build(request)
+        out = Path(request['output'])
+        report = json.loads((out / 'generated.json').read_text())
+        self.assertEqual(4, runtime_builder.check_addon(Path(report['gpu_addon']).read_bytes(), metal=True))
+
+    def test_desktop_requires_exact_signed_inputs(self):
+        def executable(kind):
+            return struct.pack("<8I", 0xfeedfacf, 0x100000c, 0x80000002, kind, 0, 0, 0, 0)
+        profile = runtime_builder
+        prefix = profile.PLUGIN
+        contents = {name: (0o755, executable(2)) for name in profile.EXECUTABLES}
+        contents.update({
+            profile.PUBLISH: (0o644, b'1\n'),
+            prefix + 'Info.plist': (0o644, plistlib.dumps(dict(
+                CFBundleIdentifier='org.blu-sharky.NativeAdrenoMetal',
+                CFBundleExecutable='NativeAdrenoMetal', NSPrincipalClass='NativeAdrenoMetalDevice'))),
+            prefix + 'Resources/gpu-build.json': (0o644, json.dumps(
+                dict(component=profile.METAL, target='macos27')).encode()),
+            prefix + '_CodeSignature/CodeResources': (0o644, b'fixture'),
+            prefix + 'MacOS/NativeAdrenoMetal': (0o755, executable(8)),
+            prefix + 'MacOS/libvulkan_freedreno.dylib': (0o755, executable(6)),
+        })
+
+        def encode(items):
+            return hooks.write_addon([dict(name=n, mode=m, body=b) for n, (m, b) in items.items()])
+
+        self.assertEqual(profile.check_addon(encode(contents), metal=True), 4)
+        with self.assertRaises(ValueError):
+            profile.check_addon(encode(contents))
+        for key, value in [('Library/LaunchDaemons/extra.plist', (0o644, b'injected')),
+                           (prefix+'MacOS/NativeAdrenoMetal', (0o755, executable(2))),
+                           (prefix+'Resources/gpu-build.json', (0o644, b'{}')),
+                           (profile.PUBLISH, (0o644, b'0\n'))]:
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                profile.check_addon(encode({**contents, key: value}), metal=True)
 
     def test_mixed_archive_rejected(self):
         markers = b"!<arch>\nSysHookProfileMacos.o SysHookMount.o SysHookConsole.o " + MAC.encode()
@@ -223,11 +265,12 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__, add_help=False)
     parser.add_argument("--archive", type=Path)
     parser.add_argument("--runtime-dir", type=Path)
+    parser.add_argument("--metal", action="store_true")
     args, rest = parser.parse_known_args()
     if args.archive is not None:
         check_archive(args.archive.read_bytes())
         print(f"PASS macOS SysHook profile markers in {args.archive}")
     if args.runtime_dir is not None:
-        check_runtime(args.runtime_dir)
+        check_runtime(args.runtime_dir, args.metal)
         print(f"PASS macOS APFS boot shim in {args.runtime_dir}")
     unittest.main(argv=[__file__, *rest])

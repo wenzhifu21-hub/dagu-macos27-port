@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
   push:
     branches: ['codex/dagu-26c5035r']
-    paths-ignore: ['**/*.md', '.github/workflows/dagu-firmware.yml', '.github/workflows/dagu-media.yml', '.github/workflows/dagu-validation.yml']
+    paths-ignore: ['**/*.md', '.github/workflows/dagu-firmware.yml', '.github/workflows/dagu-media.yml', '.github/workflows/dagu-validation.yml', '.github/workflows/dagu-metal.yml', 'scripts/dagu/macos27_metal.py', 'patches/dagu-macos27-shared-memory.patch']
 
 permissions:
   contents: read
@@ -39,6 +39,8 @@ jobs:
           python3 porting/macos27/test_macos_image.py
           python3 porting/macos27/test_macos_root.py
           python3 porting/macos27/test_macos_hooks.py
+          python3 porting/macos27/test_trust.py
+          python3 porting/macos27/test_gpu_abi.py --unixnu ../UniXNU
           python3 -m venv "$RUNNER_TEMP/dagu-verifier"
           "$RUNNER_TEMP/dagu-verifier/bin/python" -m pip install cryptography
           "$RUNNER_TEMP/dagu-verifier/bin/python" package/drivers/UfsDisk/tests/test_mac_windows.py
@@ -227,13 +229,14 @@ jobs:
           export HOMEBREW_NO_AUTO_UPDATE=1
           brew install mtools nasm acpica dtc blacktop/tap/ipsw openssl@3
           export PATH="$(brew --prefix openssl@3)/bin:$PATH"
-          if ! command -v lld-link; then brew install llvm lld; fi
-          export PATH="$PATH:$(brew --prefix llvm)/bin:$(brew --prefix lld)/bin"
+          brew install llvm lld
+          edk_path="$(brew --prefix llvm)/bin:$(brew --prefix lld)/bin:$PATH"
+          (export PATH="$edk_path"; clang --version; lld-link --version)
           opts=(-D ../device --config ../device/unixnu.gha.toml --os macos-27)
           # Each hosted runner is disposable. No real device ID, seed, firmware
           # or Apple binaries are uploaded. Bind a fresh volume to its own kernel.
           export UNIXNU_UNIQUE_CHIP_ID="$(python3 -c 'import secrets; print(secrets.token_hex(8))')"
-          python3 ./unixnu build firmware "${opts[@]}"
+          PATH="$edk_path" python3 ./unixnu build firmware "${opts[@]}"
           # Make a fresh owner policy set, then replace the kernel-only public
           # key with the one paired with this signed root. Never upload either.
           df -h .
@@ -241,12 +244,15 @@ jobs:
           python3 -u ../device/scripts/dagu/macos27_root.py --prepare --images "$RUNNER_TEMP/raw-volumes" \
             --workspace "$RUNNER_TEMP/installation" --output "$RUNNER_TEMP/root"
           export DAGU_ROOT_PUBLIC_PEM="$RUNNER_TEMP/installation/build/verified-root-host/keys/owner-public.pem"
-          python3 ./unixnu build kernel payload --init-data "${opts[@]}"
           work=../device/out/dagu/macos-27.3-26C5035r/dagu_macos
+          # Force dependencies to notice the owner-Data header even on incremental XNU builds.
+          test -f "$work/tree/build/xnu/owner-data-volume.h"
+          touch "$work/tree/build/xnu/owner-data-volume.h"
+          python3 ./unixnu build kernel payload --init-data "${opts[@]}"
           python3 ../device/porting/macos27/check_final_kernel.py --wifi --read-only "$work/kernel/kernel.macho"
           python3 ../device/porting/macos27/test_storage_abi.py --candidate "$work/kernel/kernel.macho"
           python3 ../device/porting/macos27/test_macos_hooks.py --archive "$work/tree/build/dagu/libSysHook.a" --runtime-dir "$work/runtime"
-          python3 ./unixnu bootimg "${opts[@]}" --output "$RUNNER_TEMP/boot.img"
+          PATH="$edk_path" python3 ./unixnu bootimg "${opts[@]}" --output "$RUNNER_TEMP/boot.img"
           python3 ../device/porting/macos27/check_handoff.py --boot "$RUNNER_TEMP/boot.img" --root-dir "$RUNNER_TEMP/root"
           python3 - "$RUNNER_TEMP/boot.json" <<'PY'
           import json, sys

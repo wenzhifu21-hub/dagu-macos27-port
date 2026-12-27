@@ -45,5 +45,6 @@ jobs:
         run: |
           set -euo pipefail
           "$(brew --prefix python@3.13)/bin/python3.13" -u device/scripts/dagu/macos27_metal.py --tree "$RUNNER_TEMP/dagu-metal"
+          DAGU_METAL_TREE="$RUNNER_TEMP/dagu-metal" python3 device/porting/macos27/test_macos_hooks.py ArtifactTests.test_xcode_desktop
           git -C UniXNU diff --quiet HEAD
           echo "Signed macOS A650 build only. No GPU execution or files published." >> "$GITHUB_STEP_SUMMARY"
