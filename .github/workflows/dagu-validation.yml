@@ -1,0 +1,66 @@
+name: dagu host and network checks
+on:
+  workflow_dispatch:
+  push:
+    branches: ['codex/dagu-26c5035r']
+    paths:
+      - '.github/workflows/dagu-validation.yml'
+      - 'package/**'
+      - 'scripts/check-device.sh'
+      - 'scripts/dagu/*ath11k*'
+      - 'scripts/dagu/dagu-wifi.py'
+      - 'porting/macos27/test_ath11k_sources.py'
+permissions:
+  contents: read
+
+jobs:
+  host:
+    runs-on: macos-26-intel
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: device
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: UniXNU/UniXNU
+          ref: ccd2dc1b4e25d518e007812f39ce375164c8cebe
+          path: UniXNU
+          submodules: recursive
+          persist-credentials: false
+      - name: Run Mach-O checks and all board host suites
+        working-directory: device
+        run: |
+          export PATH="$(brew --prefix llvm@20)/bin:$PATH"
+          bash scripts/check-device.sh
+
+  wifi:
+    runs-on: macos-26-intel
+    timeout-minutes: 25
+    env:
+      UNIXNU_XNU_TARGET: macosx
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: device
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: UniXNU/UniXNU
+          ref: ccd2dc1b4e25d518e007812f39ce375164c8cebe
+          path: UniXNU
+          persist-credentials: false
+      - name: Fetch pinned QCA6390 source dependencies
+        working-directory: device
+        run: |
+          python3 porting/macos27/test_ath11k_sources.py
+          python3 scripts/dagu/prepare-ath11k-workspace.py --fetch
+          python3 scripts/dagu/prepare-ath11k-workspace.py --check
+      - name: Build and verify ath11k archive without publishing it
+        working-directory: device
+        run: |
+          export PATH="$(brew --prefix llvm@20)/bin:$PATH"
+          python3 scripts/dagu/build-dagu-ath11k-wifi.py --jobs 3
+          python3 scripts/dagu/build-dagu-ath11k-wifi.py --verify-only
+          python3 scripts/dagu/dagu-wifi.py --checkout . --check-config
