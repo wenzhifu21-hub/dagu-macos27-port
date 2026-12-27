@@ -173,6 +173,7 @@ jobs:
           python3 ../device/scripts/dagu/dagu-gop-display.py --macos27 --audit --candidate "$candidate"
           python3 ../device/scripts/dagu/test_macos27_hid.py --candidate "$candidate"
           python3 ../device/porting/macos27/test_display_abi.py --candidate "$candidate"
+          python3 ../device/porting/macos27/test_usb_host.py --candidate "$candidate"
           python3 ../device/scripts/dagu/macos27_accelerator.py --plan scripts/data/ioaccelerator-base-abi-26C5035r.json --candidate "$candidate"
       - name: Rebuild with the pinned arm64e ath11k library
         id: network

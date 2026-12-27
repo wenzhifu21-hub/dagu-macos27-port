@@ -46,7 +46,8 @@ def main():
     if args.candidate:
         kernel = args.candidate.resolve(strict=True)
         jobs += [[DAGU + 'test_macos27_hid.py', '--candidate', kernel],
-                 [HERE + 'test_display_abi.py', '--candidate', kernel]]
+                 [HERE + 'test_display_abi.py', '--candidate', kernel],
+                 [HERE + 'test_usb_host.py', '--candidate', kernel]]
         if args.final:
             jobs += [[HERE + 'test_storage_abi.py', '--candidate', kernel],
                      [HERE + 'check_final_kernel.py', '--wifi', '--read-only', kernel]]
