@@ -38,6 +38,55 @@ def block(magic, identity=None):
     return body
 
 
+class OuterLayoutTests(unittest.TestCase):
+    def setUp(self):
+        self.path = Path(self.enterContext(tempfile.TemporaryDirectory())) / "gpt_head.bin"
+
+    def backup(self, parts):
+        table = bytearray(8192)
+        for i, (label, first, last) in enumerate(parts):
+            struct.pack_into("<16s16sQQQ72s", table, i * 128, uuid.UUID(int=1).bytes_le,
+                             uuid.UUID(int=2 + i).bytes_le, first, last, 0, label.encode("utf-16-le"))
+        hdr = bytearray(4096)
+        struct.pack_into("<8s4I4Q16sQ3I", hdr, 0, b"EFI PART", 65536, 92, 0, 0,
+                         1, 20000005, 6, 20000000, uuid.UUID(int=10).bytes_le,
+                         2, 64, 128, zlib.crc32(table))
+        struct.pack_into("<I", hdr, 16, zlib.crc32(hdr[:92]))
+        return bytes(4096) + hdr + table
+
+    def test_occupied_and_dedicated_spaces(self):
+        parts = [("super", 6, 99), ("userdata", 100, 20000000)]
+        self.path.write_bytes(self.backup(parts))
+        result = builder.audit_outer_gpt(self.path)
+        self.assertEqual(result["unixnu_bytes"], 0)
+        self.assertEqual(result["largest_gap_bytes"], 0)
+        self.assertFalse(result["contiguous_gap_fits_reference"])
+        self.assertFalse(result["secondary_gpt_verified"])
+        parts[1] = ("userdata", 100, 20000000 - 12582912)
+        self.path.write_bytes(self.backup(parts))
+        self.assertTrue(builder.audit_outer_gpt(self.path)["contiguous_gap_fits_reference"])
+        parts.append(("unixnu", 20000001 - 12582912, 20000000))
+        self.path.write_bytes(self.backup(parts))
+        self.assertEqual(builder.audit_outer_gpt(self.path)["unixnu_bytes"], 48 * 1024**3)
+
+    def test_overlap_and_duplicate(self):
+        for parts in [[("super", 6, 99), ("userdata", 97, 120)],
+                      [("super", 6, 99), ("userdata", 100, 120), ("userdata", 121, 123)]]:
+            self.path.write_bytes(self.backup(parts))
+            with self.assertRaises(ValueError):
+                builder.audit_outer_gpt(self.path)
+
+    def test_corrupt_header_entries_and_truncation(self):
+        data = self.backup([("super", 6, 99), ("userdata", 100, 20000000)])
+        for pos in (4096 + 16, 8192 + 56):
+            self.path.write_bytes(data[:pos] + bytes([data[pos] ^ 1]) + data[pos+1:])
+            with self.assertRaisesRegex(builder.disk.BuildError, "CRC32"):
+                builder.audit_outer_gpt(self.path)
+        self.path.write_bytes(data[:-1])
+        with self.assertRaisesRegex(builder.disk.BuildError, "truncated"):
+            builder.audit_outer_gpt(self.path)
+
+
 class ImagePlanTests(unittest.TestCase):
     def test_dry_run_has_no_devices_or_output(self):
         output = io.StringIO()

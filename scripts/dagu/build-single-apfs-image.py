@@ -369,20 +369,24 @@ def protective_mbr(total_sectors) -> bytes:
     return bytes(sector)
 
 
-def parse_gpt(handle) -> dict:
+def parse_gpt(handle, *, sector_size=SECTOR) -> dict:
     """Parse+verify the primary GPT of an open binary file handle."""
+    if sector_size not in (SECTOR, BLOCK4K):
+        raise BuildError("unsupported GPT sector size")
     handle.seek(0)
-    mbr = handle.read(SECTOR)
-    handle.seek(SECTOR)
+    mbr = handle.read(sector_size)
+    handle.seek(sector_size)
     raw = handle.read(92)
-    if raw[0:8] != b"EFI PART":
+    if len(raw) != 92 or raw[0:8] != b"EFI PART":
         raise BuildError("source image has no GPT (EFI PART signature missing at LBA 1)")
     header_size = struct.unpack_from("<I", raw, 12)[0]
     header_crc = struct.unpack_from("<I", raw, 16)[0]
-    if header_size < 92 or header_size > SECTOR:
+    if header_size < 92 or header_size > sector_size:
         raise BuildError(f"source GPT header size {header_size} is invalid")
-    handle.seek(SECTOR)
+    handle.seek(sector_size)
     full = bytearray(handle.read(header_size))
+    if len(full) != header_size:
+        raise BuildError("truncated GPT header")
     struct.pack_into("<I", full, 16, 0)
     if zlib.crc32(bytes(full)) & 0xFFFFFFFF != header_crc:
         raise BuildError("source GPT header CRC32 mismatch")
@@ -391,11 +395,17 @@ def parse_gpt(handle) -> dict:
     entry_count = struct.unpack_from("<I", raw, 80)[0]
     entry_size = struct.unpack_from("<I", raw, 84)[0]
     entries_crc = struct.unpack_from("<I", raw, 88)[0]
-    if entry_count > 1024 or entry_size != GPT_ENTRY_BYTES:
+    if not 0 < entry_count <= 1024 or entry_size != GPT_ENTRY_BYTES:
         raise BuildError(f"source GPT entry geometry is unsupported "
                          f"({entry_count} x {entry_size} B)")
-    handle.seek(entries_lba * SECTOR)
+    sectors = (entry_count * entry_size + sector_size - 1) // sector_size
+    if not (cur == 1 and entries_lba >= 2 and entries_lba + sectors <= first_usable
+            <= last_usable < bak - sectors and entries_lba * sector_size < 1 << 63):
+        raise BuildError("invalid primary GPT bounds")
+    handle.seek(entries_lba * sector_size)
     table = handle.read(entry_count * entry_size)
+    if len(table) != entry_count * entry_size:
+        raise BuildError("truncated GPT entries")
     if zlib.crc32(table) & 0xFFFFFFFF != entries_crc:
         raise BuildError("source GPT entries CRC32 mismatch")
     parts = []

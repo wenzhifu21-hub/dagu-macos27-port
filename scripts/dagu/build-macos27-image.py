@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Audit macOS 26C5035r images and stage offline files for inspection.
 
---dry-run prints the plan. Add --images DIR to verify OS.raw.dmg,
+--dry-run prints the plan. --gpt-head FILE inspects only an existing 4K
+LUN 0 primary GPT backup and reports capacity without serials or partition IDs. Add --images DIR to verify OS.raw.dmg,
 SystemOS.raw.dmg and App.raw.dmg against UniXNU's unmodified OS profile.
 --stage-data --images DIR requires a macOS host and root to preserve owners.
 It creates a private, fresh /private/tmp directory and leaves it for inspection.
@@ -434,12 +435,52 @@ def stage(report, directory):
         json.dump(report, out, indent=2)
 
 
+def audit_outer_gpt(path):
+    """Compare a saved 4K Android GPT to the UFS driver's 48 GiB reference layout."""
+    with regular_input(path) as stream:
+        require(os.fstat(stream.fileno()).st_size <= 4 << 20, "expected a GPT header backup")
+        gpt = disk.parse_gpt(stream, sector_size=disk.BLOCK4K)
+    parts = sorted(gpt["parts"], key=lambda part: part["first_lba"])
+    next_lba = gpt["first_usable"]
+    names, ids = {}, set()
+    largest = 0
+    for p in parts:
+        name, first, last = p["name"], p["first_lba"], p["last_lba"]
+        require(next_lba <= first <= last <= gpt["last_usable"], "overlapping or out-of-range partition")
+        require(name and "\x00" not in name and "\ufffd" not in name and name not in names,
+                "invalid or duplicate partition label")
+        require(p["uuid"] not in ids and uuid.UUID(p["uuid"]).int, "duplicate or zero partition UUID")
+        ids.add(p["uuid"])
+        largest = max(largest, first - next_lba)
+        names[name] = last + 1 - first
+        next_lba = last + 1
+    largest = max(largest, gpt["last_usable"] + 1 - next_lba)
+    require("userdata" in names and "super" in names, "expected Android LUN 0")
+    header = (REPO / "package/drivers/UfsDisk/include/UfsDiskAbi.h").read_text(encoding="utf-8")
+    def blocks(key):
+        match = re.search(r"^#define\s+UFSDISK_" + key + r"_BLOCKS_4K\s+([0-9]+)ULL\b", header, re.M)
+        require(match, f"UfsDisk geometry missing: {key}")
+        return int(match[1])
+    expected = blocks("UNIXNU_TOTAL")
+    require(blocks("DISK0") == disk.DUID_DISK_BLOCKS_4K and
+            expected == blocks("DISK0") + blocks("LOGRESERVE"), "inconsistent UFS layout")
+    return dict(primary_gpt_verified=True, secondary_gpt_verified=False,
+                sector_bytes=disk.BLOCK4K, partitions=len(parts),
+                userdata_bytes=names["userdata"] * disk.BLOCK4K,
+                unixnu_bytes=names.get("unixnu", 0) * disk.BLOCK4K,
+                reference_bytes=expected * disk.BLOCK4K,
+                largest_gap_bytes=largest * disk.BLOCK4K,
+                contiguous_gap_fits_reference=largest >= expected,
+                device_access=False)
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--dry-run", action="store_true")
     mode.add_argument("--stage-data", action="store_true")
     mode.add_argument("--stage-system", action="store_true")
+    parser.add_argument("--gpt-head", type=Path, help="inspect a regular file with the 4K primary GPT")
     parser.add_argument("--images", type=Path)
     parser.add_argument("--data-stage", type=Path, help="directory with Data.cdr and its staging.json")
     args = parser.parse_args(argv)
@@ -448,6 +489,12 @@ def main(argv=None):
     if args.data_stage and not args.stage_system:
         parser.error("--data-stage requires --stage-system")
     report = plan()
+    if args.gpt_head:
+        if not args.dry_run:
+            parser.error("--gpt-head requires --dry-run")
+        report["android"] = audit_outer_gpt(args.gpt_head)
+        if not report["android"]["unixnu_bytes"]:
+            report["blockers"].append("Missing unixnu partition on LUN 0. Do not change the Android GPT.")
     if args.stage_data:
         stage(report, args.images)
     elif args.stage_system:
