@@ -8,6 +8,29 @@
 GAP-22 Phase 2 每进程 SMMU + `CP_SMMU_TABLE_UPDATE(0x53)` 环内切表 + 方法 19/20/21 + `DebugTrace v2` 已真机验收
 （`ARCHITECTURE.md` §0.1）。
 
+## macOS 27.3 的 Metal 诊断
+
+上述真机记录来自 iPadOS。macOS 路径仍待实机验证。启用 `DAGU_MACOS27_ACCELERATOR` 时，
+Turnip 用 `0x4147` 建立连接。插件用 `0x4147xxxx` 报告进度，驱动返回
+`kIOReturnUnsupported`，不分配用户客户端、槽位或 SMMU 地址空间。低 16 位全零的保留值也会被拒绝。
+
+HWMonitor 的 DEBUG 级只读节点 `gpu.metal_marks` 统计所有非零标记。以下累计值仅统计
+`AGXAccelerator` 收到的、进程名为 `WindowServer` 的标记，进程名只用于诊断。
+
+| 标记 | 只读节点 | 插件报告的进度 |
+|---|---|---|
+| `6800` | `gpu.ws_metal_enter` | 进入渲染服务器的设备创建流程 |
+| `6801` | `gpu.ws_metal_turnip` | 找到可读的 Turnip 动态库 |
+| `6802` | `gpu.ws_metal_device` | 桥接层返回设备对象 |
+| `6803` | `gpu.ws_metal_returning` | 即将调用 `iogpu::install` |
+| `68f1` | `gpu.ws_metal_no_turnip` | 无法定位或读取动态库 |
+| `68f2` | `gpu.ws_metal_no_device` | 尝试缓存目录及设备创建后仍无设备 |
+
+这些计数可能跨越多次重试。即使收到 `6803`，仍需验证真实连接、GPU 提交和围栏完成，以及画面输出。
+`tests/run-host-tests.sh` 会分别编译 macOS 与 iPadOS 的 `tests/metal_policy_test.cpp`。
+
+## 目录
+
 | 目录 | 内容 |
 |---|---|
 | `include/` | 纯接口：`Gpu*.h` 抽象 + `A650Abi.h`/`A650Layout.h`/`A650Regs.h`/`A650SmmuRegs.h` 契约 |

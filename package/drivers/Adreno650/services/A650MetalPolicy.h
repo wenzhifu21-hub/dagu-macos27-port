@@ -18,6 +18,36 @@ static inline UINT32 BaseAdrenoFlags()
 }
 
 #if defined(DAGU_MACOS27_ACCELERATOR)
+// NativeAdrenoUserTest.h Gpu::mark sends 0x4147xxxx as an IOServiceOpen
+// progress report. Only the short type 0x4147 opens the Turnip connection.
+// Counters are independent, untrusted observations, never authorization or
+// evidence of a completed submission. Do not retain the plugin's text stream.
+struct MacMetalProgress {
+    UINT64 markers, wsEnter, wsTurnip, wsDevice, wsReturning, wsNoTurnip, wsNoDevice;
+
+    template <typename IsRenderServer>
+    bool consume(UINT32 type, IsRenderServer isRenderServer)
+    {
+        if ((type >> 16) != abi::kPluginOpenType) return false;
+        const UINT32 code = type & 0xffffu;
+        if (!code) return true; // Reserved. Reject without counting a report.
+        __atomic_add_fetch(&markers, 1u, __ATOMIC_RELAXED);
+        UINT64 *counter;
+        // NativeAdrenoMetalPlugin.mm deviceForPort, macOS render server branch.
+        switch (code) {
+            case 0x6800: counter = &wsEnter; break;
+            case 0x6801: counter = &wsTurnip; break;
+            case 0x6802: counter = &wsDevice; break;
+            case 0x6803: counter = &wsReturning; break; // Before iogpu::install.
+            case 0x68f1: counter = &wsNoTurnip; break;
+            case 0x68f2: counter = &wsNoDevice; break;
+            default: return true; // Text, telemetry or another progress code.
+        }
+        if (isRenderServer()) __atomic_add_fetch(counter, 1u, __ATOMIC_RELAXED);
+        return true;
+    }
+};
+
 template <typename Parse>
 static inline bool MacMetalRequested(Parse parse)
 {

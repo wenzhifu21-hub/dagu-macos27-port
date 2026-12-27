@@ -1183,6 +1183,9 @@ OSObject *A650AcceleratorService::copyProperty(const char *key) const
 }
 
 #define super IOService
+#if defined(DAGU_MACOS27_ACCELERATOR)
+static MacMetalProgress gMacMetalProgress{};
+#endif
 /* user client 创建逻辑提成自由函数：普通服务与 AGXAccelerator（真 IOAcceleratorES 子类）
  * 共用同一份，避免两处实现漂移。 */
 static IOReturn MakeUserClient(IOService *provider, task_t owningTask, void *securityID,
@@ -1190,6 +1193,18 @@ static IOReturn MakeUserClient(IOService *provider, task_t owningTask, void *sec
 {
     if (!handler) return kIOReturnBadArgument;
     *handler = nullptr;
+
+#if defined(DAGU_MACOS27_ACCELERATOR)
+    // A marker never owns a client, an open record, or an SMMU context. Look
+    // up the sender only for the six relevant codes, before allocating anything.
+    if (gMacMetalProgress.consume(type, [&] {
+            const char *name = provider ? provider->getName() : nullptr;
+            if (!name || __builtin_strcmp(name, "AGXAccelerator")) return false;
+            char comm[32]{};
+            proc_name(task_pid(owningTask), comm, (int)sizeof(comm));
+            return __builtin_memcmp(comm, "WindowServer", sizeof("WindowServer")) == 0;
+        })) return kIOReturnUnsupported;
+#endif
 
     /* 关键：在**创建之前**留痕。
      * IOUserClient.cpp:4515 的 mac_iokit_check_open 在 newUserClient 之后执行，被拒时我们
@@ -1223,7 +1238,10 @@ static IOReturn MakeUserClient(IOService *provider, task_t owningTask, void *sec
      *
      * 所以：**只放行 kPluginOpenType(0x4147)**，其余一律拒绝并留痕。
      * 拒绝前把 type/pid 打出来，便于以后用 boot arg 做 A/B。 */
-    /* 接受 **AGX 家族**，不是只接受 0x4147。
+#if defined(DAGU_MACOS27_ACCELERATOR)
+    const bool agxFamily = type == abi::kPluginOpenType;
+#else
+    /* iPadOS 保留原有 AGX 家族连接行为。
      *
      * 真机 fl31 记录：只放行 0x4147 时，有 **118 次**合法打开被拒，type 形如
      *   0x41477020 / 0x41477065 / 0x4147706e / 0x41477064 / 0x41477049 / 0x41477075 …
@@ -1235,6 +1253,7 @@ static IOReturn MakeUserClient(IOService *provider, task_t owningTask, void *sec
      * 只拒绝真正的异族 type —— 其中 type 1 是**系统原生 IOGPU**（`NativeAdrenoPublish.cpp:1324-1326`），
      * 它按自己的 ABI 调 selector 2（in=0/out=536），我们没实现、也不该实现。 */
     const bool agxFamily = (type == abi::kPluginOpenType) || ((type >> 16) == abi::kPluginOpenType);
+#endif
     if (!agxFamily) {
         LOG_ERROR(TAG_GPU, GPU_PUBLISH,
             "refusing open type=0x%x pid=%d: not an 'AG' family open "
@@ -2391,6 +2410,14 @@ BOOL GpuNodeErrs(VOID *, UINT64 *out)
     return true;
 }
 
+#if defined(DAGU_MACOS27_ACCELERATOR)
+BOOL GpuNodeMetal(VOID *ctx, UINT64 *out)
+{
+    *out = __atomic_load_n(static_cast<UINT64 *>(ctx), __ATOMIC_RELAXED);
+    return true;
+}
+#endif
+
 void RegisterGpuNodes()
 {
     struct Entry {
@@ -2398,7 +2425,13 @@ void RegisterGpuNodes()
         const char *unit;
         UINT32 level;
         HwMonReadU64Fn fn;
+#if defined(DAGU_MACOS27_ACCELERATOR)
+        VOID *ctx = nullptr;
+#endif
     };
+#if defined(DAGU_MACOS27_ACCELERATOR)
+    auto &progress = dagu_gpu::gMacMetalProgress;
+#endif
     /* 型号是常量（BASIC）；active/freq_mhz/errors 是前端总览要的（BASIC）；
      * 中断/围栏计数是 DETAIL；忙计数要读 MMIO 计数器、代价最高，放 DEBUG。 */
     const Entry nodes[] = {
@@ -2411,6 +2444,15 @@ void RegisterGpuNodes()
         {"gpu.dcvs_errs", "", HW_MON_LVL_DETAIL, &GpuNodeDcvsErrs},
         {"gpu.dcvs_fused", "", HW_MON_LVL_DETAIL, &GpuNodeDcvsFused},
         {"gpu.busy_ticks", "tick", HW_MON_LVL_DEBUG, &GpuNodeBusyTicks},
+#if defined(DAGU_MACOS27_ACCELERATOR)
+        {"gpu.metal_marks", "", HW_MON_LVL_DEBUG, &GpuNodeMetal, &progress.markers},
+        {"gpu.ws_metal_enter", "", HW_MON_LVL_DEBUG, &GpuNodeMetal, &progress.wsEnter},
+        {"gpu.ws_metal_turnip", "", HW_MON_LVL_DEBUG, &GpuNodeMetal, &progress.wsTurnip},
+        {"gpu.ws_metal_device", "", HW_MON_LVL_DEBUG, &GpuNodeMetal, &progress.wsDevice},
+        {"gpu.ws_metal_returning", "", HW_MON_LVL_DEBUG, &GpuNodeMetal, &progress.wsReturning},
+        {"gpu.ws_metal_no_turnip", "", HW_MON_LVL_DEBUG, &GpuNodeMetal, &progress.wsNoTurnip},
+        {"gpu.ws_metal_no_device", "", HW_MON_LVL_DEBUG, &GpuNodeMetal, &progress.wsNoDevice},
+#endif
     };
     (void)hw_mon_register_str("gpu.model", "gpu", "", HW_MON_LVL_BASIC, "Adreno 650");
     for (UINTN i = 0; i < sizeof(nodes) / sizeof(nodes[0]); ++i) {
@@ -2422,7 +2464,11 @@ void RegisterGpuNodes()
         desc.level = nodes[i].level;
         desc.read_u64_fn = nodes[i].fn;
         desc.read_fn = nullptr;
+#if defined(DAGU_MACOS27_ACCELERATOR)
+        desc.ctx = nodes[i].ctx;
+#else
         desc.ctx = nullptr;
+#endif
         (void)hw_mon_register(&desc);
     }
 }

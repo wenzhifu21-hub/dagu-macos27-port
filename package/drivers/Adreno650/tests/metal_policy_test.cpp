@@ -34,6 +34,36 @@ int main()
 {
 #if defined(DAGU_MACOS27_ACCELERATOR)
     CHECK(BaseAdrenoFlags() == abi::kParamsHostImport);
+    MacMetalProgress progress{};
+    unsigned lookups = 0;
+    auto windowServer = [&] { ++lookups; return true; };
+    CHECK(!progress.consume(0x4147, windowServer)); // Real Turnip open.
+    CHECK(!progress.consume(1, windowServer));      // Native IOGPU, rejected separately.
+    CHECK(!progress.consume(0x41466802, windowServer));
+    CHECK(!progress.consume(0x41486802, windowServer));
+    CHECK(progress.consume(0x41470000, windowServer));
+    CHECK(!progress.markers && !lookups);
+
+    // Every encoded marker must stop before user-client allocation, including
+    // text, diagnostic rows and codes added by later versions of the plugin.
+    for (UINT32 code = 1; code <= 0xffff; ++code)
+        CHECK(progress.consume(0x41470000u | code, windowServer));
+    CHECK(progress.markers == 65535 && lookups == 6);
+    CHECK(progress.wsEnter == 1 && progress.wsTurnip == 1 && progress.wsDevice == 1);
+    CHECK(progress.wsReturning == 1 && progress.wsNoTurnip == 1 && progress.wsNoDevice == 1);
+
+    MacMetalProgress session{};
+    CHECK(session.consume(0x41476802, [] { return false; }));
+    CHECK(session.markers == 1 && session.wsDevice == 0);
+    CHECK(session.consume(0x41476800, windowServer) && session.wsEnter == 1);
+    CHECK(session.consume(0x414768f1, windowServer) && session.wsNoTurnip == 1);
+    CHECK(session.consume(0x41476800, windowServer) && session.wsEnter == 2);
+    CHECK(session.consume(0x41476801, windowServer) && session.wsTurnip == 1);
+    CHECK(session.consume(0x414768f2, windowServer) && session.wsNoDevice == 1);
+    CHECK(!session.wsDevice && !session.wsReturning);
+    CHECK(session.consume(0x41476802, windowServer) && session.wsDevice == 1);
+    CHECK(session.consume(0x41476803, windowServer) && session.wsReturning == 1);
+    CHECK(!session.consume(0x4147, windowServer) && session.markers == 8);
     for (int metal = -1; metal <= 2; ++metal) {
         for (int addon = -1; addon <= 2; ++addon) {
             auto parse = [&](const char *name, void *value, int bytes) {
@@ -54,7 +84,7 @@ int main()
         CHECK(service.calls == i + 1u);
     }
 #if __STDC_HOSTED__
-    puts("PASS: macOS A650 opt-in, plugin properties, no owned coherence");
+    puts("PASS: macOS A650 opt-in, properties, coherence, marker rejection and WindowServer counters");
 #endif
 #else
     CHECK(BaseAdrenoFlags() == (abi::kParamsHostImport | abi::kParamsOwnedCoherent));

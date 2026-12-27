@@ -110,6 +110,11 @@ static inline int clock_gettime(int clock, struct timespec *ts) {
                    COMMON / 'init/DaguInitTable.cpp']
         suite('board_init_' + profile, *(compile_unit(src, 'c++20', board_includes, *defs)
                                          for src in sources))
+    gpu = PKG / 'drivers/Adreno650'
+    for profile in ('ipados', 'macos'):
+        flags = ['-DDAGU_MACOS27_ACCELERATOR=1'] if profile == 'macos' else []
+        suite('metal_policy_' + profile, compile_unit(gpu / 'tests/metal_policy_test.cpp', 'c++17',
+                                                     [gpu / 'include', gpu / 'services', COMMON], *flags))
     usb = PKG / 'drivers/Usb'
     suite('usb_root', compile_unit(usb / 'tests/usb_root_test.cpp', 'c++17', [COMMON, usb]))
     suite('usb_cdc', compile_unit(usb / 'tests/readonly_cdc_test.cpp', 'c++17', [COMMON, usb]))
