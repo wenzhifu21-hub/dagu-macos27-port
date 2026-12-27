@@ -11,7 +11,7 @@ The standalone Data.cdr is neither a packed RAM seed nor a dagu disk image.
 It places the three original APFS containers and optionally a staged Data
 container in a compact GPT test file inside a new host temporary directory.
 Only the first container is checked by the dagu UFS GPT parser. The separate
-containers do not implement the current XNU single-container mount contract.
+containers do not implement the macOS SHNGROOT v2 contract. See macos27_root.py.
 No repartitioning, OS/cryptex merge, physical disk selection or flash operation.
 """
 import argparse
@@ -75,8 +75,8 @@ def plan():
         "dagu_inner_gpt": disk.layout_geometry(disk.DUID_DISK_BLOCKS_4K),
         "deployable": False,
         "blockers": [
-            "Data.cdr is separate. UfsDisk expects Data and OS in the same APFS container.",
-            "The single-container path lacks a verified macOS SystemOS and App cryptex layout.",
+            "Data.cdr is separate. The boot payload requires its matching packed Data seed.",
+            "The compact GPT test discards whole-disk signatures. Use macos27_root.py for verified windows.",
             "The compact GPT experiment is for host inspection only. Never write it to a device.",
         ],
     }
