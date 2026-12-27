@@ -5,6 +5,7 @@ on:
     branches: ['codex/dagu-26c5035r']
     paths:
       - '.github/workflows/dagu-firmware.yml'
+      - 'porting/macos27/ram_firmware.py'
       - 'board.toml'
       - 'scripts/dagu/prepare-dagu-firmware.py'
       - 'dts/dagu.dts'
@@ -70,13 +71,15 @@ jobs:
           for tool in clang llvm-lib llvm-rc lld-link; do command -v "$tool"; done
           clang --version
           lld-link --version
-          python3 ./unixnu build firmware "${opts[@]}"
+          python3 ../device/porting/macos27/ram_firmware.py --build ../uefi-dagu -- python3 ./unixnu build firmware "${opts[@]}"
+          git -C ../uefi-dagu diff --exit-code -- Platforms/Xiaomi/daguPkg Silicon
       - name: Verify firmware-only boot container without publishing it
         working-directory: UniXNU
         run: |
           set -euo pipefail
           python3 ./unixnu bootimg -D ../device --config ../device/unixnu.gha.toml --os macos-27 \
             --ramdisk none --output "$RUNNER_TEMP/firmware-only.img"
+          python3 ../device/porting/macos27/ram_firmware.py --boot "$RUNNER_TEMP/firmware-only.img"
           cat "$RUNNER_TEMP/boot.json"
           echo "UEFI packing only. No macOS payload or hardware test." >> "$GITHUB_STEP_SUMMARY"
       - name: Compile the board ADT and round-trip a 224 MiB test FAT through the real boot packer
