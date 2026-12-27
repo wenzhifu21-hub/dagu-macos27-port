@@ -50,6 +50,20 @@ class Channel:
 
 
 class ProtocolTests(unittest.TestCase):
+    def test_milestones_only_after_a_completed_reply(self):
+        records = io.StringIO()
+        with patch.object(sys, 'stderr', records):
+            observe = server.milestones({'OS.vroot': (32, 4), 'OS': (1, 2)})
+            channel = Channel(request() + request(2, page=32) + request(3, page=33) + request(4, page=1),
+                              short_at=5)
+            with self.assertRaisesRegex(ValueError, 'short serial write'):
+                server.exchange(channel, io.BytesIO(b'Z' * 34 * 4096), observe)
+        lines = records.getvalue().splitlines()
+        self.assertEqual(len(lines), 2)
+        self.assertIn('directory, request 1', lines[0])
+        self.assertIn('OS.vroot, request 2', lines[1])
+        self.assertNotIn('ZZ', records.getvalue())
+
     def test_fragmented_live_reads_binary_transparency(self):
         data = bytes(range(256)) * 16 * 33
         first, second = request(count=32, page=1), request(seq=2)
@@ -109,8 +123,21 @@ class ProtocolTests(unittest.TestCase):
         with patch.object(server.time, 'sleep') as sleep:
             self.assertEqual(server.wait_for_device(Mock(side_effect=[[other], [other, a]])), 'COM12')
             sleep.assert_called_once()
+        pending = SimpleNamespace(vid=0x05ac, pid=0x8600, device='')
+        with patch.object(server.time, 'sleep') as sleep:
+            self.assertEqual(server.wait_for_device(Mock(side_effect=[[pending], [a]])), 'COM12')
+            sleep.assert_called_once()
         with self.assertRaisesRegex(ValueError, 'multiple'):
             server.wait_for_device(lambda: [a, b])
+        with patch.object(server.time, 'monotonic', side_effect=[0, 300]), self.assertRaisesRegex(ValueError, 'timed out'):
+            server.wait_for_device(lambda: [a])
+        ports = SimpleNamespace(comports=Mock(side_effect=[[a], [b]]))
+        no_port = SimpleNamespace(Serial=Mock())
+        with patch.dict(sys.modules, {'serial': no_port, 'serial.tools': SimpleNamespace(),
+                                      'serial.tools.list_ports': ports}), patch.object(sys, 'platform', 'win32'):
+            with self.assertRaisesRegex(ValueError, 'port changed'):
+                server.open_port(None)
+        no_port.Serial.assert_not_called()
         for port in ('COM0', 'COM03', r'\\.\COM1', 'COM2\n', 'socket://localhost', 'NUL', None):
             with self.subTest(port=port), self.assertRaises(ValueError):
                 server.com_name(port)
@@ -180,12 +207,17 @@ class GateTests(unittest.TestCase):
         channel = Channel(request(command=b'DAGUWR01'))
         self.serial.side_effect = None
         self.serial.return_value = channel
-        with self.assertRaisesRegex(ValueError, 'opcode'):
+        with patch.object(server, 'root_extents', return_value={}), self.assertRaisesRegex(ValueError, 'opcode'):
             server.run(*self.args, serve=True, port='COM6')
         self.assertTrue(channel.closed)
         self.serial.assert_called_once_with('COM6')
         self.assertEqual(channel.writes, [b'DAGUHI01'])
         self.assertEqual(self.image.read_bytes(), b'A' * 4096)
+
+    def test_recheck_directory_before_port_open(self):
+        with self.assertRaisesRegex(ValueError, 'invalid root header'):
+            server.run(*self.args, serve=True, port='COM6')
+        self.serial.assert_not_called()
 
     @unittest.skipUnless(os.name == 'nt', 'Windows file sharing semantics')
     def test_windows_locks_during_check_and_service(self):

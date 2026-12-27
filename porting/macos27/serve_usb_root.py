@@ -32,6 +32,7 @@ HELLO = b'DAGUHI01'
 REQUEST = struct.Struct('<8sIIQ')
 READ = b'DAGURD01'
 DEVICE = (0x05ac, 0x8600)
+VOLUMES = ('OS', 'SystemOS', 'App')
 
 
 def readonly_opener(path, flags):
@@ -99,11 +100,14 @@ def com_name(name):
     return name.upper()
 
 
-def wait_for_device(comports):
+def wait_for_device(comports, wait_seconds=300):
+    deadline = time.monotonic() + wait_seconds
     while True:
+        require(time.monotonic() < deadline, 'USB enumeration timed out')
         matches = [p for p in comports() if (p.vid, p.pid) == DEVICE]
         require(len(matches) <= 1, 'multiple 05ac:8600 ports, choose one explicitly')
-        if matches:
+        # Windows may publish the USB interface before PortName is assigned.
+        if matches and matches[0].device:
             return com_name(matches[0].device)
         time.sleep(0.25)
 
@@ -114,6 +118,10 @@ def open_port(port):
     if port is None:
         from serial.tools.list_ports import comports
         port = wait_for_device(comports)
+        time.sleep(0.5)
+        # Reject a COM number reused by a different device after enumeration.
+        require([com_name(p.device) for p in comports() if (p.vid, p.pid) == DEVICE] == [port],
+                'USB port changed before open')
     return serial.Serial(port=com_name(port), baudrate=115200, bytesize=serial.EIGHTBITS,
                          parity=serial.PARITY_NONE, stopbits=serial.STOPBITS_ONE,
                          xonxoff=False, rtscts=False, dsrdtr=False, timeout=None, write_timeout=30)
@@ -130,7 +138,42 @@ def read_request(channel):
     return bytes(data)
 
 
-def exchange(channel, image):
+def root_extents(image):
+    """Return page ranges from an already authenticated SHNGROOT v2 image."""
+    image.seek(0)
+    header = image.read(PAGE)
+    require(len(header) == PAGE and struct.unpack_from('<8sIIQ', header) == (b'SHNGROOT', 2, 6, ROOT_BYTES)
+            and hashlib.sha256(header[:-32]).digest() == header[-32:], 'invalid root header')
+    cursor = boot.MIB
+    ranges = {}
+    for i, name in enumerate(VOLUMES + tuple(n + '.vroot' for n in VOLUMES)):
+        label, offset, size = struct.unpack_from('<32sQQ', header, 24 + i * 128)
+        require(label == name.encode().ljust(32, b'\0') and offset == cursor and
+                0 < size <= ROOT_BYTES - offset, 'invalid root extent')
+        if i >= 3:
+            require(size >= 544, 'truncated signed manifest')
+        ranges[name] = (offset // PAGE, (size + PAGE - 1) // PAGE)
+        cursor += (size + boot.MIB - 1) & -boot.MIB
+    require(cursor == ROOT_BYTES, 'unexpected image length')
+    return ranges
+
+
+def milestones(extents):
+    """Only log the first completed transfer per region, never any payload."""
+    pending = {'directory': (0, 1), **extents}
+    started = time.monotonic()
+
+    def observe(sequence, page, count):
+        for name, (first, pages) in list(pending.items()):
+            if page < first + pages and first < page + count:
+                del pending[name]
+                elapsed = time.monotonic() - started
+                print(f'USB +{elapsed:.3f}s: first response for {name}, request {sequence}',
+                      file=sys.stderr, flush=True)
+    return observe
+
+
+def exchange(channel, image, observe=None):
     """One hello, then exactly one binary write per valid read. No command parser or resync."""
     channel.reset_input_buffer()
     channel.reset_output_buffer()
@@ -148,6 +191,8 @@ def exchange(channel, image):
         require(len(payload) == size, 'short root read')
         response = header + payload
         require(channel.write(response) == len(response), 'short serial write')
+        if observe:
+            observe(sequence, page, count)
         expected += 1  # The target closes before sequence wrap.
         requests += 1
         sent += size
@@ -165,10 +210,12 @@ def run(boot_path, boot_sha256, root_dir, root_sha256=None, *, serve=False, port
     with verified_pair(boot_path, boot_sha256, root_dir, root_sha256) as (image, result):
         result['serial_opened'] = False
         if serve:
+            extents = root_extents(image)
             print('Verified USB root pair. Waiting for the selected serial port.', file=sys.stderr, flush=True)
             with open_port(port) as channel:
                 result['serial_opened'] = True
-                result.update(exchange(channel, image))
+                print('USB serial port opened. Sending the root handshake.', file=sys.stderr, flush=True)
+                result.update(exchange(channel, image, milestones(extents)))
         return result
 
 

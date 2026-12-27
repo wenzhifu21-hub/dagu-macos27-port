@@ -42,6 +42,10 @@ python porting/macos27/serve_usb_root.py --boot <boot.img> --boot-sha256 <启动
 
 ## USB 工作方式和限制
 
+加上 `--full-policies` 运行 `check_usb_roundtrip.py` 时，首次读取目录之后按内核顺序完整传输三份签名块表。26C5035r 的三份表占 33,315 个页面，分 1,042 次读取。连同六段边界与抽样测试共 1,072 次请求。该模式要求指定已经认证的真实根盘目录和摘要。
+
+自动查找串口最多等待 300 秒。若同一标识出现多次、打开前端口变化或超时，主机终止此次服务。传输时标准错误流只记录目录和每个区段首次成功回应的时间、请求序号和累计进度。日志表示电脑已发送数据，不能证明平板已完成验签、挂载或桌面启动。
+
 - [临时固件构建器](ram_firmware.py) 从一次性 UEFI 工作区的优先调度表和固件清单移除 UFS、SD、USB 大容量存储、分区扫描、DaguLog、MassStorage 与 FFU 入口，关闭日志文件同步。保留模拟 EFI 变量、内存盘、DiskIo、FAT 和引导器。原版 DaguLog 的日志缓冲区默认配置为零，移除驱动还能避免额外磁盘探测。构建结束恢复原文件。读取成品时解开 BootShim、UEFI FD 和 LZMA 固件卷，核对文件 GUID。此检查无法证明小米 ABL、基带及其他闭源固件的全部行为。
 - [内核入口](../../package/drivers/UfsDisk/iokit/UfsBootstrap.cpp) 在原 UFS 初始化前选择专用 CDC。启动者需指定这个模式。读盘失败直接停止，禁止回退到 UFS。Windows 提供只读内容，内核按原有 VerifiedRoot 策略验签和逐块校验，三卷中 OS 最后发布。16 GiB 逻辑 Data 使用 512 MiB 易失写时复制预算，重启丢失，空间耗尽会出错。
 - [协议](../../package/drivers/Usb/DaguUsbRoot.h) 在 CDC-ACM 上独占连接。Windows 发一次 8 字节 `DAGUHI01`，平板按小端 `<8sIIQ>` 请求 `DAGURD01`、从 1 递增的序号、1 至 32 页、相对根盘的首个 4 KiB 页号。返回原 24 字节请求及完整数据。只允许单个未完成请求，没有任意路径、写入、控制台或重启命令。传输异常、掉线或错误帧会使会话失效。

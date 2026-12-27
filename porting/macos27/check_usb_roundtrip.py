@@ -64,29 +64,20 @@ class Synthetic:
         return b''.join(struct.pack('<Q', i) + (bytes(range(256))*16)[8:] for i in range(first, self.page))
 
 
-def root_samples(image):
+def root_samples(image, full_policies=False):
     """Read the six bounded extents from the pinned SHNGROOT directory itself."""
-    image.seek(0)
-    header = image.read(PAGE)
-    require(struct.unpack_from('<8sIIQ', header) == (b'SHNGROOT', 2, 6, END*PAGE) and
-            hashlib.sha256(header[:-32]).digest() == header[-32:], 'invalid root header')
-    names = ('OS', 'SystemOS', 'App')
-    samples, manifests = [], {}
-    cursor = 1 << 20
-    for i, name in enumerate(names + tuple(n + '.vroot' for n in names)):
-        label, offset, size = struct.unpack_from('<32sQQ', header, 24 + i * 128)
-        require(label == name.encode().ljust(32, b'\0') and offset == cursor and
-                0 < size <= END*PAGE - offset, 'invalid root extent')
-        first, pages = offset // PAGE, (size + PAGE - 1) // PAGE
+    samples, manifests, policies = [], {}, []
+    for name, (first, pages) in server.root_extents(image).items():
         last = first + pages - 1
         samples.extend([(first, 1), (first-1, 2), (last, min(2, END-last)),
                         (first + pages//2, min(32, pages - pages//2))])
-        if i >= 3:
-            require(size >= 544, 'truncated signed manifest')
+        if name.endswith('.vroot'):
             manifests[first] = name
-        cursor += (size + (1 << 20)-1) & -(1 << 20)
-    require(cursor == END * PAGE, 'unexpected image length')
-    return samples, manifests
+            if full_policies:
+                # Mirror UfsMacVerified::preparePolicy and its 128 KiB pool.
+                require(pages <= 32768 and len(policies) + (pages+31)//32 <= 1100, 'policy plan too large')
+                policies.extend((first+i, min(32, pages-i)) for i in range(0, pages, 32))
+    return samples, manifests, policies
 
 
 class Pipe:
@@ -131,8 +122,8 @@ class Pipe:
         return len(data)
 
 
-def check(exe, image, samples, manifests):
-    plan = [(0, 1), (END-32, 32), (1, 32), (END-1, 1), (2**20+7, 7), (0, 1), *samples]
+def check(exe, image, samples, manifests, policies):
+    plan = [(0, 1), *policies, (END-32, 32), (1, 32), (END-1, 1), (2**20+7, 7), (0, 1), *samples]
     expected, digest = [], hashlib.sha256()
     for first, count in plan:
         image.seek(first*PAGE)
@@ -150,6 +141,7 @@ def check(exe, image, samples, manifests):
     require(channel.digest.digest() == digest.digest() and len(channel.headers) == len(manifests),
             'incomplete readback')
     result.update(roundtrip_sha256=channel.digest.hexdigest(), manifest_header_sha256=channel.headers,
+                  policy_requests=len(policies), policy_pages=sum(n for _, n in policies),
                   byte_comparison=True, serial_opened=False, hardware_tested=False)
     return result
 
@@ -158,22 +150,25 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument('--root-dir', type=Path, help='directory of an already paired unixnu-root.img')
     parser.add_argument('--root-sha256', help='independent SHA-256 from the prior verified pair')
+    parser.add_argument('--full-policies', action='store_true', help='also transfer all three signed block tables')
     parser.add_argument('--zig', default=os.environ.get('ZIG', 'zig'), help='Windows Zig 0.15.2 executable')
     args = parser.parse_args()
     if (args.root_dir is None) != (args.root_sha256 is None):
         parser.error('supply both --root-dir and --root-sha256 or neither')
+    if args.full_policies and args.root_dir is None:
+        parser.error('--full-policies requires a paired root file')
     try:
         with ExitStack() as stack:
-            image, samples, manifests, actual = Synthetic(), [], {}, None
+            image, samples, manifests, policies, actual = Synthetic(), [], {}, [], None
             if args.root_dir is not None:
                 require(re.fullmatch('[a-fA-F0-9]{64}', args.root_sha256), 'invalid root SHA-256')
                 _, image, size = server.hold(stack, args.root_dir / 'unixnu-root.img', END*PAGE)
                 require(size == END*PAGE and not image.writable(), 'expected read-only 26C5035r root')
                 actual = hashlib.file_digest(image, 'sha256').hexdigest()
                 require(actual == args.root_sha256.lower(), 'root SHA-256 mismatch')
-                samples, manifests = root_samples(image)
+                samples, manifests, policies = root_samples(image, args.full_policies)
             tmp = Path(stack.enter_context(tempfile.TemporaryDirectory(prefix='dagu-roundtrip-')))
-            result = check(compile_peer(tmp, args.zig), image, samples, manifests)
+            result = check(compile_peer(tmp, args.zig), image, samples, manifests, policies)
             result.update(root_sha256=actual, synthetic=actual is None, extents_checked=len(samples)//4)
     except (OSError, ValueError, struct.error, subprocess.SubprocessError) as error:
         parser.exit(1, f'FAIL: {error}\n')
