@@ -205,6 +205,8 @@ kernel_args = [
   "vm_compressor=2", "materialize-library-apple=0",
   # Observe the battery and charger without programming PM8150B current limits.
   "dagu-battery=1", "dagu-chg=0", "dagu-rtc=1",
+  # TSENS-only. No PMIC ADC5 conversion, simulated motion, or SLPI startup.
+  "dagu-sensors=4096", "dagu-epss=0",
   "syshook=0", "vc-text=1", "timebase-hz=24000000", "timebase-user=1", "apfs-boot-shim=1",
   "offline-mobile-graphics-load=1", "offline-legacy-register=1", "offline-legacy-phase=4",
   "offline-legacy-gop=1", "offline-legacy-unit-scale=2", "offline-legacy-pm=1",
@@ -289,9 +291,17 @@ include = [
 [os_overrides."macos-27.3-26C5035r".kernel.embedded_components]
 VerifiedRoot = "dagu/dagu-root.py"
 
+[os_overrides."macos-27.3-26C5035r".adt.product.u32]
+# No MacBook camera aperture on the 1600 x 2560 dagu panel.
+"artwork-device-subtype" = 0
+"has-round-cornered-mac-display" = 0
+
 [os_overrides."macos-27.3-26C5035r"]
 remove = [
   "adt.buttons",
+  "adt.product.u32.partially-occluded-display",
+  "adt.product.u32.oled-display",
+  "adt.product.u32.supports-burnin-mitigation",
 ]
 
 [adt.chosen.u32]

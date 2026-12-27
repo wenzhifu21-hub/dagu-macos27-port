@@ -56,7 +56,9 @@
  * `dagu-log-sensor-{v,d,i,w,e}`) and declares the "sensor" group default (BASIC only, so the
  * motion DETAIL nodes start disabled); later calls only OR in more mask bits, so collectors
  * may call it in any order without wiping each other's samples. Idempotent for the slots: a
- * second call keeps the handles and never re-registers (which would invalidate them). */
+ * second call keeps the handles and never re-registers (which would invalidate them).
+ * Exception: bit 12 selects an exclusive CPU TSENS observer on first init. It has no
+ * simulated inputs, no normal hub slots, and only sensor.status is enabled. */
 VOID dagu_sensor_hub_init(UINT32 activeMask);
 
 /* Push the latest hall sample. Counts as one poll round (the hub's heartbeat), so it

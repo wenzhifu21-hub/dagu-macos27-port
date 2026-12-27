@@ -16,9 +16,9 @@
 #                     DaguSlpiBridgeCore.h (the SEE -> Hub/HID integer unit bridge, S3-2 Wave 1A)
 #   qcom/slpi/fastrpc DaguSlpiHexFs.h (the frozen 49-file image + 128 KiB registry RAM layer),
 #                     DaguSlpiFastRpc.{h,cpp} (the engine; kernel-only, never linked here)
-#   tests/            this script + the eleven host suites
+#   tests/            this script + the twelve host suites
 #
-# Eight suites, all without a device:
+# Twelve suites, all without a device:
 #   1. sensors_hw_test.cpp      pure hall debounce + clamshell machine (headers only);
 #   2. sensors_hub_test.cpp     the real DaguSensorHub.cpp, hosted, with the "driver not linked"
 #                               branch: snapshot/seqlock, `sensor.*` dispatch, the nine HWMonitor
@@ -69,7 +69,8 @@
 #                               saturating clamp, the gyroscope's 1:1 milli-rad/s pass-through, the
 #                               magnetometer copy and the milli-lux -> lux rounding/ceiling -- the
 #                               exact conversions the live stream runs per sample (headers only).
-# Suites 2, 3 and 4 link the **real** HWMonitor registry (package/core/Common/hwmonitor/core), so the
+#  12. sensors_tsens_only_test.cpp   CPU-only boot profile, MMIO fixture and stale values.
+# Suites 2, 3, 4 and 12 link the real HWMonitor registry (package/core/Common/hwmonitor/core), so the
 # node registration/publish path is exercised against the same code the kernel runs.
 set -eu
 
@@ -297,4 +298,20 @@ $CXX $SYSROOT_FLAG $CODESIGN_FLAG -std=c++17 -Wall -Wextra -Werror -fno-exceptio
     || fail "compile failed: sensors_slpi_bridge_test.cpp"
 "$OUT/sensors-slpi-bridge-test" || fail "sensors_slpi_bridge_test failed"
 
-printf 'run-host-tests: all suites PASS (hw, hub+hwmonitor, motion, sink, tsens, adc5, slpi, see, hexfs, iobuf, slpi-bridge)\n'
+# 12. Exclusive CPU TSENS. The host MMIO backend maps only local fixture arrays.
+# shellcheck disable=SC2086
+$CXX $SYSROOT_FLAG $CODESIGN_FLAG $WEAK_FLAG -std=c++17 -Wall -Wextra -Werror \
+    -DDAGU_SENSORS_HOSTED -DDEBUGUTIL_HOSTED -include cstdlib \
+    -I"$REPO/package/core/Common" -I"$REPO/package/core/Common/debug" \
+    -I"$SENSORS/hub" -I"$SENSORS/simulated/motion" -I"$REPO/package/soc/Qcom/ipc" \
+    "$SENSORS/tests/sensors_tsens_only_test.cpp" \
+    "$SENSORS/hub/DaguSensorHub.cpp" "$SENSORS/qcom/tsens/DaguTsens.cpp" \
+    "$REPO/package/core/Common/mmio/DaguMmio.cpp" \
+    "$REPO/package/core/Common/debug/DebugUtil.cpp" \
+    "$REPO/package/core/Common/debug/DebugConsole.cpp" \
+    "$REPO/package/core/Common/debug/DebugTrace.cpp" \
+    "$OUT/HwMonRegistry.o" -o "$OUT/sensors-tsens-only-test" \
+    || fail "compile failed: sensors_tsens_only_test.cpp"
+"$OUT/sensors-tsens-only-test" || fail "sensors_tsens_only_test failed"
+
+printf 'run-host-tests: all suites PASS (hw, hub+hwmonitor, motion, sink, tsens, adc5, slpi, see, hexfs, iobuf, slpi-bridge, tsens-only)\n'

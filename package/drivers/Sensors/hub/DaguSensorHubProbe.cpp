@@ -47,12 +47,9 @@
 // Threading: exactly one poll thread per boot. `gProbeStarted` is the idempotence guard
 // (compare-exchange, so a second probe call -- another entry point, a re-run of the boot arg --
 // cannot start a second poller), and the thread is the only caller of the collectors: the hall poll
-// is the hub's 10 ms heartbeat, the HID sink tick is 25 Hz and the two S2 thermal witnesses (TSENS +
-// PMIC ADC5) run at 1 Hz, all driven from this one loop so they never race each other's state.
-//
-// Cost: one TLMM read pair every 10 ms (hall) and one already-built report pass every 40 ms (sink).
-// Nothing here writes a pad ctl word; the only writes in this tree are the HID reports
-// DaguSensorHidSink.cpp already owns.
+// is the hub's 100 ms heartbeat and the S2 pair (TSENS + PMIC ADC5) runs every 3 seconds.
+// The exclusive bit-12 profile polls CPU TSENS0 alone, bypassing the ADC5 conversions,
+// simulated sources, hall, SLPI and HID paths entirely.
 #include "types.h"
 #include "DaguSensorTypes.h"
 #include "../qcom/slpi/DaguSlpiProbe.h"
@@ -109,6 +106,12 @@ static VOID daguSensorThread(VOID *arg, wait_result_t waitResult)
     (VOID)waitResult;
     /* The mask travels as the thread's cookie: one UINT32, already validated by the probe. */
     const UINT32 mask = (UINT32)(UINTPTR)arg;
+    if (mask == DAGU_SENS_TSENS_ONLY) {
+        for (;;) {
+            dagu_tsens_cpu_poll();
+            IOSleep(DAGU_TSENS_CPU_PERIOD_MS);
+        }
+    }
 
     /* The hall collector installs itself only when its bit is set, and a false result is not fatal:
      * one unmapped pad still leaves the rest of the hub running. The lid policy is the hall
@@ -196,7 +199,7 @@ static VOID daguSensorThread(VOID *arg, wait_result_t waitResult)
             }
         }
 
-        /* The S2 thermal witnesses run at 1 Hz (tick 0 included). A collector whose init failed
+        /* The S2 thermal witnesses run every 3 s (tick 0 included). A collector whose init failed
          * is simply never polled; the one that came up keeps sampling, and both remain read-only
          * with respect to the hardware (TSENS is a witness, ADC5 owns only its own conversions). */
         if ((tsensOk || adcOk) && ((tick % kThermalTicks) == 0u)) {
@@ -248,6 +251,7 @@ extern "C" VOID dagu_sensors_probe(VOID)
     if (!PE_parse_boot_argn("dagu-sensors", &mask, sizeof(mask))) {
         return;
     }
+    mask = dagu_sensor_effective_mask(mask);
     if (mask == 0u) {
         return;
     }

@@ -47,6 +47,7 @@
  */
 #include "DaguSensorHub.h"
 #include "DaguSensorTypes.h"
+#include "../qcom/tsens/DaguTsens.h"
 #include "../simulated/DaguSimEnv.h"
 /* Only the DaguAlsHidStatus POD and its one accessor -- the sink header is IOKit-free by design, so
  * the hub can include it for the status line without linking (or knowing about) the staged device. */
@@ -151,7 +152,14 @@ static DaguSensorSnapshot gSnap;
 /* 0 until the first dagu_sensor_hub_init(); guards the one-shot log mask setup and the
  * one-shot HWMonitor registration (re-registering would bump the slot generation and
  * invalidate every handle below). */
+static constexpr UINT32 kHubStandard = 1u;
+static constexpr UINT32 kHubTsensOnly = 2u;
 static UINT32 gInited = 0u;
+
+static BOOL TsensOnly(VOID)
+{
+    return __atomic_load_n(&gInited, __ATOMIC_ACQUIRE) == kHubTsensOnly;
+}
 
 /* HWMonitor handle per value slot; HW_MON_INVALID_HANDLE (0) until init registered them.
  * Written once on the probe thread before any collector exists, read (never written) by
@@ -369,6 +377,9 @@ static BOOL ResolveChannel(const Channel *channel, Sample *out, DaguSensorActive
 template <typename Channel, typename Sample>
 static VOID StoreInSlot(Channel *channel, Sample *slot, const Sample *s, UINT32 touchBit)
 {
+    if (TsensOnly()) {
+        return;
+    }
     SeqBegin();
     const UINT32 seq = slot->seq + 1u;
     *slot = *s;
@@ -1135,7 +1146,26 @@ static VOID EmitStatus(EmitFn emit, VOID *ctx, BOOL all)
 
 VOID dagu_sensor_hub_init(UINT32 activeMask)
 {
-    if (__atomic_exchange_n(&gInited, 1u, __ATOMIC_ACQ_REL) == 0u) {
+    /* The first probe chooses the profile for this boot. A retry must not accidentally
+     * seed simulated inputs or register extra slots after selecting CPU telemetry. */
+    activeMask = dagu_sensor_effective_mask(activeMask);
+    const UINT32 profile = activeMask == DAGU_SENS_TSENS_ONLY ? kHubTsensOnly : kHubStandard;
+    UINT32 prior = 0u;
+    const BOOL first = __atomic_compare_exchange_n(&gInited, &prior, profile, false,
+                                                    __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE);
+    if (!first && prior != profile) {
+        return;
+    }
+    if (profile == kHubTsensOnly) {
+        if (first) {
+            SeqBegin();
+            gSnap.activeMask = DAGU_SENS_TSENS_ONLY;
+            gSnap.motionHw.mode = DAGU_SRC_OFF;
+            SeqEnd();
+        }
+        return;
+    }
+    if (first) {
         const UINT64 hubBit = DEBUGUTIL_SUB_BIT(SENSOR_HUB);
         DebugUtil::SetMask(TAG_SENSOR, LVL_I, DebugUtil::GetMask(TAG_SENSOR, LVL_I) | hubBit);
         DebugUtil::SetMask(TAG_SENSOR, LVL_W, DebugUtil::GetMask(TAG_SENSOR, LVL_W) | hubBit);
@@ -1245,6 +1275,9 @@ VOID dagu_sensor_hub_init(UINT32 activeMask)
 
 VOID dagu_sensor_hub_update_hall(const DaguHallSample *s)
 {
+    if (TsensOnly()) {
+        return;
+    }
     if (s == nullptr) {
         LOG_WARN(TAG_SENSOR, SENSOR_HUB, "hall update: null sample dropped\n");
         return;
@@ -1288,7 +1321,7 @@ VOID dagu_sensor_hub_update_hall(const DaguHallSample *s)
 
 VOID dagu_sensor_hub_update_motion(const DaguMotionStatus *s)
 {
-    if (s == nullptr) {
+    if (s == nullptr || TsensOnly()) {
         return;
     }
 
@@ -1416,7 +1449,7 @@ VOID dagu_sensor_hub_update_baro_sim(const DaguBaroSample *s)
  * HID driver's own state and are not touched here. */
 VOID dagu_sensor_hub_update_motion_hw(const DaguMotionHwSample *s)
 {
-    if (s == nullptr) {
+    if (s == nullptr || TsensOnly()) {
         return;
     }
 
@@ -1497,7 +1530,7 @@ BOOL dagu_sensor_hub_get_effective_motion_hw(DaguMotionHwSample *out,
  * CBRearALSModule HID consumer share the same contract as every other sensor. */
 VOID dagu_sensor_hub_update_rear_als_hw(const DaguAlsSample *s)
 {
-    if (s == nullptr) {
+    if (s == nullptr || TsensOnly()) {
         return;
     }
 
@@ -1507,6 +1540,9 @@ VOID dagu_sensor_hub_update_rear_als_hw(const DaguAlsSample *s)
 
 VOID dagu_sensor_hub_set_source(DaguSensorKind kind, DaguSensorSourceMode mode)
 {
+    if (TsensOnly()) {
+        return;
+    }
     /* Normalise once, then store: an out-of-range byte from a scripted console becomes AUTO
      * rather than a channel that silently never reports. */
     DaguSensorSourceMode resolved = DAGU_SRC_AUTO;
@@ -1630,6 +1666,31 @@ extern "C" BOOL dagu_sensors_handle_command(const CHAR8 *cmd,
     }
     if (!IsSensorPrefix(token)) {
         return false;
+    }
+
+    /* USB debug is probed before sensors. Never start SLPI or accept simulated inputs
+     * through an early console before the probe has selected a profile. */
+    if (__atomic_load_n(&gInited, __ATOMIC_ACQUIRE) == 0u) {
+        emit(ctx, "[sensor] sensors inactive\r\n");
+        return true;
+    }
+    if (TsensOnly()) {
+        if (!StrEqNoCase(token, "sensor.status")) {
+            emit(ctx, "[sensor] TSENS-only: command disabled\r\n");
+            return true;
+        }
+        INT64 cpu = 0;
+        const INT32 rc = hw_mon_read_i64_fresh(DAGU_TSENS_CPU_PATH, DAGU_TSENS_CPU_MAX_AGE_MS,
+                                                &cpu, nullptr);
+        if (rc == HW_MON_OK) {
+            CHAR8 line[96];
+            (VOID)snprintf(line, sizeof(line), "[sensor] TSENS-only: cpu=%d mC\r\n", (INT32)cpu);
+            emit(ctx, line);
+        } else {
+            emit(ctx, rc == HW_MON_ESTALE ? "[sensor] TSENS-only: cpu stale\r\n"
+                                          : "[sensor] TSENS-only: cpu unavailable\r\n");
+        }
+        return true;
     }
 
     if (StrEqNoCase(token, "sensor.status")) {

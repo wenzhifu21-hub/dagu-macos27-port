@@ -57,8 +57,16 @@ enum {
     DAGU_SENS_BARO       = (1u << 8),
     DAGU_SENS_AP_THERMAL = (1u << 9),
     DAGU_SENS_SLPI       = (1u << 10),
-    DAGU_SENS_REAR_ALS   = (1u << 11)
+    DAGU_SENS_REAR_ALS   = (1u << 11),
+    DAGU_SENS_TSENS_ONLY = (1u << 12)
 };
+
+/* 4096 is an exclusive, read-only profile. Resolve it before the probe stages any HID
+ * driver or passes the mask to a worker, including when a caller ORs in old boot bits. */
+static inline UINT32 dagu_sensor_effective_mask(UINT32 mask)
+{
+    return (mask & DAGU_SENS_TSENS_ONLY) ? (UINT32)DAGU_SENS_TSENS_ONLY : mask;
+}
 
 /* Channel identity for the per-kind hub APIs (set_source / update_*_hw|sim /
  * get_effective_*). Positions are ABI: append only, never renumber. */

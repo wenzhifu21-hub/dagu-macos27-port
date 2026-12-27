@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: BSD-2-Clause-Patent */
-/* SoC thermals of dagu (Xiaomi Pad 6, SM8250-AC): READ-ONLY TSENS0/TSENS1.
+/* SoC thermals of dagu (Xiaomi Pad 5 Pro 12.4, SM8250-AC): READ-ONLY TSENS0/TSENS1.
  *
  * Two instances, four 4 KiB windows:
  *   TSENS0  SROT 0x0C222000  TM 0x0C263000   16 channels (aoss0, cpu-0-0..3, cpuss-0/1,
@@ -10,7 +10,7 @@
  * RED LINE -- this module is a *witness*, not a controller. ABL already enabled both blocks
  * and the SCM call that would re-initialise them is exactly what a broken bring-up uses to
  * hang the AP. Therefore:
- *   - `SROT + 0x04` is READ once, at init, only to learn whether bit 0 (TSENS_EN) is set.
+ *   - `SROT + 0x04` is READ at init (each poll for bit 12) to check bit 0 (TSENS_EN).
  *     A clear bit marks that instance unusable (WARN) -- it is never repaired from here;
  *   - nothing in this module writes SROT, writes any TM register, or issues SCM
  *     `0x02001E05` (reinit). There is no write path at all: only daguMmioRd32() calls;
@@ -40,6 +40,11 @@
  * invisible. The collector itself has no timer and no thread. */
 #define DAGU_TSENS_POLL_US ((UINT32)1000000u)
 
+/* Exclusive bit-12 reader. Allow two sampling periods plus scheduling jitter. */
+#define DAGU_TSENS_CPU_PERIOD_MS ((UINT32)3000u)
+#define DAGU_TSENS_CPU_MAX_AGE_MS (2u * DAGU_TSENS_CPU_PERIOD_MS + 500u)
+#define DAGU_TSENS_CPU_PATH "sensor.tsens.cpu"
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -65,6 +70,11 @@ BOOL dagu_tsens_init(VOID);
  * DAGU_TSENS_POLL_US. A round with no plausible channel publishes nothing (a zero would
  * read as "0 C" to a thermal policy). */
 VOID dagu_tsens_poll(VOID);
+
+/* Single poll-thread writer. Only reads TSENS0 CPU channels and publishes one BASIC
+ * HWMonitor slot in mC. A failed round invalidates the slot. Consumers should also use
+ * hw_mon_read_i64_fresh() to reject an old value if the poll thread stops. */
+VOID dagu_tsens_cpu_poll(VOID);
 
 /* Copy the last summary out and return TRUE when it holds at least one plausible channel
  * (`out->valid`). `*out` is filled in either case: a `valid == FALSE` copy still carries the

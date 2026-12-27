@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
-// SoC thermals of dagu (Xiaomi Pad 6, SM8250-AC): the read-only TSENS0/TSENS1 collector.
+// SoC thermals of dagu (Xiaomi Pad 5 Pro 12.4, SM8250-AC): read-only TSENS0/TSENS1.
 //
-// What it does, once per poll: gate on TRDY, read every declared channel three times, collapse
-// the three words with DaguTsensCore.h's rules, fold the channels into the CPU/GPU/DDR/WLAN
-// zones, republish the DETAIL HWMonitor slots (four zone maxima, CPU0..7 per-core and video) and
-// hand the SoC maximum to the hub's temp `hw` slot.
+// The full collector gates on TRDY, reads every declared channel three times, collapses
+// the three words with DaguTsensCore.h's rules, folds the channels into the CPU/GPU/DDR/WLAN
+// zones, republishes the DETAIL HWMonitor slots (four zone maxima, CPU0..7 per-core and video) and
+// hands the SoC maximum to the hub's temp `hw` slot. Bit 12 selects a separate CPU-only
+// path. It checks SROT on each poll and writes only the CPU zone to HWMonitor.
 //
 // What it must never do (design 1.2, S0-C frozen): write `SROT + 0x04`, write any TM register,
 // or issue the SCM reinit `0x02001E05`. ABL enabled both blocks; this module is a witness that
@@ -55,11 +56,10 @@ constexpr UINT32 kInstanceCount = 2u;
 constexpr UINT32 kBlindWarnRounds = 60u;
 constexpr UINT32 kBlindRewarnRounds = 600u;
 
-/* HWMonitor node paths. All are DETAIL, so a default `hwmon.read` stays exactly as quiet
- * as before this collector existed; `hwmon.mask sensor 3` opens them. */
+/* The full collector uses DETAIL. CPU-only exposes a single BASIC node. */
 const CHAR8 kGroupSensor[] = "sensor";
 const CHAR8 kUnitMilliC[] = "mC";
-const CHAR8 kNodeCpu[] = "sensor.tsens.cpu";
+const CHAR8 kNodeCpu[] = DAGU_TSENS_CPU_PATH;
 const CHAR8 kNodeGpu[] = "sensor.tsens.gpu";
 const CHAR8 kNodeDdr[] = "sensor.tsens.ddr";
 const CHAR8 kNodeWlan[] = "sensor.tsens.wlan";
@@ -105,6 +105,7 @@ DaguTsensSummary gSummary;
 volatile UINT32 gSummarySeq = 0u;
 
 HwMonHandle gCpuNode = HW_MON_INVALID_HANDLE;
+BOOL gCpuOnlyPublished = FALSE;
 HwMonHandle gGpuNode = HW_MON_INVALID_HANDLE;
 HwMonHandle gDdrNode = HW_MON_INVALID_HANDLE;
 HwMonHandle gWlanNode = HW_MON_INVALID_HANDLE;
@@ -139,16 +140,15 @@ BOOL mapWindow(DaguMmioWindow *win, UINT64 phys, const CHAR8 *name)
     return true;
 }
 
-/* Registers one DETAIL I64 slot. A failure (registry full, path too long) is reported once by
- * the caller and never takes the collector down: monitoring is not a dependency of sampling. */
-HwMonHandle registerNode(const CHAR8 *path)
+/* I64 slot in milli-Celsius. */
+HwMonHandle registerNode(const CHAR8 *path, UINT32 level = HW_MON_LVL_DETAIL)
 {
     HwMonValueDesc desc{};
     desc.path = path;
     desc.group = kGroupSensor;
     desc.unit = kUnitMilliC;
     desc.kind = HW_MON_I64;
-    desc.level = HW_MON_LVL_DETAIL;
+    desc.level = level;
     desc.perms = HW_MON_PERM_R;
     return hw_mon_register_value(&desc);
 }
@@ -244,22 +244,35 @@ BOOL bringUp(VOID)
 /* Reads one instance. *readyOut is TRDY; the return value is "at least one plausible channel
  * this round", which is what the blind-round WARN counts. A channel that fails its three reads
  * is left invalid and skipped by the summary -- never stored as 0. */
-BOOL readInstance(TsensInstance *inst, BOOL *readyOut, INT32 *milliC, BOOL *valid)
+BOOL readInstance(TsensInstance *inst, BOOL *readyOut, INT32 *milliC, BOOL *valid,
+                  BOOL cpuOnly = FALSE)
 {
     *readyOut = FALSE;
 
     const UINT32 trdy = daguMmioRd32(&inst->tm, DAGU_TSENS_TM_TRDY);
-    if (dagu_tsens_trdy_ready(trdy) == FALSE) {
+    if ((cpuOnly && trdy == 0xffffffffu) || dagu_tsens_trdy_ready(trdy) == FALSE) {
         return false;
     }
     *readyOut = TRUE;
 
     BOOL any = FALSE;
     for (UINT32 sid = 0u; sid < inst->channels; ++sid) {
+        if (cpuOnly && !dagu_tsens_cpu_zone_sid(sid)) {
+            continue;
+        }
         UINT32 raw[DAGU_TSENS_SAMPLE_READS] = { 0u, 0u, 0u };
         const UINT32 offset = DAGU_TSENS_TM_SAMPLE_BASE + (DAGU_TSENS_TM_SAMPLE_STRIDE * sid);
         for (UINT32 read = 0u; read < DAGU_TSENS_SAMPLE_READS; ++read) {
             raw[read] = daguMmioRd32(&inst->tm, offset);
+            if (cpuOnly) {
+                /* An all-ones bus response also asserts VALID. Reject it and implausible
+                 * words before averaging, keeping legitimate signed and zero values. */
+                INT32 mc = 0;
+                if (raw[read] == 0xffffffffu || !dagu_tsens_decode_sample(raw[read], &mc) ||
+                    !dagu_tsens_hub_in_range(mc)) {
+                    raw[read] = 0u;
+                }
+            }
         }
 
         INT32 value = 0;
@@ -274,9 +287,55 @@ BOOL readInstance(TsensInstance *inst, BOOL *readyOut, INT32 *milliC, BOOL *vali
     return any;
 }
 
+/* Exclusive CPU mode has the same single owner as the full collector. No ADC, TSENS1,
+ * simulation or HID publication. A stopped block is checked again at the next poll. */
+BOOL readCpuMax(INT32 *out)
+{
+    TsensInstance *inst = &gInstance[0];
+    inst->channels = DAGU_TSENS0_CHANNELS;
+    if (!mapWindow(&inst->srot, DAGU_TSENS0_SROT_BASE, "SROT0")) {
+        return false;
+    }
+    const UINT32 srot = daguMmioRd32(&inst->srot, DAGU_TSENS_SROT_EN);
+    if (srot == 0xffffffffu || !dagu_tsens_srot_enabled(srot) ||
+        !mapWindow(&inst->tm, DAGU_TSENS0_TM_BASE, "TM0")) {
+        return false;
+    }
+    DaguTsensRound round{};
+    if (!readInstance(inst, &round.ready0, round.milliC0, round.valid0, TRUE)) {
+        return false;
+    }
+    DaguTsensSummary summary{};
+    dagu_tsens_summarize(&round, &summary);
+    *out = summary.cpuMaxMilliC;
+    return summary.hasCpu;
+}
+
 /* ---- public API ---------------------------------------------------------- */
 
 } // namespace
+
+VOID dagu_tsens_cpu_poll(VOID)
+{
+    if (gCpuNode == HW_MON_INVALID_HANDLE) {
+        gCpuNode = registerNode(kNodeCpu, HW_MON_LVL_BASIC);
+        if (gCpuNode == HW_MON_INVALID_HANDLE) {
+            return;
+        }
+    }
+    INT32 mc = 0;
+    if (readCpuMax(&mc) && hw_mon_publish_i64(gCpuNode, (INT64)mc)) {
+        gCpuOnlyPublished = TRUE;
+    } else if (gCpuOnlyPublished) {
+        /* An operator may disable BASIC while a valid reading is cached. Invalidation
+         * also observes the mask, so reset the slot once if the mask prevents clearing
+         * it. Re-enabling the group must not resurrect the previous measurement. */
+        if (!hw_mon_invalidate_handle(gCpuNode)) {
+            gCpuNode = registerNode(kNodeCpu, HW_MON_LVL_BASIC);
+        }
+        gCpuOnlyPublished = FALSE;
+    }
+}
 
 BOOL dagu_tsens_init(VOID)
 {

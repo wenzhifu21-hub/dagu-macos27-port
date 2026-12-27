@@ -255,6 +255,12 @@ static inline const CHAR8 *dagu_tsens_sensor_name(UINT32 instance, UINT32 sid)
  * hot spot cannot hide behind its twin. */
 #define DAGU_TSENS_CPU_CORE_COUNT ((UINT32)8u)
 
+/* TSENS0 CPU zone includes the two CPUSS probes shared by the cluster. */
+static inline BOOL dagu_tsens_cpu_zone_sid(UINT32 sid)
+{
+    return sid >= 1u && sid <= 14u;
+}
+
 /* Logical core (0..7) that a (instance, sid) probe belongs to, or DAGU_TSENS_CPU_CORE_COUNT
  * for a non-CPU channel. Only TSENS0 carries CPU probes. */
 static inline UINT32 dagu_tsens_cpu_core_of_sid(UINT32 instance, UINT32 sid)
@@ -427,7 +433,7 @@ static inline VOID dagu_tsens_summarize(const DaguTsensRound *round, DaguTsensSu
         }
         /* The two cluster core groups (cpu-0-* and cpu-1-*) plus cpuss-*; sensor 0 is the
          * always-on island and 15 is the GPU, both handled separately. */
-        if ((sid >= 1u) && (sid <= 14u)) {
+        if (dagu_tsens_cpu_zone_sid(sid)) {
             if ((haveCpu == false) || (value > cpuMax)) {
                 cpuMax = value;
                 haveCpu = true;
