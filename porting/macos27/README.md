@@ -2,7 +2,7 @@
 
 目标机为 `dagu`、`22081281AC`、12 GB + 512 GB，目标系统为 `26C5035r`。代码维护在 [codex/dagu-26c5035r](https://github.com/wenzhifu21-hub/dagu-macos27-port/tree/codex/dagu-26c5035r)。本目录中的早期审计和单 APFS 方案仅供追溯。
 
-**尚无真机启动或桌面证据。请勿刷写。** 目标机保留 Android，与本机的 GPT 相符的安装布局还需确定。[双系统与真机验收](NEXT_STEPS.md) 列出空间、备份、回退和测试条件。
+**尚无真机启动或桌面证据。请勿刷写。** 目标机保留 Android。优先验证[Windows 通过 USB 只读供盘](WINDOWS_USB.md)，当前没有空闲安装分区。[双系统与真机验收](NEXT_STEPS.md) 列出空间、备份、回退和测试条件。
 
 ## 各阶段的证据
 
@@ -13,20 +13,27 @@
 | [三卷检查](https://github.com/wenzhifu21-hub/dagu-macos27-port/actions/runs/52079503913) | OS、SystemOS、App 三个原盘的大小、SHA-256、APFS 结构和卷 UUID 匹配 | 系统已挂载、launchd 已启动 |
 | [UEFI 与压缩传输测试](https://github.com/wenzhifu21-hub/dagu-macos27-port/actions/runs/52082528197) | 真实 dagu 固件、24 节点 ADT，测试 FAT 的 224 个压缩块逐块解码后整盘摘要相同 | 原厂加载器能识别带真实系统的引导镜像 |
 | [签名与 Data](https://github.com/wenzhifu21-hub/dagu-macos27-port/actions/runs/52082235769) | 三卷合计 4,263,936 块认证通过，SHNGROOT 文件 17,603,493,888 字节，16 GiB Data 种子 21,672,080 字节，UUID 独立 | 分区准备、真机 APFS 挂载和数据持久化 |
+| [完整 Stage B](https://github.com/wenzhifu21-hub/dagu-macos27-port/actions/runs/52088499640) | 带显示、触摸、传感器和 arm64e ath11k 的预链接及导入检查成功。该次工作流后续固件步骤未完成 | 开机、桌面和外设 |
+| [A650 独立构建](https://github.com/wenzhifu21-hub/dagu-macos27-port/actions/runs/52092377141) | Mesa、Rust、着色器验证、插件签名和运行包检查通过 | AGX 匹配、GPU 命令完成及真实渲染 |
+| [内存启动固件](https://github.com/wenzhifu21-hub/dagu-macos27-port/actions/runs/52100304779/job/161099427568) | Linux 生成的 RELEASE 固件和启动头内的 FD 相同。104 个文件中保留 6 个必要组件并排除 9 个磁盘或日志组件。224 块合成 FAT 回读成功 | 真机 ABL 和 12 GB 版内存分布 |
 | [早期 Stage A](https://github.com/wenzhifu21-hub/dagu-macos27-port/actions/runs/52078460391) | 得到供测量的内核。Legacy 为 483 槽和 0x23a0 字节，HID 为 334 槽和 0xd0 字节 | 此阶段未链接完整显示、触摸和传感器，不能用于启动 |
 
 ## 代码入口和默认行为
 
 - [机型配置](../../board.toml) 与 [defconfig](../../configs/dagu_macos_defconfig) 选择 arm64e 和 macOS ABI。补丁顺序为 98 个架构补丁、2 个 SoC 补丁、77 个系统补丁、1 个板级补丁、14 个 SW-PAC 补丁和 1 个存储栈补丁。旧的单卷补丁不参与构建。
 - 固件先保留 6 GiB 的内核窗口，声明 7 GiB 连续内存。首测需要确认固件实测范围。8 核按 4E + 4P 描述。计时器物理频率为 19.2 MHz，面向系统的时间基准为 24 MHz。
-- [显示适配](../../scripts/dagu/dagu-gop-display.py) 先按目标系统的实际类表校验，再生成实现。首测走 GOP 和 CPU 拷贝，固定 60 Hz。未启用 DPU 直接扫描、Metal 插件或 120 Hz。Adreno 库入链不表示 GPU 加速可用。
-- [触摸](../../package/drivers/Touch/DaguMacPointer.h) 将手指移动转成绝对指针报告，支持可选的双指滚轮和抬手失败重试。多点触控、触控笔和实际坐标映射仍需验证。同时按住两个音量键再松开会发送 Option-Command-F5，尝试打开可选择屏幕键盘的辅助功能面板。可用 `dagu-a11y-keys=0` 关闭。USB 当前为设备模式调试。[主机模式的硬件与 ABI 差异](USB_HOST.md) 另有记录。
-- [签名根盘](../../scripts/dagu/macos27_root.py) 对三个卷分别建立签名策略。内核校验独立公钥、固定的卷摘要和 UUID，读数据时逐 4 KiB 验证。引导所需的系统卷放在未来独立的 `unixnu` 分区。早期的 GPT 文件测试工具只用于检查输入，不能替代此格式。
+- [显示适配](../../scripts/dagu/dagu-gop-display.py) 先按目标系统的实际类表校验，再生成实现。首测走 GOP 和 CPU 拷贝，固定 60 Hz。诊断版不带 Metal，桌面实验版额外带 A650 Metal 插件。两者都未启用 DPU 直接扫描或 120 Hz。1600×2560 模式按 12.4 英寸估算为 243 PPI。Adreno 库入链不表示 GPU 加速可用。
+- [触摸](../../package/drivers/Touch/DaguMacPointer.h) 将手指移动转成绝对指针报告，支持可选的双指滚轮和抬手失败重试。多点触控、触控笔和实际坐标映射仍需验证。同时按住两个音量键再松开会发送 Option-Command-F5，尝试打开可选择屏幕键盘的辅助功能面板。可用 `dagu-a11y-keys=0` 关闭。USB 设备模式可选[只读控制台](../../package/drivers/Usb/README.md)或独占的 Windows 供盘。[主机模式的硬件与 ABI 差异](USB_HOST.md) 另有记录。
+- [签名根盘](../../scripts/dagu/macos27_root.py) 对三个卷分别建立签名策略。内核校验独立公钥、固定的卷摘要和 UUID，读数据时逐 4 KiB 验证。使用 PC 供盘时这些卷由电脑提供。使用内置存储时需要将来的独立 `unixnu` 分区。早期的 GPT 文件测试工具只用于检查输入，不能替代此格式。
 - [Data](../../scripts/dagu/ramblock_cow.py) 保持 16 GiB 逻辑容量和原始种子身份。内存写时复制预算为 512 MiB，含索引，另有[单次请求暂存开销](../../package/drivers/UfsDisk/MACOS_DATA.md)。预算耗尽时返回错误。退出或重启丢失变更。内存压缩走 `vm_compressor=2`，保留种子里指向系统模板的 `/Library/Apple` 链接，可能限制软件包安装。未开启持久化和日志窗口。
-- [启动辅助程序](../../scripts/dagu/macos27_runtime.py) 首启模式仅打包 `apfs_boot_util` 和 `unixnu-absentd`，用 Xcode 分别签名并检验。校验三份原始信任模块原样保留。关闭 iPadOS SysHook 注入，不预置用户、默认密码或自动登录。
+- [启动辅助程序](../../scripts/dagu/macos27_runtime.py) 诊断模式仅打包 `apfs_boot_util` 和 `unixnu-absentd`，用 Xcode 分别签名并检验。校验三份原始信任模块原样保留。关闭 iPadOS SysHook 注入，不预置用户、默认密码或自动登录。
 - [Wi-Fi](../../package/drivers/Wifi/macos27/README.md) 区分内核库、固件、客户端和用户服务。独立客户端包默认禁用，不进入首启包。不包含真实用户凭据。尚未完成联网、蓝牙、音频、相机、休眠和充电温控实测。
 
+- 电池和充电状态采用观测模式，充电电流写接口在此配置中关闭。RTC 和 TSENS0 CPU 温度采样已接入。测温只提供监测，不构成经过验证的热保护。休眠唤醒、动态调频与持续负载仍待实机验证。
+
 ## Windows 复验
+
+[本地还原步骤](WINDOWS_USB.md)包含三卷获取、单日密文附件校验、成对重建和串口协议。
 
 在本设备仓根目录执行。相邻目录应有固定版本的 `../UniXNU` 和完整子模块。需要 Python 3.11 以上、cryptography、Git、OpenSSL 3、Zig 0.15.2、MSVC x64 编译工具和 Windows SDK。将 Zig 所在目录加入 PATH 或用 `--zig` 指定可执行文件。
 
@@ -50,7 +57,7 @@ python porting/macos27/verify_root.py <根盘文件> --public <owner-public.pem>
 2. 验证并重建 ath11k，恢复完整板级配置，再预链接并检查所有驱动、原生镜像的 chained imports、最终 fileset 和各归档。使用 `DAGU_UFS_READ_ONLY=1`。对其他构建模式需使用单独的干净目录。
 3. 构建 UEFI。调用 `fetch-macos27-volumes.py --images <新目录>` 提取原盘。使用 `macos27_root.py --prepare --images <原盘目录> --workspace <新密钥目录> --output <新根盘目录>` 创建并验证全套策略。留存原始密钥目录，后续可用 `--assemble` 在 Windows 复验和重组，要求已有原盘与已签名策略。
 4. 将 `DAGU_ROOT_PUBLIC_PEM` 指向本次策略的 `build/verified-root-host/keys/owner-public.pem`。仅首次创建安装种子时使用 `build kernel payload --init-data`。随后沿用同一份 Data 和同一平台标识，核实 UUID 已编入内核。构建菜单、ADT、FAT 和 Android v1 容器，用 `check_handoff.py --boot <boot.img> --root-dir <根盘目录>` 对照同一构建树逐层回读。
-5. CI 使用一次性身份和密钥，完成后销毁。工作流只保留文本诊断。任何下载的固件、系统卷、备份、密钥和镜像都不应提交。仅 Windows 环境无法直接复现需要 Xcode、APFS 和 macOS 系统工具的步骤。
+5. CI 使用一次性身份和密钥，完成后销毁。默认仅保留文本诊断。受限定的 `[sealed boot]` 可另存 1 天启动镜像密文，密钥和系统卷不会作为附件发布。任何下载的固件、系统卷、备份、密钥和镜像都不应提交。仅 Windows 环境无法直接复现需要 Xcode、APFS 和 macOS 系统工具的步骤。
 
 ## 桌面图形验证
 

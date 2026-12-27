@@ -1,5 +1,7 @@
 # macOS 27.3 首启 USB 诊断
 
+以下说明适用于未指定 `dagu-usb-root=1` 的诊断模式。[Windows 只读供盘模式](../../../porting/macos27/WINDOWS_USB.md) 会独占串口，不能同时收发这些命令。
+
 `UNIXNU_XNU_TARGET=macosx` 选择只读 CDC-ACM 控制台。默认板级参数为
 `dagu-usb=1 dagu-usb-id=apple`，沿用 VID/PID `05ac:8600` 和 CDC 接口 0、1。
 macOS 配置描述符为 75 字节，没有 usbmux 厂商接口。切换到 `dagu-usb-id=legacy`

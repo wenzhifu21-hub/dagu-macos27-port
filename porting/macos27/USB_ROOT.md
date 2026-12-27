@@ -1,6 +1,6 @@
 # dagu 外接 USB 根卷实验
 
-**目前不能用外接盘启动。** 现已用模拟 USB 端点打通 BOT/SCSI 只读协议、块适配层和三卷验证。默认构建仍通过内置 UFS 查找独立的 `unixnu` 分区。这份实验没有接入启动流程，没有修改 UEFI、设备树、内核参数或分区。
+**目前不能用外接盘启动。** 若让平板作为设备连接电脑，请参阅[Windows 供盘](WINDOWS_USB.md)。本页专指平板作为 USB 主机连接外置存储。 现已用模拟 USB 端点打通 BOT/SCSI 只读协议、块适配层和三卷验证。默认构建仍通过内置 UFS 查找独立的 `unixnu` 分区。这份实验没有接入启动流程，没有修改 UEFI、设备树、内核参数或分区。
 
 ## 为什么考虑外接盘
 
@@ -54,7 +54,7 @@ python package/drivers/UfsDisk/experimental/test_usb_bot.py
 
 ## 尚缺的硬件与内核工作
 
-- dagu UEFI 包含 FAT、xHCI 和 USB 大容量存储模块。UniXNU 可以在 EFI 文件系统上查找启动配置，DarwinBoot 在 `ExitBootServices` 前加载引导文件。此后 EFI Block I/O 不可供 XNU 使用。固件能否实际枚举特定外接盘也待验证。
+- 原始 dagu UEFI 包含 FAT、xHCI 和 USB 大容量存储模块。UniXNU 可以在 EFI 文件系统上查找启动配置，DarwinBoot 在 `ExitBootServices` 前加载引导文件。此后 EFI Block I/O 不可供 XNU 使用。固件能否实际枚举特定外接盘也待验证。
 - 先依据 [USB 主机审计](USB_HOST.md)解决 Type-C 数据角色、VBUS、PHY、时钟、复位和 SMMU 隔离。选择单一的控制器所有者。轮询 xHCI、AppleUSBXHCI 和当前的 CDC 调试驱动不能同时接管 USB0。若用轮询方案，不能同时承诺 USB 键鼠或 Hub 支持。
 - 还需实现 xHCI 枚举、批量端点传输、介质身份核对、DMA 隔离与一致性、复位恢复、超时与断连处理。硬件层要验证实际容量与读回数据、长时间稳定性和零介质写入。不得套用其他板的寄存器、电源参数或假定固件保留了 DMA 域。
 - [DaguBoardInit.cpp](../../package/core/Board/DaguBoardInit.cpp) 在 L2 启动存储，L4 才进入 USB 调试。外接方案必须在选择根卷前独占主机控制器，并禁止后续 CDC 再次接管。[UfsBootstrap.cpp](../../package/drivers/UfsDisk/iokit/UfsBootstrap.cpp) 目前要求物理 UFS 初始化与内置 GPT，还关联显示扫描输出初始化。需拆分这些依赖，确保外接模式不会访问内置盘。
