@@ -1,0 +1,148 @@
+"""Run the device-free Touch, Sensors and Display logic tests on Windows x64.
+
+Set ZIG to zig.exe (tested with 0.15.2), and install the MSVC x64 tools
+and Windows 10/11 SDK. This runner uses Zig's Clang frontend and lld-link.
+The macOS scripts remain authoritative for sanitizers, Mach-O and kernel builds.
+"""
+
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import tempfile
+
+
+ROOT = Path(__file__).resolve().parents[2]
+PKG = ROOT / 'package'
+COMMON = PKG / 'core/Common'
+TOUCH = PKG / 'drivers/Touch'
+SENSORS = PKG / 'drivers/Sensors'
+DISPLAY = PKG / 'drivers/Display'
+QCOM = PKG / 'soc/Qcom'
+
+
+def windows_sdk():
+    import winreg
+
+    vswhere = Path(os.environ['ProgramFiles(x86)']) / 'Microsoft Visual Studio/Installer/vswhere.exe'
+    result = subprocess.check_output([
+        vswhere, '-latest', '-products', '*', '-requires', 'Microsoft.VisualStudio.Component.VC.Tools.x86.x64',
+        '-property', 'installationPath', '-utf8'], encoding='utf-8-sig').strip()
+    if not result:
+        raise SystemExit('MSVC x64 build tools were not found by vswhere.')
+    vc = Path(result) / 'VC'
+    version = (vc / 'Auxiliary/Build/Microsoft.VCToolsVersion.default.txt').read_text().strip()
+    tools = vc / 'Tools/MSVC' / version
+    with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r'SOFTWARE\Microsoft\Windows Kits\Installed Roots') as key:
+        sdk = Path(winreg.QueryValueEx(key, 'KitsRoot10')[0])
+    versions = [p.name for p in (sdk / 'Include').glob('10.*') if
+                (p / 'ucrt/stdio.h').is_file() and (sdk / 'Lib' / p.name / 'um/x64/kernel32.lib').is_file()
+                and (sdk / 'Lib' / p.name / 'ucrt/x64/libucrt.lib').is_file()]
+    if not versions:
+        raise SystemExit('Missing Windows SDK UCRT or x64 libraries.')
+    version = max(versions, key=lambda v: tuple(map(int, v.split('.'))))
+    inc = sdk / 'Include' / version
+    lib = sdk / 'Lib' / version
+    return [tools / 'include', inc / 'ucrt', inc / 'shared'], [tools / 'lib/x64', lib / 'ucrt/x64', lib / 'um/x64']
+
+
+def run_tests(out):
+    zig = shutil.which(os.environ.get('ZIG', 'zig'))
+    if not zig:
+        raise SystemExit('Set ZIG to the full path to zig.exe.')
+    headers, libraries = windows_sdk()
+    builtin = Path(zig).resolve().parent / 'lib/include'
+    if not (builtin / 'stdint.h').is_file():
+        raise SystemExit(f'Missing Zig builtin headers under {builtin}')
+    env = dict(os.environ, TEMP=str(out), TMP=str(out), LIB=os.pathsep.join(map(str, libraries)),
+               ZIG_LOCAL_CACHE_DIR=str(out / 'local'), ZIG_GLOBAL_CACHE_DIR=str(out / 'global'))
+
+    def run(*args):
+        subprocess.run(args, cwd=out, env=env, check=True)
+
+    def compile_unit(src, standard, includes, *options):
+        obj = out / (src.name + '.obj')
+        command = [zig, 'clang', '-target', 'x86_64-pc-windows-msvc', '-nostdinc',
+                   '-Wall', '-Wextra', '-Werror', '-O1', '-std=' + standard]
+        if standard.startswith('c++'):
+            command += ['-fno-exceptions', '-fno-rtti']
+        for path in (builtin, *headers):
+            command += ['-isystem', path]
+        run(*command, *(f'-I{path}' for path in includes), *options, '-c', src, '-o', obj)
+        return obj
+
+    def suite(name, *objects):
+        print(f'== {name}', flush=True)
+        exe = out / (name + '.exe')
+        run(zig, 'lld-link', '/NOLOGO', '/SUBSYSTEM:CONSOLE', '/DEFAULTLIB:libcmt.lib',
+            '/DEFAULTLIB:libvcruntime.lib', '/DEFAULTLIB:libucrt.lib', '/DEFAULTLIB:kernel32.lib',
+            *objects, '/OUT:' + str(exe))
+        run(exe)
+
+    # HWMonitor uses a monotonic clock. DebugTrace only needs getpid from unistd.
+    (out / 'win_clock.h').write_text('''#include <time.h>
+extern "C" __declspec(dllimport) unsigned long long __stdcall GetTickCount64();
+#define CLOCK_MONOTONIC 1
+static inline int clock_gettime(int clock, struct timespec *ts) {
+    if (clock != CLOCK_MONOTONIC) return -1;
+    const unsigned long long ms = GetTickCount64();
+    ts->tv_sec = static_cast<time_t>(ms / 1000);
+    ts->tv_nsec = static_cast<long>((ms % 1000) * 1000000);
+    return 0;
+}
+''', encoding='ascii')
+    (out / 'unistd.h').write_text('#include <process.h>\n#define getpid _getpid\n', encoding='ascii')
+    registry = compile_unit(COMMON / 'hwmonitor/core/HwMonRegistry.cpp', 'c++20', [COMMON],
+                            '-DHW_MONITOR_HOST_TEST', '-include', out / 'win_clock.h',
+                            '-Wdeprecated-enum-compare-conditional')
+    for suffix, std in [('c', 'c11'), ('cpp', 'c++20')]:
+        probe = out / ('fps.' + suffix)
+        probe.write_text('''#include "DaguDispFpsTracker.h"
+int fps(DaguDispFpsTracker *tracker, UINT64 now) {
+    DaguDispFpsSample sample;
+    dagu_disp_fps_tracker_record(tracker, now);
+    dagu_disp_fps_tracker_sample(tracker, now, &sample);
+    return (int)sample.fps;
+}
+''', encoding='ascii')
+        compile_unit(probe, std, [DISPLAY, COMMON])
+    suite('display', registry, compile_unit(DISPLAY / 'tests/test_dagu_disp_fps_tracker.cpp',
+          'c++20', [DISPLAY, COMMON], '-DHW_MONITOR_HOST_TEST', '-Wdeprecated-enum-compare-conditional'))
+    touch_includes = [PKG, COMMON, COMMON / 'mmio', QCOM / 'geni', QCOM, TOUCH]
+    sources = [TOUCH / 'Hx83121.c', QCOM / 'geni/QcomGeniSe.c', QCOM / 'geni/QcomGeniSpi.c']
+    touch = [compile_unit(src, 'c11', touch_includes, '-ffreestanding') for src in sources]
+    suite('touch', *touch, compile_unit(TOUCH / 'tests/touch_test.cpp', 'c++20', touch_includes))
+
+    for name, deps in {
+        'hw': [PKG, SENSORS / 'qcom/hall'], 'tsens': [SENSORS / 'qcom/tsens'],
+        'adc5': [SENSORS / 'qcom/adc'], 'slpi': [QCOM / 'ipc', SENSORS / 'qcom/slpi'],
+        'see': [QCOM / 'ipc'], 'hexfs': [SENSORS / 'qcom/slpi/fastrpc'],
+        'iobuf': [SENSORS / 'qcom/slpi/fastrpc'],
+        'slpi_bridge': [SENSORS / 'hub', SENSORS / 'simulated/motion', SENSORS / 'qcom/slpi'],
+    }.items():
+        suite('sensors_' + name, compile_unit(SENSORS / f'tests/sensors_{name}_test.cpp',
+                                             'c++17', [COMMON, *deps]))
+
+    includes = [ROOT, COMMON, COMMON / 'debug', QCOM / 'ipc', SENSORS / 'hub',
+                SENSORS / 'simulated/motion', SENSORS / 'sink', out]
+    opts = ['-DDAGU_SENSORS_HOSTED', '-DDEBUGUTIL_HOSTED', '-include', 'cstdlib']
+    debug = [compile_unit(COMMON / f'debug/{name}.cpp', 'c++17', includes, *opts)
+             for name in ('DebugUtil', 'DebugConsole', 'DebugTrace')]
+    # COFF rejects duplicate weak externals from the hub header. Compile each
+    # suite with its original hub implementation in a single translation unit.
+    for name in ('sink', 'motion', 'hub'):
+        source = out / f'sensors_{name}.cpp'
+        source.write_text('#include "package/drivers/Sensors/hub/DaguSensorHub.cpp"\n'
+                          f'#include "package/drivers/Sensors/tests/sensors_{name}_test.cpp"\n',
+                          encoding='ascii')
+        suite(source.stem, compile_unit(source, 'c++17', includes, *opts), registry, *debug)
+    print('PASS: Windows logic tests (Display, Touch, 11 Sensors suites). No sanitizers or IOKit runtime.')
+
+
+if __name__ == '__main__':
+    if os.name != 'nt':
+        raise SystemExit('Use tests/run-host-tests.sh on macOS.')
+    output = ROOT / 'out'
+    output.mkdir(exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix='host-drivers-', dir=output) as temp:
+        run_tests(Path(temp))

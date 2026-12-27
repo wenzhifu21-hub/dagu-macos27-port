@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: BSD-2-Clause-Patent */
-/* Dagu (Xiaomi Pad 6 / SM8250 "kona") touch-controller board facts: the register windows, the SPI wire parameters, the
+/* Dagu (Xiaomi Pad 5 Pro 12.4 / SM8250 "kona") touch-controller board facts: the register windows, the SPI wire parameters, the
  * GPIOs and the panel geometry the Himax HX83121A reports against.
  *
  * Sources: this board's device tree (spi@990000 = qupv3_se4_spi, qup wrapper at 0x9c0000, pinctrl@f000000) and the

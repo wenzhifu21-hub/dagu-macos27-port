@@ -74,11 +74,16 @@ static inline BOOL dagu_hid_load_families(kern_return_t *familyRcOut, kern_retur
 {
     const kern_return_t familyStatus = OSKextLoadKextWithIdentifier("com.apple.iokit.IOHIDFamily");
     kern_return_t driverStatus = KERN_SUCCESS;
+#if defined(DAGU_MACOS27_HID)
+    // In 26C5035r the event driver is part of IOHIDFamily, with no separate kext.
+    driverStatus = familyStatus;
+#else
     if (familyStatus == KERN_SUCCESS) {
         driverStatus = OSKext::loadKextWithIdentifier(
             "com.apple.iokit.IOHIDEventDriver", /* startDependencies */ true,
             /* loadDependencies */ false, kOSKextExcludeNone, kOSKextExcludeNone, /* newKexts */ nullptr);
     }
+#endif
     if (familyRcOut != nullptr) *familyRcOut = familyStatus;
     if (driverRcOut != nullptr) *driverRcOut = driverStatus;
     return familyStatus == KERN_SUCCESS && driverStatus == KERN_SUCCESS;

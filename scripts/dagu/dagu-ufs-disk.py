@@ -4,8 +4,8 @@
 One archive holds every layer of package/drivers/UfsDisk (hal, engine, iokit, compat) plus the three
 foreign objects it cannot work without, and nothing else:
 
-  IOBlockStorageDevice.o   the pinned IOStorageFamily 67f9003c source, compiled here so our
-                           IOBlockStorageDevice subclass has all 190 iOS vtable slots and every
+  IOBlockStorageDevice.o   the profile's pinned IOStorageFamily source, compiled here so our
+                           IOBlockStorageDevice subclass has the selected OS's vtable slots and every
                            default implementation in the archive. Its registration macro is rewritten
                            to name the runtime class "UniXNUBlockStorageDevice" and to take the
                            superclass from native_source_storage_parent(), because IOStorageFamily is
@@ -21,15 +21,12 @@ foreign objects it cannot work without, and nothing else:
 Two ABI details are forced by the board and are the reason this cannot use the generic
 dagu-cc.py module rule:
 
-1. TARGET_OS_OSX must be 0. The pinned storage headers gate four legacy methods
-   (doLockUnlockMedia, reportLockability, reportPollRequirements, doDiscard) behind
-   TARGET_OS_OSX, and the tree's TargetConditionals.h is the macOS SDK copy which defines
-   TARGET_OS_OSX=1 for any Apple clang compile. That produced 194 slots instead of the real iOS
-   190, shifting reportMediaState from 179 to 181; the stock IOBlockStorageDriver calls 179, hit
-   reportLockability's default "unsupported function", and no IOMedia was ever created. Prepending
-   the iPhoneOS SDK's TargetConditionals.h gives the ABI the kext actually calls (measured:
-   reportBlockSize 176, ejectability 177, maxValidBlock 178, mediaState 179, removability 180,
-   writeProtection 181, doAsyncReadWrite 184, doSynchronize 188, doGetProvisionStatus 189).
+1. The pinned storage headers gate doLockUnlockMedia, reportLockability,
+   reportPollRequirements and doDiscard on TARGET_OS_OSX. The macOS kernel
+   still uses an iOS target triple. Select the same storage layout here and
+   in the RamBlock recipe. In 26C5035r the stock reportMediaState and
+   doAsyncReadWrite slots are 285 and 291. The iOS layout puts them at
+   283 and 288 in that kernel. See porting/macos27/test_storage_abi.py.
 
 2. The class initializers must not run from __DATA,__mod_init_func. They construct metaclasses that
    need IOStorageFamily's classes, which do not exist that early. They are removed from the object
@@ -46,6 +43,8 @@ import os
 import shutil
 import subprocess
 from pathlib import Path
+
+from storage_abi import target_flags
 
 # Every layer of package/drivers/UfsDisk that must contribute objects. The four-layer split is the module's
 # architecture (see package/drivers/UfsDisk/ARCHITECTURE.md); a missing layer means the archive cannot link.
@@ -80,33 +79,17 @@ REQUIRED_SYMBOLS = (
 
 
 def find_feed(tree, checkout):
-    if checkout is not None:
-        return checkout / "out/feeds/IOStorageFamily-67f9003c"
-    for base in (tree, *tree.parents):
-        candidate = base / "feeds"
-        if candidate.is_dir():
-            hits = sorted(candidate.glob("IOStorageFamily-*"))
-            if hits:
-                return hits[0]
-    return None
-
-
-def storage_headers(tree, feed):
-    """Copy the pinned IOStorageFamily headers into the tree's storage-abi include root."""
-    headers = tree / "build/storage-abi/include/IOKit/storage"
-    headers.mkdir(parents=True, exist_ok=True)
-    for header in feed.glob("*.h"):
-        shutil.copyfile(header, headers / header.name)
-    return headers
-
-
-def ios_target_conditionals(out):
-    """Prepend the iPhoneOS TargetConditionals.h so TARGET_OS_OSX is 0 (see the module docstring)."""
-    include = out / "include-ios"
-    include.mkdir(parents=True, exist_ok=True)
-    sdk = subprocess.check_output(["xcrun", "--sdk", "iphoneos", "--show-sdk-path"], text=True).strip()
-    shutil.copyfile(Path(sdk) / "usr/include/TargetConditionals.h", include / "TargetConditionals.h")
-    return include
+    """Use the source selected and checked by UniXNU's prepare-storage-headers.py."""
+    feed = (tree / "refer/IOStorageFamily").resolve()
+    if not (feed / "IOBlockStorageDevice.cpp").is_file():
+        raise SystemExit(f"UfsDisk: IOStorageFamily missing from {tree}/refer")
+    if checkout is not None and not feed.is_relative_to((checkout / "out/feeds").resolve()):
+        raise SystemExit(f"UfsDisk: {feed} is outside the requested checkout")
+    report = json.loads((tree / "build/storage-abi/headers.json").read_text())
+    revision = os.environ.get("UNIXNU_IOSTORAGEFAMILY_COMMIT")
+    if Path(report["source"]).resolve() != feed or (revision and report["source_revision"] != revision):
+        raise SystemExit("UfsDisk: prepared storage headers do not match the selected IOStorageFamily")
+    return feed
 
 
 def compile_record(tree):
@@ -151,8 +134,7 @@ def command_for(record, source, destination, extra):
                 "-fno-sanitize=signed-integer-overflow",
                 # osfmk for vm/pmap interfaces used by the DMA pool on the kernel side.
                 "-I", str(record["_osfmk"]),
-                # Before the SDK's own copy: this is what pins TARGET_OS_OSX=0.
-                "-I", str(record["_ios_tc"]),
+                *record["_storage_flags"],
                 "-I", str(record["_storage_abi"]),
                 # package/core/Common carries types.h and DebugUtil/DebugUtil.h.
                 "-I", str(record["_device"] / "package/core/Common"),
@@ -243,8 +225,6 @@ def main():
         raise SystemExit(f"UfsDisk: package/drivers/UfsDisk missing under UNIXNU_DEVICE={device}")
 
     feed = find_feed(tree, args.checkout)
-    if feed is None or not (feed / "IOBlockStorageDevice.cpp").is_file():
-        raise SystemExit("IOStorageFamily feed missing; searched upwards from " + str(tree))
 
     out = (args.directory or tree / "build/dagu/obj/UfsDisk").resolve()
     archive = (args.archive or tree / "build/dagu/libUfsDisk.a").resolve()
@@ -253,11 +233,10 @@ def main():
 
     record = compile_record(tree)
     record["_osfmk"] = tree / ".cache/xnu-work/osfmk"
-    record["_ios_tc"] = ios_target_conditionals(out)
+    record["_storage_flags"] = target_flags(out, record["arguments"])
     record["_storage_abi"] = tree / "build/storage-abi/include"
     record["_device"] = device
     record["_tree"] = tree
-    storage_headers(tree, feed)
 
     def build(source, extra=()):
         obj = out / (source.stem + ".o")

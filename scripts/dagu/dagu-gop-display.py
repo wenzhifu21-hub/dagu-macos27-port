@@ -1,5 +1,8 @@
 #!/usr/bin/env python3
-"""Build the GopFramebuffer display stack for dagu (SM8250-AC / iPadOS 17.7.11-21H461).
+"""Build the GopFramebuffer display stack for dagu (SM8250-AC).
+
+macOS 27.3 uses macos27_display and macos27_hid to audit 26C5035r arm64e
+filesets. The following content-based bindings are specific to iPadOS 21H461.
 
 Board-specific because the catalog recipe has `build = []` and
 `build_stage = "embedded"` (UniXNU/components.toml:223-224): a board script owns the
@@ -236,7 +239,8 @@ class MachO:
     def __init__(self, path):
         self.path = Path(path)
         self.blob = data = self.path.read_bytes()
-        magic, _, _, _, count, _ = struct.unpack_from('<6I', data, 0)
+        magic, cpu, subtype, kind, count, _ = struct.unpack_from('<6I', data, 0)
+        self.arm64e_object = cpu == 0x100000c and subtype & 255 == 2 and kind == 1
         if magic != THIN_MAGIC:
             raise SystemExit(f'{self.path}: not a thin little-endian ARM64 Mach-O')
         self.commands, self.segments = [], []
@@ -266,7 +270,8 @@ class MachO:
         return matches[0]
 
     def read(self, va, size):
-        return self.blob[self.offset(va, size):][:size]
+        offset = self.offset(va, size)
+        return self.blob[offset:offset+size]
 
     def word(self, va):
         return struct.unpack('<Q', self.read(va, 8))[0]
@@ -295,9 +300,14 @@ class MachO:
         table, names = self.table(), {}
         for index in range(section['nreloc']):
             address, info = struct.unpack_from('<2I', self.blob, section['reloff'] + index * 8)
-            # r_info: symbolnum:24, pcrel:1, length:2, extern:1, type:4 -> UNSIGNED, 8 bytes
-            if info >> 27 & 1 and info >> 28 == 0 and info >> 25 & 3 == 3:
-                names[section['va'] + address] = table[info & 0xffffff][0]
+            # arm64e requires ARM64_RELOC_AUTHENTICATED_POINTER, iPadOS arm64 UNSIGNED.
+            if info >> 27 & 1 and info >> 28 == (11 if self.arm64e_object else 0) and info >> 25 & 3 == 3:
+                key = section['va'] + address
+                if key in names or info & 0xffffff >= len(table):
+                    raise SystemExit(f'{self.path}: bad vtable relocation at {key:#x}')
+                names[key] = table[info & 0xffffff][0]
+        if self.arm64e_object and vtable + 16 + entries * 8 in names:
+            raise SystemExit(f'{self.path}: vtable longer than {entries}')
         compiled = [names.get(vtable + 16 + index * 8, '') for index in range(entries)]
         missing = [index for index, name in enumerate(compiled) if not name]
         if missing:
@@ -867,7 +877,7 @@ def find_candidate(tree, explicit):
                      'out/<device>/<os profile>/<config>/kernel/kernel.macho')
 
 
-def apply_board_patches(component, out):
+def apply_board_patches(component, out, *, macos=False):
     """Compile from this board's patched copy, never from the official tree.
 
     tree/drivers/GopFramebuffer is a symlink into the UniXNU checkout and that checkout
@@ -882,7 +892,8 @@ def apply_board_patches(component, out):
         return source
     device = (Path(os.environ['UNIXNU_DEVICE']).resolve() if os.environ.get('UNIXNU_DEVICE')
               else Path(__file__).resolve().parents[2])
-    patches = [device / 'patches' / name for name in BOARD_PATCHES]
+    selected = ['dagu-display-macos27-optional.patch'] if macos else BOARD_PATCHES
+    patches = [device / 'patches' / name for name in selected]
     missing = [str(patch) for patch in patches if not patch.is_file()]
     if missing:
         raise SystemExit('board display patches missing: ' + ', '.join(missing))
@@ -915,6 +926,7 @@ def main():
     parser.add_argument('--with-presenter', action='store_true',
                         help='also build NativeGOPPresenter.cpp (frame hand-off, GPU paths off)')
     parser.add_argument('--audit', action='store_true', help='verify anchors and print them only')
+    parser.add_argument('--macos27', action='store_true', help='audit a 26C5035r fileset on a host without Xcode')
     parser.add_argument('--kernelcache', type=Path,
                         help='decompressed 21H461 kernelcache the prelinked kexts came from '
                              '(default: out/ipsw/*/kernelcache.decompressed)')
@@ -922,21 +934,39 @@ def main():
     args = parser.parse_args()
 
     tree = Path.cwd()
-    if not (tree / 'build/xnu/ios-obj').is_dir():
+    macos = os.environ.get('UNIXNU_XNU_TARGET') == 'macosx' or args.macos27
+    if macos and not args.audit and (os.environ.get('UNIXNU_XNU_TARGET') != 'macosx'
+                                   or os.environ.get('UNIXNU_IPSW_BUILD') != '26C5035r'
+                                   or os.environ.get('UNIXNU_XNU_ARCH') != 'arm64e'):
+        raise SystemExit('macOS display build requires the 26C5035r arm64e macosx profile')
+    if not args.audit and not (tree / 'build/xnu/ios-obj').is_dir():
         raise SystemExit('run from the build tree (out/<device>/<os>/<config>/tree)')
     candidate = find_candidate(tree, args.candidate)
     component = (args.component or tree / 'drivers/GopFramebuffer').resolve()
     print(f'dagu display: candidate {candidate}')
 
-    image = MachO(candidate)
-    abstract, slots = verify(image)
-    # The original IOHIDDevice the prelinked com.apple.iokit.IOHIDFamily implements, audited in the
-    # same candidate (the touch digitizer subclasses it without any macOS/iPhoneOS SDK header).
-    hid_vtable, hid_slots = verify_hid(image)
-    # The original ambient-light dispatcher dagu's CoreBrightness bridge calls: proven in the
-    # factory kernelcache and again, rebased, in this candidate (see verify_als).
-    kernelcache = find_kernelcache(image, args.kernelcache)
-    als_bound = verify_als(image, kernelcache)
+    if macos:
+        from macos27_fileset import Fileset
+        import macos27_display as display
+        import macos27_hid as hid
+        try:
+            image = Fileset(candidate)
+            legacy, device_hid = display.verify(image), hid.verify(image)
+        except (ValueError, KeyError, struct.error) as exc:
+            raise SystemExit(f'26C5035r ABI rejected: {exc}') from exc
+        abstract, slots = legacy['abstract'], legacy['slots']
+        hid_slots, als_bound = device_hid['slots'], device_hid['als_dispatch']
+        print(f'  26C5035r: {len(image.entries)} fileset entries, Legacy {len(slots)} slots, '
+              f'pure {abstract}, IOHIDDevice {len(hid_slots)} slots, pure {device_hid["abstract"]}, '
+              f'ALS dispatch {als_bound:#x}')
+        if args.audit:
+            return
+    else:
+        image = MachO(candidate)
+        abstract, slots = verify(image)
+        hid_vtable, hid_slots = verify_hid(image)
+        kernelcache = find_kernelcache(image, args.kernelcache)
+        als_bound = verify_als(image, kernelcache)
     if args.audit:
         print(f'  metaclass object: {LEGACY_GLOBAL:#x} (zero-filled in the image: filled at boot)')
         for name, value in sorted(FIXED_BINDINGS.items()):
@@ -958,7 +988,7 @@ def main():
 
     out = (args.directory or tree / 'build/native-legacy-display').resolve()
     out.mkdir(parents=True, exist_ok=True)
-    component = apply_board_patches(component, out)
+    component = apply_board_patches(component, out, macos=macos)
     objcopy = shutil.which('llvm-objcopy') or next(
         (str(path) for path in (Path.home() / 'llvm-env/bin/llvm-objcopy',
                                 Path('/opt/homebrew/opt/llvm/bin/llvm-objcopy'),
@@ -967,9 +997,9 @@ def main():
         raise SystemExit('llvm-objcopy not found (brew install llvm)')
 
     header = out / 'OriginalLegacyFramebufferABI.h'
-    header.write_text(roster_header(abstract))
+    header.write_text(display.roster_header() if macos else roster_header(abstract))
     # <IOKit/hid/IOHIDDevice.h> for the touch digitizer, resolved through the touch compile's -I out.
-    hid_header = write_hid_header(out)
+    hid_header = hid.write_hid_header(out) if macos else write_hid_header(out)
 
     # The kernel build runs this script from tree/scripts/dagu, so the device repository
     # has to come from the environment it sets (kernel.py:151) rather than from __file__.
@@ -998,6 +1028,10 @@ def main():
     layer_extra = [flag for root in layer_roots for flag in ('-I', str(root))]
     board_dir = pkg_dir / 'Board'
     extra = ['-I', str(out), '-I', str(component), '-I', str(tree / '.cache/xnu-work/osfmk')]
+    if macos:
+        extra += ['-DNATIVE_LEGACY_MACOS=1', f'-DDAGU_LEGACY_META={legacy["bindings"][display.META]:#x}ULL',
+                  '-Wno-unnecessary-virtual-specifier', '-Wno-missing-designated-field-initializers',
+                  '-Wno-deprecated-anon-enum-enum-conversion', '-Wno-deprecated-volatile']
     common_extra = extra + ['-I', str(common_dir)] + layer_extra
     glue_extra = common_extra + ['-I', str(pkg_dir), '-I', str(board_dir),
                                  '-I', str(common_dir / 'init')]
@@ -1016,20 +1050,34 @@ def main():
     hid_probe_src.write_text(HID_PROBE_SOURCE)
     hid_probe_obj = out / 'DaguHidProbe.o'
     compile_recipe(tree, hid_probe_src, hid_probe_obj, extra)
-    stub_source = out / 'gop-adreno-stubs.cpp'
-    stub_source.write_text(ADRENO_STUBS_SOURCE)
-    stub_object = out / 'gop-adreno-stubs.o'
-    compile_recipe(tree, stub_source, stub_object, extra)
-
-    bindings = build_bindings(image, abstract, slots, MachO(objects[0]))
-    hid_bound = hid_bindings(image, hid_slots, MachO(hid_probe_obj))
+    if macos:
+        support_source = glue.with_name('DaguDefaultSurface.cpp')
+        support_object = out / 'DaguDefaultSurface.o'
+        compile_recipe(tree, support_source, support_object, common_extra)
+        bindings = display.build_bindings(legacy, MachO(objects[0]))
+        hid_bound = hid.hid_bindings(device_hid, MachO(hid_probe_obj))
+    else:
+        support_source = out / 'gop-adreno-stubs.cpp'
+        support_source.write_text(ADRENO_STUBS_SOURCE)
+        support_object = out / 'gop-adreno-stubs.o'
+        compile_recipe(tree, support_source, support_object, extra)
+        bindings = build_bindings(image, abstract, slots, MachO(objects[0]))
+        hid_bound = hid_bindings(image, hid_slots, MachO(hid_probe_obj))
+        bindings[ALS_DISPATCH_BINDING] = als_bound
     bindings.update(hid_bound)
-    bindings[ALS_DISPATCH_BINDING] = als_bound
-    assembly = out / 'original-bindings.S'
-    assembly.write_text(bindings_assembly(bindings))
     sdk = subprocess.check_output(['xcrun', '--sdk', 'iphoneos', '--show-sdk-path'], text=True).strip()
-    run(['xcrun', 'clang', '-target', 'arm64-apple-ios17.0', '-isysroot', sdk, '-c', assembly,
-         '-o', out / 'original-bindings.o'])
+    if macos:
+        sys.path.insert(0, str(tree / 'scripts'))
+        from kernel_target import TRIPLE, check_object
+        target, parts = TRIPLE, display.assembly(bindings)
+    else:
+        target, parts = 'arm64-apple-ios17.0', (bindings_assembly(bindings),)
+    adapters = []
+    for stem, content in zip(('original-bindings', 'original-addresses'), parts):
+        assembly = out / (stem + '.S')
+        assembly.write_text(content)
+        adapters.append(assembly.with_suffix('.o'))
+        run(['xcrun', 'clang', '-target', target, '-isysroot', sdk, '-c', assembly, '-o', adapters[-1]])
 
     late = []
     for obj in objects:
@@ -1040,31 +1088,40 @@ def main():
 
     archive = out / 'libNativeLegacyDisplay.late.a'
     archive.unlink(missing_ok=True)
-    run(['xcrun', 'ar', 'rcs', archive, out / 'original-bindings.o', *late, glue_object, stub_object])
+    members = [*adapters, *late, glue_object, support_object]
+    if macos:
+        for path in members:
+            check_object(path.read_bytes(), path.name)
+    run(['xcrun', 'ar', 'rcs', archive, *members])
     if not args.keep_objects:
-        for path in late + [out / 'original-bindings.o', *objects, glue_object, hid_probe_obj, stub_object]:
+        for path in members + [*objects, hid_probe_obj]:
             path.unlink(missing_ok=True)
 
     tracked = sources + [glue,
                          common_dir / 'types.h', common_dir / 'debug/DebugUtil.h',
                          common_dir / 'debug/DebugTags.def',
                          common_dir / 'init/DaguInitTable.h',
-                         stub_source, hid_header,
+                         support_source, hid_header,
                          component / 'NativeLegacyRequest.h', component / 'NativeGOPWire.h',
                          component / 'NativeHalfCodes.h', component / 'NativeGpuTrace.h', header]
+    if macos:
+        tracked.extend([display.FIXTURE, Path(display.__file__), Path(hid.__file__), Path(__file__),
+                        Path(__file__).with_name('macos27_fileset.py')])
     report = {
         'archive_sha256': sha256(archive),
         'source_sha256': {report_key(path, tree): sha256(path) for path in tracked if path.is_file()},
         'bindings': {name: hex(value) for name, value in sorted(bindings.items())},
-        'virtual_entries': LEGACY_SLOTS,
+        'virtual_entries': len(slots),
         'abstract_slots': abstract,
-        'hid_virtual_entries': HID_SLOTS,
-        'hid_abstract_slots': HID_ABSTRACT_SLOTS,
+        'hid_virtual_entries': len(hid_slots),
+        'hid_abstract_slots': device_hid['abstract'] if macos else HID_ABSTRACT_SLOTS,
         'hid_bindings': {name: hex(value) for name, value in sorted(hid_bound.items())},
-        'hid_instance_size': HID_INSTANCE_BYTES,
-        'als_dispatch': {'factory': hex(ALS_DISPATCH), 'bound': hex(als_bound),
+        'hid_instance_size': device_hid['instance_bytes'] if macos else HID_INSTANCE_BYTES,
+        'als_dispatch': {'create': hex(device_hid['als_create']), 'bound': hex(als_bound)}
+                        if macos else {'factory': hex(ALS_DISPATCH), 'bound': hex(als_bound),
                          'kernelcache': str(kernelcache)},
-        'fixed_bindings': {name: hex(value) for name, value in sorted(FIXED_BINDINGS.items())},
+        'fixed_bindings': {name: hex(value) for name, value in
+                           sorted((legacy['bindings'] if macos else FIXED_BINDINGS).items())},
         'candidate': str(candidate),
         'candidate_sha256': sha256(candidate),
         'original_instructions_modified': False,

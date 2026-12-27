@@ -1,0 +1,454 @@
+--- a/NativeLegacyDisplay.cpp
++++ b/NativeLegacyDisplay.cpp
+@@ -62,11 +62,14 @@
+ // format: NGP_BGRX8888, or for a half-float surface NGP_RGBA16F_LINEAR / NGP_RGBA16F_ENCODED (the client converts it on the GPU).
+ extern "C" bool native_legacy_gpu_offer(void *display,IOMemoryDescriptor *,uint64_t stride,uint32_t width,uint32_t height,uint32_t format);
+ // Optional board GPU DCVS demand hint when a direct-scanout swap enters a producer fence wait.
+-extern "C" void sheng_gpu_note_display_wait(void) __attribute__((weak_import));
++// dagu / 26C5035r: a static fileset must not import optional hooks from other boards.
++// These typed null pointers preserve the upstream availability checks and fallbacks
++// without exporting stand-in implementations. Keep real Adreno and UFS hooks linked.
++static constexpr void (*sheng_gpu_note_display_wait)(void) = nullptr;
+ // Optional board hardware DPU VBlank IRQ hooks.
+-extern "C" int sheng_dpu_vblank_register(void (*cb)(void *), void *ctx) __attribute__((weak_import));
+-extern "C" void sheng_dpu_vblank_arm(bool enable) __attribute__((weak_import));
+-extern "C" uint64_t sheng_dpu_vblank_last_abs(void) __attribute__((weak_import));
++static constexpr int (*sheng_dpu_vblank_register)(void (*cb)(void *), void *ctx) = nullptr;
++static constexpr void (*sheng_dpu_vblank_arm)(bool enable) = nullptr;
++static constexpr uint64_t (*sheng_dpu_vblank_last_abs)(void) = nullptr;
+ // The compositor's swapped surfaces, for a display that fetches them itself: [0] distinct surfaces seen, [1] swaps checked; for the first four, at
+ // [2 + 3 * k]: allocation bytes, physical segments, largest segment (KiB). The pages are wired for the count and released.
+ extern "C" {volatile uint32_t native_legacy_surfaces[14];}
+@@ -313,38 +316,34 @@
+     uint32_t detail_state;
+     uint32_t flags;
+ };
+-extern "C" bool native_adreno_both_rings_fences(uint32_t *r0_sub,uint32_t *r0_hw,uint32_t *r1_sub,uint32_t *r1_hw) __attribute__((weak_import));
++static constexpr bool (*native_adreno_both_rings_fences)(uint32_t *r0_sub,uint32_t *r0_hw,uint32_t *r1_sub,uint32_t *r1_hw) = nullptr;
+ extern "C" bool native_adreno_fences(uint32_t *submitted,uint32_t *retired) __attribute__((weak_import));
+ extern "C" bool native_adreno_fences_detail(uint32_t *,uint32_t *,uint32_t *) __attribute__((weak_import));
+ extern "C" bool native_adreno_surface_fence(uint64_t first_pa,uint64_t mid_pa,uint64_t last_pa,NativeAdrenoSurfaceFenceInfo *info) __attribute__((weak_import));
+ extern "C" void native_adreno_register_display_wake(void (*cb)(void *ctx),void *ctx) __attribute__((weak_import));
+ extern "C" void native_adreno_arm_display_watch(uint32_t r0Target,uint32_t r1Target,uint32_t globalTarget,bool useSurface) __attribute__((weak_import));
+ extern "C" void native_adreno_disarm_display_watch(void) __attribute__((weak_import));
+-extern "C" bool native_adreno_ring_done_lockfree(uint32_t ring_done[2],uint32_t *recovery_epoch) __attribute__((weak_import));
+-extern "C" bool native_dpu_ubwc_ready(void) __attribute__((weak_import));
+-extern "C" void native_dpu_set_scanout_slot(unsigned slot,uint64_t physical) __attribute__((weak_import));
+-extern "C" bool native_dpu_retain_ubwc_companion(uint64_t anchor_pa,IOMemoryDescriptor **out_comp,
+-    uint32_t *out_total_bytes,uint32_t *out_pixel_offset,uint32_t *out_pixel_pitch,uint32_t *out_flag_pitch) __attribute__((weak_import));
+-extern "C" bool native_dpu_query_ubwc_surface(uint64_t anchor_pa,uint32_t *out_total_bytes,
+-    uint32_t *out_pixel_offset,uint32_t *out_pixel_pitch,uint32_t *out_flag_pitch) __attribute__((weak_import));
+-extern "C" bool native_dpu_ubwc_companion_matches(uint64_t anchor_pa,const IOMemoryDescriptor *comp_desc,bool cur_active) __attribute__((weak_import));
+-// Optional weak IOSurface planar & attribute bindings for YUV NV12/P010 direct scanout.
+-extern "C" uint64_t native_legacy_surface_plane_offset(OSObject *,uint32_t) __attribute__((weak_import));
+-extern "C" uint64_t native_legacy_surface_plane_stride(OSObject *,uint32_t) __attribute__((weak_import));
+-extern "C" uint64_t native_legacy_surface_plane_width(OSObject *,uint32_t) __attribute__((weak_import));
+-extern "C" uint64_t native_legacy_surface_plane_height(OSObject *,uint32_t) __attribute__((weak_import));
+-extern "C" uint64_t native_legacy_surface_plane_element(OSObject *,uint32_t) __attribute__((weak_import));
+-extern "C" uint64_t native_legacy_surface_plane_size(OSObject *,uint32_t) __attribute__((weak_import));
+-extern "C" OSObject *native_legacy_surface_copy_value(OSObject *,const char *,uint32_t *) __attribute__((weak_import));
+-// Optional weak backlight hooks for IOMFBBrightnessLevel setProperties() forwarding.
+-extern "C" IOReturn qcom_dsi_backlight_set_level(int32_t level_q16) __attribute__((weak_import));
+-extern "C" IOReturn sheng_backlight_set_level(int32_t level_q16) __attribute__((weak_import));
+-extern "C" IOReturn qcom_dsi_backlight_set_nits(int32_t nits_q16) __attribute__((weak_import));
++static constexpr bool (*native_adreno_ring_done_lockfree)(uint32_t ring_done[2],uint32_t *recovery_epoch) = nullptr;
++static constexpr bool (*native_dpu_ubwc_ready)(void) = nullptr;
++static constexpr void (*native_dpu_set_scanout_slot)(unsigned slot,uint64_t physical) = nullptr;
++static constexpr bool (*native_dpu_retain_ubwc_companion)(uint64_t anchor_pa,IOMemoryDescriptor **out_comp,
++    uint32_t *out_total_bytes,uint32_t *out_pixel_offset,uint32_t *out_pixel_pitch,uint32_t *out_flag_pitch) = nullptr;
++static constexpr bool (*native_dpu_query_ubwc_surface)(uint64_t anchor_pa,uint32_t *out_total_bytes,
++    uint32_t *out_pixel_offset,uint32_t *out_pixel_pitch,uint32_t *out_flag_pitch) = nullptr;
++static constexpr bool (*native_dpu_ubwc_companion_matches)(uint64_t anchor_pa,const IOMemoryDescriptor *comp_desc,bool cur_active) = nullptr;
++// No planar IOSurface adapter on dagu yet. nativeReadSurfaceVideo rejects unsupported YUV.
++static constexpr uint64_t (*native_legacy_surface_plane_offset)(OSObject *,uint32_t) = nullptr;
++static constexpr uint64_t (*native_legacy_surface_plane_stride)(OSObject *,uint32_t) = nullptr;
++static constexpr uint64_t (*native_legacy_surface_plane_width)(OSObject *,uint32_t) = nullptr;
++static constexpr uint64_t (*native_legacy_surface_plane_height)(OSObject *,uint32_t) = nullptr;
++static constexpr uint64_t (*native_legacy_surface_plane_element)(OSObject *,uint32_t) = nullptr;
++static constexpr uint64_t (*native_legacy_surface_plane_size)(OSObject *,uint32_t) = nullptr;
++static constexpr OSObject *(*native_legacy_surface_copy_value)(OSObject *,const char *,uint32_t *) = nullptr;
+ // Panel power/blank state exported for TouchProbe: 0 = panel on, 1 = panel off or blanked.
+ extern "C" {volatile uint32_t native_legacy_panel_off=0;}
+ static bool gPanelBlanked=false;
+-extern "C" void sheng_display_standby_notify(bool off) __attribute__((weak_import));
+-extern "C" void sheng_display_standby_wait_awake(void) __attribute__((weak_import));
++static constexpr void (*sheng_display_standby_notify)(bool off) = nullptr;
++static constexpr void (*sheng_display_standby_wait_awake)(void) = nullptr;
+ // The swap lifecycle: native_legacy_ring holds the newest native_legacy_ring_cap events (allocated at start: a static array of this size no longer fits the kernel's data segment), {[0] microseconds since boot (64 bit), [1] event << 56 | slot + 1 << 48 |
+ // swaps validated and not retired << 40 | GPU fences outstanding << 24 | the request's tag (24 bits)}. Events: 1 swap validated, 2 fence wait
+ // begun, 3 fence passed, 4 flipped to a slot, 5 latched, 6 retired, 7 offered to the GPU copy, 8 blank frame. native_legacy_snap is the 64
+@@ -417,10 +416,10 @@
+ static inline bool nativeHalf(uint32_t format,uint32_t planes) {return format==0x52476841 && !planes;}
+ static inline bool nativeScanoutFormat(uint32_t format,uint32_t planes) {return nativeBgra(format,planes) || nativeHalf(format,planes);}
+ static inline bool nativeYuvPlaneBindingsPresent() {
+-    return &native_legacy_surface_plane_offset && &native_legacy_surface_plane_stride &&
+-           &native_legacy_surface_plane_width && &native_legacy_surface_plane_height &&
+-           &native_legacy_surface_plane_element && &native_legacy_surface_plane_size &&
+-           &native_legacy_surface_copy_value;
++    return native_legacy_surface_plane_offset && native_legacy_surface_plane_stride &&
++           native_legacy_surface_plane_width && native_legacy_surface_plane_height &&
++           native_legacy_surface_plane_element && native_legacy_surface_plane_size &&
++           native_legacy_surface_copy_value;
+ }
+ static inline bool nativeDirectRgbFormat(uint32_t format,uint32_t planes,bool allow10Bit,bool allowFp16) {
+     return nativeBgra(format,planes) ||
+@@ -430,7 +429,7 @@
+ // Matches caihong padSurfaceStride: single-plane '&BGA' may carry its true row stride on plane 0.
+ static inline uint64_t nativeSurfaceStride(OSObject *surface) {
+     if(!surface)return 0u;
+-    if(&native_legacy_surface_plane_stride &&
++    if(native_legacy_surface_plane_stride &&
+        native_legacy_surface_format(surface)==0x26424741u &&
+        native_legacy_surface_planes(surface)==1u) {
+         const uint64_t pb=native_legacy_surface_plane_stride(surface,0u);
+@@ -441,7 +440,7 @@
+ static inline uint8_t nativeReadSurfaceTransfer(OSObject *surface,uint32_t format,uint32_t halfMode) {
+     if(!surface || format==native_dpu::kFmtBgra8 || format==0x26424741u)return 0u;
+     uint8_t tr=(format==native_dpu::kFmtRgba16f && halfMode!=NGP_RGBA16F_ENCODED)?1u:0u;
+-    if(&native_legacy_surface_copy_value) {
++    if(native_legacy_surface_copy_value) {
+         uint32_t seed=0u;
+         if(OSObject *attr=native_legacy_surface_copy_value(surface,"TransferFunction",&seed)) {
+             if(auto *s=OSDynamicCast(OSString,attr)) {
+@@ -1125,7 +1124,7 @@
+         static_cast<NativeLegacyDisplay *>(owner)->hwVblankTick();
+     }
+     void hwVblankTick() {
+-        const uint64_t hwTs=(&sheng_dpu_vblank_last_abs)?sheng_dpu_vblank_last_abs():0;
++        const uint64_t hwTs=(sheng_dpu_vblank_last_abs)?sheng_dpu_vblank_last_abs():0;
+         const uint64_t now=hwTs?hwTs:mach_absolute_time();
+         if(gopVsyncPll)vsyncPllAnchor=now;
+         if(latchRequest){if(latchTimer)latchTimer->cancelTimeout();latchTick();}
+@@ -1142,7 +1141,7 @@
+             if(vsyncTimer)vsyncTimer->cancelTimeout();
+             native_legacy_vsync_observed(2,vsyncHz);
+         }
+-        if(!vsyncWanted() && !latchRequest && &sheng_dpu_vblank_arm) {
++        if(!vsyncWanted() && !latchRequest && sheng_dpu_vblank_arm) {
+             sheng_dpu_vblank_arm(false);
+         }
+     }
+@@ -1206,7 +1205,7 @@
+             // overwriting the desktop surface.
+             setProperty("CursorPlane",1ULL,32);
+ #endif
+-            if(&native_dpu_ubwc_ready && native_dpu_ubwc_ready()) {
++            if(native_dpu_ubwc_ready && native_dpu_ubwc_ready()) {
+                 constexpr uint64_t kMaxComp=64ULL<<20;
+                 setProperty("IOMFBMaxCompressedSizeInBytes",kMaxComp,64);
+                 setProperty("IOMFBCompressionSupport",1ULL,32);
+@@ -1269,7 +1268,7 @@
+             if(state && lock) {
+                 state->maxLayers=dpuLayers;
+                 state->slotMask=nativeDpuBackendSlotMask(ops,true);
+-                state->ubwcEnabled=(&native_dpu_ubwc_ready && native_dpu_ubwc_ready());
++                state->ubwcEnabled=(native_dpu_ubwc_ready && native_dpu_ubwc_ready());
+                 state->yuvEnabled=((ops->capabilities & native_dpu::kCapYuvNv12P010)!=0) && nativeYuvPlaneBindingsPresent();
+                 state->fp16Enabled=((ops->capabilities & native_dpu::kCapFp16Rgha)!=0);
+                 state->tenBitEnabled=((ops->capabilities & native_dpu::kCap10BitL10r)!=0);
+@@ -1426,7 +1425,7 @@
+                             : ops->present(ops->context,&layer,1u,fastFlip,nullptr))) {
+                         lastBackendLayout=fl;
+                         hasBackendLayout=true;
+-                        if(gopHwVblank && &sheng_dpu_vblank_arm)sheng_dpu_vblank_arm(true);
++                        if(gopHwVblank && sheng_dpu_vblank_arm)sheng_dpu_vblank_arm(true);
+                         return;
+                     }
+                     hasBackendLayout=false;
+@@ -1441,7 +1440,7 @@
+         __asm__ volatile("dsb sy" ::: "memory");
+         mdp[kCtlFlush/4]=0x3;
+         __asm__ volatile("dsb sy" ::: "memory");
+-        if(gopHwVblank && &sheng_dpu_vblank_arm)sheng_dpu_vblank_arm(true);
++        if(gopHwVblank && sheng_dpu_vblank_arm)sheng_dpu_vblank_arm(true);
+     }
+     // Multi-layer DPU backend flip: never falls back to linear 2-pipe kVig[2] when count > 1 or non-linear/scaled/sub-rect.
+     bool flipLayers(const native_dpu::LayerDesc *layers,uint32_t count,uint32_t background) {
+@@ -1464,7 +1463,7 @@
+         }
+         lastBackendLayout=fl;
+         hasBackendLayout=true;
+-        if(gopHwVblank && &sheng_dpu_vblank_arm)sheng_dpu_vblank_arm(true);
++        if(gopHwVblank && sheng_dpu_vblank_arm)sheng_dpu_vblank_arm(true);
+         return true;
+     }
+     static bool validUbwcCoverage(const native_dpu::UbwcInfo &u,uint32_t w,uint32_t h) {
+@@ -1492,7 +1491,7 @@
+                 if(isVideo) {
+                     stale=pool[k].ubwc.active;
+                 } else {
+-                    stale=(&native_dpu_ubwc_companion_matches &&
++                    stale=(native_dpu_ubwc_companion_matches &&
+                            !native_dpu_ubwc_companion_matches(pool[k].anchorPhysical,
+                                                               pool[k].compMemory,
+                                                               pool[k].ubwc.active));
+@@ -1518,7 +1517,7 @@
+         if(pick<0)return -1;
+         DirectSlot &slot=pool[pick];
+         if(slot.surface) {
+-            if(&native_dpu_set_scanout_slot)native_dpu_set_scanout_slot(unsigned(pick),0u);
++            if(native_dpu_set_scanout_slot)native_dpu_set_scanout_slot(unsigned(pick),0u);
+             if(slot.compMemory){slot.compMemory->complete();OSSafeReleaseNULL(slot.compMemory);}
+             else if(slot.memory){slot.memory->complete();}
+             OSSafeReleaseNULL(slot.memory);OSSafeReleaseNULL(slot.surface);
+@@ -1531,7 +1530,7 @@
+         IOMemoryDescriptor *compMem=nullptr;
+         native_dpu::UbwcInfo ubwc={};
+         if(!isVideo && anchorPa && !(anchorPa&0xfff) && backendActive &&
+-           &native_dpu_ubwc_ready && native_dpu_ubwc_ready() && &native_dpu_retain_ubwc_companion) {
++           native_dpu_ubwc_ready && native_dpu_ubwc_ready() && native_dpu_retain_ubwc_companion) {
+             uint32_t uTotal=0,uOff=0,uPitch=0,uFlag=0;
+             if(native_dpu_retain_ubwc_companion(anchorPa,&compMem,&uTotal,&uOff,&uPitch,&uFlag)) {
+                 const native_dpu::UbwcInfo cand={true,uOff,uPitch,uFlag,uTotal};
+@@ -1544,7 +1543,7 @@
+                     memory->complete();
+                     return -2;
+                 }
+-            } else if(&native_dpu_query_ubwc_surface &&
++            } else if(native_dpu_query_ubwc_surface &&
+                       native_dpu_query_ubwc_surface(anchorPa,nullptr,nullptr,nullptr,nullptr)) {
+                 // Registered as UBWC but companion retain/prepare failed: hard reject (-2).
+                 memory->complete();
+@@ -1576,7 +1575,7 @@
+         const uint64_t midPa=count?directPages[count/2]:0;
+         const uint64_t lastPa=count?directPages[count-1]:0;
+         slot={surface,memory,compMem,iova,count,directClock,firstPa,midPa,lastPa,anchorPa,ubwc};
+-        if(&native_dpu_set_scanout_slot)native_dpu_set_scanout_slot(unsigned(pick),anchorPa);
++        if(native_dpu_set_scanout_slot)native_dpu_set_scanout_slot(unsigned(pick),anchorPa);
+         native_legacy_direct[1]=native_legacy_direct[1]+1;
+         return pick;
+     }
+@@ -1604,7 +1603,7 @@
+         uint32_t submitted=0,retired=0,detail[3]={0,0,4};
+         const NativeDpuBackendOps *dpuOps=__atomic_load_n(&gDpuBackendOps,__ATOMIC_ACQUIRE);
+         const bool useBackendFence=dpuOps && dpuOps->querySurfaceFences;
+-        if(!useBackendFence && !&native_adreno_surface_fence && !&native_adreno_both_rings_fences &&
++        if(!useBackendFence && !&native_adreno_surface_fence && !native_adreno_both_rings_fences &&
+            !&native_adreno_fences_detail && !&native_adreno_fences) {
+             *outE1={};
+             gpuTraceEvent(GpuTraceDisplayFence,0,traceId(request),0,0,0,0,0,0,0,4);
+@@ -1679,7 +1678,7 @@
+                 submitted=combinedSfi.global_submitted;retired=combinedSfi.global_retired;
+                 detail[0]=combinedSfi.ring_done[0];detail[1]=combinedSfi.ring_done[1];detail[2]=combinedSfi.detail_state;
+             } else if(!allKnown && combinedSfi.detail_state==1 && fenceCaptured && gopSurfaceFence && e1HaveSurf &&
+-                      !(e1Flags&((1u<<0)|(1u<<4))) && &native_adreno_ring_done_lockfree!=nullptr) {
++                      !(e1Flags&((1u<<0)|(1u<<4))) && native_adreno_ring_done_lockfree!=nullptr) {
+                 uint32_t lfDone[2]={0,0},lfEpoch=0;
+                 if(native_adreno_ring_done_lockfree(lfDone,&lfEpoch) && lfEpoch==e1SurfEpoch) {
+                     combinedSfi.ring_done[0]=lfDone[0];combinedSfi.ring_done[1]=lfDone[1];
+@@ -1689,7 +1688,7 @@
+                     lockFreeOnly=true;
+                 }
+             }
+-        } else if(&native_adreno_both_rings_fences && native_adreno_both_rings_fences(&r0Sub,&r0Hw,&r1Sub,&r1Hw)) {
++        } else if(native_adreno_both_rings_fences && native_adreno_both_rings_fences(&r0Sub,&r0Hw,&r1Sub,&r1Hw)) {
+             known=true;bothRings=true;submitted=r0Sub;
+             if(r1Sub && (!submitted || int32_t(r1Sub-submitted)>0))submitted=r1Sub;
+             detail[0]=r0Hw;detail[1]=r1Hw;detail[2]=2;
+@@ -1769,7 +1768,7 @@
+             }
+             fenceFor=nullptr;return true;
+         }
+-        if(!fenceSince){fenceSince=mach_absolute_time();__atomic_store_n(&native_legacy_last_display_wait,fenceSince,__ATOMIC_RELAXED);native_legacy_direct[9]=native_legacy_direct[9]+1;stat(6);note(2,-1,request);if(&sheng_gpu_note_display_wait)sheng_gpu_note_display_wait();}
++        if(!fenceSince){fenceSince=mach_absolute_time();__atomic_store_n(&native_legacy_last_display_wait,fenceSince,__ATOMIC_RELAXED);native_legacy_direct[9]=native_legacy_direct[9]+1;stat(6);note(2,-1,request);if(sheng_gpu_note_display_wait)sheng_gpu_note_display_wait();}
+         uint64_t ns=0;absolutetime_to_nanoseconds(mach_absolute_time()-fenceSince,&ns);
+         if(ns>=250000000ull && !fenceSlow) {
+             gpuTraceEvent(GpuTraceDisplayFence,0,traceId(request),2,fenceTarget,submitted,retired,ns,detail[0],detail[1],detail[2]);
+@@ -1804,7 +1803,7 @@
+         const NativeDpuBackendOps *dpuOps=__atomic_load_n(&gDpuBackendOps,__ATOMIC_ACQUIRE);
+         const bool useBackendFence=dpuOps && dpuOps->querySurfaceFences && (slot!=nullptr);
+         // Preserve the CPU-only backend when no GPU fence interface is linked.
+-        if(!useBackendFence && !&native_adreno_surface_fence && !&native_adreno_both_rings_fences &&
++        if(!useBackendFence && !&native_adreno_surface_fence && !native_adreno_both_rings_fences &&
+            !&native_adreno_fences_detail && !&native_adreno_fences) {
+             *outE1={};
+             gpuTraceEvent(GpuTraceDisplayFence,0,traceId(request),0,0,0,0,0,0,0,4);return true;
+@@ -1830,7 +1829,7 @@
+             submitted=sfi.global_submitted;retired=sfi.global_retired;
+             detail[0]=sfi.ring_done[0];detail[1]=sfi.ring_done[1];detail[2]=sfi.detail_state;
+             if(!known && sfi.detail_state==1 && fenceCaptured && gopSurfaceFence && e1HaveSurf &&
+-               !(e1Flags&((1u<<0)|(1u<<4))) && &native_adreno_ring_done_lockfree!=nullptr) {
++               !(e1Flags&((1u<<0)|(1u<<4))) && native_adreno_ring_done_lockfree!=nullptr) {
+                 uint32_t lfDone[2]={0,0},lfEpoch=0;
+                 if(native_adreno_ring_done_lockfree(lfDone,&lfEpoch) && lfEpoch==e1SurfEpoch) {
+                     sfi.ring_done[0]=lfDone[0];sfi.ring_done[1]=lfDone[1];
+@@ -1840,7 +1839,7 @@
+                     lockFreeOnly=true;
+                 }
+             }
+-        } else if(&native_adreno_both_rings_fences && native_adreno_both_rings_fences(&r0Sub,&r0Hw,&r1Sub,&r1Hw)) {
++        } else if(native_adreno_both_rings_fences && native_adreno_both_rings_fences(&r0Sub,&r0Hw,&r1Sub,&r1Hw)) {
+             known=true;
+             bothRings=true;
+             submitted=r0Sub;
+@@ -1946,7 +1945,7 @@
+             }
+             fenceFor=nullptr;return true;
+         }
+-        if(!fenceSince) {fenceSince=mach_absolute_time();__atomic_store_n(&native_legacy_last_display_wait,fenceSince,__ATOMIC_RELAXED);native_legacy_direct[9]=native_legacy_direct[9]+1;stat(6);note(2,-1,request);if(&sheng_gpu_note_display_wait)sheng_gpu_note_display_wait();}
++        if(!fenceSince) {fenceSince=mach_absolute_time();__atomic_store_n(&native_legacy_last_display_wait,fenceSince,__ATOMIC_RELAXED);native_legacy_direct[9]=native_legacy_direct[9]+1;stat(6);note(2,-1,request);if(sheng_gpu_note_display_wait)sheng_gpu_note_display_wait();}
+         uint64_t ns=0;absolutetime_to_nanoseconds(mach_absolute_time()-fenceSince,&ns);
+         if(ns>=250000000ull && !fenceSlow) {
+             gpuTraceEvent(GpuTraceDisplayFence,0,traceId(request),2,fenceTarget,submitted,retired,ns,detail[0],detail[1],detail[2]);
+@@ -2330,7 +2329,7 @@
+     void armVsync() {
+         if(!vsyncTimer || vsyncArmed || !vsyncWanted())return;
+         vsyncArmed=true;vsyncNext=mach_absolute_time()+vsyncInterval;
+-        if(gopHwVblank && &sheng_dpu_vblank_arm) {
++        if(gopHwVblank && sheng_dpu_vblank_arm) {
+             sheng_dpu_vblank_arm(true);
+             uint64_t wd=0;nanoseconds_to_absolutetime(25000000ull,&wd);
+             vsyncTimer->wakeAtTime(mach_absolute_time()+wd);
+@@ -2385,7 +2384,7 @@
+         if(vsyncInterval && vsyncPllMaxSlew>vsyncInterval/4)vsyncPllMaxSlew=vsyncInterval/4;
+         vsyncHz=hz;vsyncTimer=timer;native_legacy_vsync_observed(4,hz);
+         unsigned hwVb=1;PE_parse_boot_argn("gop-hw-vblank",&hwVb,sizeof(hwVb));
+-        if(hwVb && &sheng_dpu_vblank_register) {
++        if(hwVb && sheng_dpu_vblank_register) {
+             vblankWakeSource=IOInterruptEventSource::interruptEventSource(this,&NativeLegacyDisplay::hwVblankFired);
+             if(vblankWakeSource && loop->addEventSource(vblankWakeSource)==kIOReturnSuccess) {
+                 vblankWakeSource->enable();
+@@ -2405,7 +2404,7 @@
+         },this);
+     }
+     void stopVsync() {
+-        if(gopHwVblank && &sheng_dpu_vblank_arm)sheng_dpu_vblank_arm(false);
++        if(gopHwVblank && sheng_dpu_vblank_arm)sheng_dpu_vblank_arm(false);
+         if(latchTimer)latchTimer->cancelTimeout();
+         vsyncPllAnchor=0;latchCoarseWake=false;periodEst.reset();measuredPeriod=0;lastConfirmedLatchAbs=0;
+         if(!vsyncTimer)return;
+@@ -2451,7 +2450,7 @@
+             if(d->ml) {
+                 d->resetMultiLayerOnCancel();
+                 for(unsigned k=0;k<MultiLayerState::kMaxSlots;++k) {
+-                    if(&native_dpu_set_scanout_slot)native_dpu_set_scanout_slot(k,0u);
++                    if(native_dpu_set_scanout_slot)native_dpu_set_scanout_slot(k,0u);
+                     DirectSlot &s=d->ml->slots[k];
+                     if(s.surface) {
+                         if(s.compMemory){s.compMemory->complete();OSSafeReleaseNULL(s.compMemory);}
+@@ -2470,7 +2469,7 @@
+                 d->ml->curBackground=d->ml->nextBackground=d->ml->valBackground=0u;
+             } else {
+                 for(unsigned k=0;k<kDirectSlots;++k) {
+-                    if(&native_dpu_set_scanout_slot)native_dpu_set_scanout_slot(k,0u);
++                    if(native_dpu_set_scanout_slot)native_dpu_set_scanout_slot(k,0u);
+                 }
+             }
+             d->scanReturn.reset();
+@@ -2599,16 +2598,8 @@
+         }
+     }
+     IOReturn setProperties(OSObject *properties) override {
+-        if(OSDictionary *dict=OSDynamicCast(OSDictionary,properties)) {
+-            if(OSNumber *lvl=OSDynamicCast(OSNumber,dict->getObject("IOMFBBrightnessLevel"))) {
+-                const int32_t raw=static_cast<int32_t>(lvl->unsigned32BitValue());
+-                setProperty("IOMFBBrightnessLevel",lvl);
+-                if(&qcom_dsi_backlight_set_level)(void)qcom_dsi_backlight_set_level(raw);
+-                else if(&sheng_backlight_set_level)(void)sheng_backlight_set_level(raw);
+-                else if(&qcom_dsi_backlight_set_nits)(void)qcom_dsi_backlight_set_nits(raw);
+-                if(dict->getCount()==1)return kIOReturnSuccess;
+-            }
+-        }
++        // dagu has no QCOM or sheng level adapter. Preserve the family result
++        // instead of acknowledging a brightness change that we never applied.
+         return IOMobileFramebufferLegacy::setProperties(properties);
+     }
+     bool startDisplay(IOService *provider) {
+@@ -2646,8 +2637,8 @@
+         native_legacy_pm_observed(3,kIOReturnSuccess,ordinal);
+         IOReturn status=IOMobileFramebufferLegacy::setPowerState(ordinal,device);
+         if(status==kIOReturnSuccess) {
+-            if(ordinal==0){__atomic_store_n(&native_legacy_panel_off,1u,__ATOMIC_RELEASE);if(&sheng_display_standby_notify)sheng_display_standby_notify(true);}
+-            else if(ordinal==1 && !gPanelBlanked){__atomic_store_n(&native_legacy_panel_off,0u,__ATOMIC_RELEASE);if(&sheng_display_standby_notify)sheng_display_standby_notify(false);}
++            if(ordinal==0){__atomic_store_n(&native_legacy_panel_off,1u,__ATOMIC_RELEASE);if(sheng_display_standby_notify)sheng_display_standby_notify(true);}
++            else if(ordinal==1 && !gPanelBlanked){__atomic_store_n(&native_legacy_panel_off,0u,__ATOMIC_RELEASE);if(sheng_display_standby_notify)sheng_display_standby_notify(false);}
+         }
+         native_legacy_pm_observed(4,status,ordinal);return status;
+     }
+@@ -2758,12 +2749,12 @@
+                 stat(8);note(8,-1,request);
+                 native_legacy_transfer_observed(kIOReturnSuccess,request,blankLength);
+                 finishTransfer(request,false,mach_absolute_time());
+-                if(&sheng_display_standby_notify)sheng_display_standby_notify(true);
++                if(sheng_display_standby_notify)sheng_display_standby_notify(true);
+                 return true;
+             }
+             if(!gpuBypass && !native_legacy_prepare_scanout()){native_legacy_transfer_observed(kIOReturnNotReady,request,0);return true;}
+             native_dpu::LayerDesc empty[native_dpu::kMaxLayers]={};
+-            if(&sheng_display_standby_wait_awake)sheng_display_standby_wait_awake();
++            if(sheng_display_standby_wait_awake)sheng_display_standby_wait_awake();
+             if(flipLayers(empty,0u,plan.background)) {
+                 directBoot=false;
+                 for(unsigned l=0;l<native_dpu::kMaxLayers;++l){ml->pendingSlots[l]=-1;ml->nextLayerState[l]={};}
+@@ -2886,7 +2877,7 @@
+                 const uint32_t fc=ops->frameCounter(ops->context);
+                 if(fc){ml->pendingStartCounter=fc;ml->pendingHasCounter=true;}
+             }
+-            if(&sheng_display_standby_wait_awake)sheng_display_standby_wait_awake();
++            if(sheng_display_standby_wait_awake)sheng_display_standby_wait_awake();
+             if(flipLayers(descs,native_dpu::kMaxLayers,plan.background)) {
+                 // Backend present() published armed keys; release preparing reservations now.
+                 mlReleaseReservations();
+@@ -2993,7 +2984,7 @@
+             {const uint32_t colors[4]={0xff000000U,0,0,0};const uint64_t counts[4]={(uint64_t)bw*bh,0,0,0};native_legacy_frame_colors_observed(colors,counts,0);}
+             native_legacy_transfer_observed(kIOReturnSuccess,request,blankLength);
+             finishTransfer(request,false,mach_absolute_time());
+-            if(&sheng_display_standby_notify)sheng_display_standby_notify(true);
++            if(sheng_display_standby_notify)sheng_display_standby_notify(true);
+             return;
+         }
+         if(!surface->metaCast("IOSurface"))return;
+@@ -3067,7 +3058,7 @@
+                 }
+                 noteScanTaken(request,directSlots[slot].memory);
+                 native_legacy_swap_stage(1);
+-                if(&sheng_display_standby_wait_awake)sheng_display_standby_wait_awake();
++                if(sheng_display_standby_wait_awake)sheng_display_standby_wait_awake();
+                 flip(directSlots[slot].iova,uint32_t(sourceStride),&directSlots[slot]);directBoot=false;
+                 native_legacy_direct[0]=native_legacy_direct[0]+1;countFormat(5);
+                 if(phase1) {
+@@ -3088,7 +3079,7 @@
+             if(!gpuWrote(request,nullptr,&pendingE1)) {transferred=true;return;}
+         }
+         if(snapshotPin.deferFallbackKickIfActive())return;
+-        if(&sheng_display_standby_wait_awake)sheng_display_standby_wait_awake();
++        if(sheng_display_standby_wait_awake)sheng_display_standby_wait_awake();
+         directToBoot();
+         noteScanTaken(request,&scanBlank);
+         stat(7);note(7,-1,request);
+@@ -3623,7 +3614,7 @@
+             handOffConsole();
+ #endif
+             if(reason==5 && (plan.background & 0x00ffffffu)==0u){gPanelBlanked=true;__atomic_store_n(&native_legacy_panel_off,1u,__ATOMIC_RELEASE);}
+-            else if(reason==0){const bool wasBlanked=gPanelBlanked;gPanelBlanked=false;__atomic_store_n(&native_legacy_panel_off,0u,__ATOMIC_RELEASE);if(wasBlanked && &sheng_display_standby_notify)sheng_display_standby_notify(false);}
++            else if(reason==0){const bool wasBlanked=gPanelBlanked;gPanelBlanked=false;__atomic_store_n(&native_legacy_panel_off,0u,__ATOMIC_RELEASE);if(wasBlanked && sheng_display_standby_notify)sheng_display_standby_notify(false);}
+             mlStoreValidatedPlan(request,plan);stat(0);note(1,-1,request);
+             const unsigned depth=validatedCount();if(depth>native_legacy_swapstat[15])native_legacy_swapstat[15]=depth;
+         } else {
+@@ -3694,7 +3685,7 @@
+             handOffConsole();
+ #endif
+             if(reason==5){gPanelBlanked=true;__atomic_store_n(&native_legacy_panel_off,1u,__ATOMIC_RELEASE);}
+-            else if(reason==0){const bool wasBlanked=gPanelBlanked;gPanelBlanked=false;__atomic_store_n(&native_legacy_panel_off,0u,__ATOMIC_RELEASE);if(wasBlanked && &sheng_display_standby_notify)sheng_display_standby_notify(false);}
++            else if(reason==0){const bool wasBlanked=gPanelBlanked;gPanelBlanked=false;__atomic_store_n(&native_legacy_panel_off,0u,__ATOMIC_RELEASE);if(wasBlanked && sheng_display_standby_notify)sheng_display_standby_notify(false);}
+             addValidated(request);stat(0);note(1,-1,request);const unsigned depth=validatedCount();if(depth>native_legacy_swapstat[15])native_legacy_swapstat[15]=depth;}
+         else removeValidated(request);
+         native_legacy_swap_validation_observed(accepted,reason,request,surface);return accepted;
+@@ -4028,7 +4019,7 @@
+ extern "C" const NativeDpuBackendOps *native_dpu_active_backend(void) {
+     return __atomic_load_n(&gDpuBackendOps,__ATOMIC_ACQUIRE);
+ }
+-extern "C" void native_adreno_scanout_released(void) __attribute__((weak_import));
++static constexpr void (*native_adreno_scanout_released)(void) = nullptr;
+ extern "C" bool native_dpu_scanout_busy(uint64_t surfaceKey) {
+     const NativeDpuBackendOps *ops=__atomic_load_n(&gDpuBackendOps,__ATOMIC_ACQUIRE);
+     return (ops && ops->scanoutBusy)?ops->scanoutBusy(ops->context,surfaceKey):false;
+@@ -4039,7 +4030,7 @@
+ extern "C" void native_dpu_scanout_released(void) {
+     const NativeDpuBackendOps *ops=__atomic_load_n(&gDpuBackendOps,__ATOMIC_ACQUIRE);
+     if(ops && ops->scanoutReleased)ops->scanoutReleased(ops->context);
+-    if(&native_adreno_scanout_released)native_adreno_scanout_released();
++    if(native_adreno_scanout_released)native_adreno_scanout_released();
+ }
+ extern "C" void native_legacy_direct_snapshot(void) {
+     IOLock *lock=__atomic_load_n(&gSnapshotLock,__ATOMIC_ACQUIRE);

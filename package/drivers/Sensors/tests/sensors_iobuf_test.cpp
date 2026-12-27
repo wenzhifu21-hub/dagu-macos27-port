@@ -91,7 +91,7 @@ static void TestDecodeOffsets()
     CHECK(dagu_iobuf_decode(buf, 12u, 1u, s) == TRUE);
     CHECK_EQ(4u, s[0].s);
     CHECK_EQ(0x11u, s[0].p[0]);
-    CHECK_EQ((unsigned long)(buf + 8), (unsigned long)s[0].p);
+    CHECK(s[0].p == buf + 8);
 
     /* len = 8 starts its payload at 8 with no padding (8 is already aligned). */
     std::memset(buf, 0, sizeof(buf));
@@ -109,9 +109,9 @@ static void TestDecodeOffsets()
     std::memset(buf + 40, 0x33, 4);
     CHECK(dagu_iobuf_decode(buf, 44u, 2u, s) == TRUE);
     CHECK_EQ(22u, s[0].s);
-    CHECK_EQ((unsigned long)(buf + 8), (unsigned long)s[0].p);
+    CHECK(s[0].p == buf + 8);
     CHECK_EQ(4u, s[1].s);
-    CHECK_EQ((unsigned long)(buf + 40), (unsigned long)s[1].p);
+    CHECK(s[1].p == buf + 40);
 
     /* len = 256: word at 0, payload at 8, the next word at 264 (8 + 256, already aligned). */
     std::memset(buf, 0, sizeof(buf));
@@ -121,9 +121,9 @@ static void TestDecodeOffsets()
     std::memset(buf + 272, 'b', 22);
     CHECK(dagu_iobuf_decode(buf, 294u, 2u, s) == TRUE);
     CHECK_EQ(256u, s[0].s);
-    CHECK_EQ((unsigned long)(buf + 8), (unsigned long)s[0].p);
+    CHECK(s[0].p == buf + 8);
     CHECK_EQ(22u, s[1].s);
-    CHECK_EQ((unsigned long)(buf + 272), (unsigned long)s[1].p);
+    CHECK(s[1].p == buf + 272);
 }
 
 /* ---- 2. the encode offsets --------------------------------------------------------------- */

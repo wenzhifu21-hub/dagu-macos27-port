@@ -92,20 +92,8 @@ _probe = subprocess.run([command[0], "-Wno-unnecessary-virtual-specifier", "-x",
 if "unknown warning option" not in (_probe.stderr or ""):
     command.insert(command.index("-I"), "-Wno-unnecessary-virtual-specifier")
 if component in ('NativeVirtioBlock', 'VirtioMmioBlock', 'NativeRamBlock', 'NativeUfs'):
-    # Prepend the iPhoneOS SDK's TargetConditionals so TARGET_OS_OSX=0 and the
-    # four legacy methods (doLockUnlockMedia, reportLockability,
-    # reportPollRequirements, doDiscard) stay out of the class ABI. The tree's
-    # storage-abi copy is the macOS SDK's TargetConditionals which sets
-    # TARGET_OS_OSX=1 and adds those methods, shifting reportMediaState from
-    # slot 179 (the real iOS ABI the stock kext calls) to 181.
-    _ios_tc = ROOT / 'build/storage-abi/ios-TargetConditionals'
-    if not _ios_tc.is_dir():
-        _ios_tc.mkdir(parents=True, exist_ok=True)
-        import subprocess as _sp
-        _sdk = _sp.check_output(['xcrun', '--sdk', 'iphoneos', '--show-sdk-path'], text=True).strip()
-        import shutil as _sh
-        _sh.copyfile(Path(_sdk) / 'usr/include/TargetConditionals.h', _ios_tc / 'TargetConditionals.h')
-    command += ['-I', str(_ios_tc)]
+    from dagu.storage_abi import target_flags
+    command += target_flags(out, arguments)
     command += ['-I', str(ROOT / 'build/storage-abi/include')]
     if args.verified_root:
         command += ['-I', str(ROOT / 'kits/VerifiedRoot/include'), '-DNATIVE_VERIFIED_BLOCK=1']

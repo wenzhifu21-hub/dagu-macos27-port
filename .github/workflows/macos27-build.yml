@@ -2,6 +2,12 @@ name: macOS 27 kernel build
 
 on:
   workflow_dispatch:
+  push:
+    branches: ['codex/dagu-26c5035r']
+    paths-ignore: ['**/*.md']
+
+permissions:
+  contents: read
 
 jobs:
   kernel:
@@ -24,9 +30,16 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: hysonli1/UniXNU-uefi-dagu
-          ref: main
+          ref: dbfb86c09ec253a61535ea4096abe8b4f164b510
           path: uefi-dagu
           fetch-depth: 1
+      - name: Validate profile and host tools
+        working-directory: device
+        run: |
+          python3 porting/macos27/check_macos_static.py
+          python3 scripts/dagu/check-modules.py
+          python3 porting/macos27/test_storage_abi.py
+          python3 porting/macos27/test_providers.py
       - name: Defconfig and fetch
         working-directory: UniXNU
         run: |
@@ -103,7 +116,11 @@ jobs:
           p.write_text(t)
           PY
           python3 ./unixnu defconfig dagu_macos_defconfig -D ../device --config ../device/unixnu.gha.toml --os macos-27
-          python3 ./unixnu build kernel -D ../device --config ../device/unixnu.gha.toml --os macos-27 2>&1 | tee ../kernel-build.log
+          python3 ./unixnu build kernel -D ../device --config ../device/unixnu.gha.toml --os macos-27 2>&1 | tee ../stage-a.log
+          candidate=../device/out/dagu/macos-27.3-26C5035r/dagu_macos/kernel/kernel.macho
+          shasum -a 256 "$candidate"
+          python3 ../device/scripts/dagu/dagu-gop-display.py --macos27 --audit --candidate "$candidate"
+          python3 ../device/scripts/dagu/test_macos27_hid.py --candidate "$candidate"
       - name: Restore legacy display and final build (Stage B)
         if: success()
         working-directory: UniXNU
@@ -112,18 +129,20 @@ jobs:
           cp /tmp/dagu-board.orig.toml ../device/board.toml
           cp /tmp/dagu-macos.orig.defconfig ../device/configs/dagu_macos_defconfig
           python3 ./unixnu defconfig dagu_macos_defconfig -D ../device --config ../device/unixnu.gha.toml --os macos-27
-          python3 ./unixnu build kernel -D ../device --config ../device/unixnu.gha.toml --os macos-27 2>&1 | tee ../kernel-build.log
-      - name: Upload build log
+          python3 ./unixnu build kernel -D ../device --config ../device/unixnu.gha.toml --os macos-27 2>&1 | tee ../stage-b.log
+          candidate=../device/out/dagu/macos-27.3-26C5035r/dagu_macos/kernel/kernel.macho
+          shasum -a 256 "$candidate"
+          python3 ../device/scripts/dagu/dagu-gop-display.py --macos27 --audit --candidate "$candidate"
+          python3 ../device/porting/macos27/test_storage_abi.py --candidate "$candidate"
+      - name: Upload build diagnostics
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: kernel-build-log
-          path: kernel-build.log
-          if-no-files-found: ignore
-      - name: Upload success kernel Mach-O
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: kernel-macho
-          path: device/out/dagu/macos-27.3-26C5035r/dagu_macos/kernel/kernel.macho
+          retention-days: 3
+          path: |
+            stage-a.log
+            stage-b.log
+            device/out/dagu/macos-27.3-26C5035r/dagu_macos/tree/build/native-legacy-display/build-report.json
+            device/out/dagu/macos-27.3-26C5035r/dagu_macos/tree/build/native-legacy-display/*-compile.log
           if-no-files-found: ignore

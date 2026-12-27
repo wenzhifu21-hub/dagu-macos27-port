@@ -20,6 +20,7 @@
 #define DAGU_TOUCH_HID_REPORT_ID    3u
 /* 1 report id + 10 * 6 bytes per finger (flags, id, x lo/hi, y lo/hi) + 1 contact count. */
 #define DAGU_TOUCH_HID_REPORT_BYTES (1u + DAGU_TOUCH_HID_FINGERS * 6u + 1u)
+#define DAGU_MOUSE_HID_REPORT_BYTES 6u
 
 typedef struct {
     INT32  id[DAGU_TOUCH_HID_FINGERS];   /* 0 = none; 1..10 = contact id of the finger in this slot */
@@ -32,6 +33,37 @@ static inline UINT16 dagu_hid_normalise(UINT32 value, UINT32 maximum)
 {
     if (value >= maximum) value = maximum - 1u;
     return (UINT16)((value * 32767u) / (maximum - 1u));
+}
+
+/* macOS uses a single absolute pointer. Track the selected HX83121A contact
+ * across packet reordering. A replacement must not drag the old contact:
+ * send its button-up first at the last committed position. */
+static inline UINT32 dagu_hid_mouse_pack(const DaguHidTouchState *prev, const HxTouchFrame *frame,
+                                         UINT8 *report, UINT32 reportBytes, DaguHidTouchState *next,
+                                         UINT32 *tipUps)
+{
+    if (!prev || !frame || !report || !next || reportBytes < DAGU_MOUSE_HID_REPORT_BYTES) return 0u;
+    *next = {};
+    if (tipUps) *tipUps = 0u;
+    for (const HxTouchPoint &point : frame->points) {
+        if (!point.down || !point.id || point.id > DAGU_TOUCH_HID_FINGERS) continue;
+        if (prev->count && point.id != prev->id[0]) continue;
+        next->id[0] = point.id;
+        next->x[0] = dagu_hid_normalise(point.x, DAGU_TOUCH_MAX_X);
+        next->y[0] = dagu_hid_normalise(point.y, DAGU_TOUCH_MAX_Y);
+        next->count = 1u;
+        break;
+    }
+    if (!next->count && !prev->count) return 0u;
+    if (!next->count && tipUps) *tipUps = 1u;
+    const DaguHidTouchState *position = next->count ? next : prev;
+    report[0] = (UINT8)DAGU_TOUCH_HID_REPORT_ID;
+    report[1] = (UINT8)next->count;
+    report[2] = (UINT8)position->x[0];
+    report[3] = (UINT8)(position->x[0] >> 8);
+    report[4] = (UINT8)position->y[0];
+    report[5] = (UINT8)(position->y[0] >> 8);
+    return 1u;
 }
 
 /* Previous committed state `prev`, one decoded frame: build the Report ID 3 payload (entries = down fingers

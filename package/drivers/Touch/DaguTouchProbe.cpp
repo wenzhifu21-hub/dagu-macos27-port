@@ -21,6 +21,7 @@
 // backboardd would drop every touch ("ignoring digitizer event ... from unsupported service").
 #include <IOKit/IOService.h>
 #include <IOKit/IOLib.h>
+#include <IOKit/hid/IOHIDDevice.h>
 #include <libkern/c++/OSDictionary.h>
 #include <libkern/c++/OSKext.h>
 #include <libkern/c++/OSBoolean.h>
@@ -41,6 +42,8 @@ extern "C" VOID dagu_hid_static_init(void) __asm__("__GLOBAL__sub_I_DaguHidInput
 
 namespace {
 
+volatile INT32 gTouchStats[8] = {0};
+#if !defined(DAGU_MACOS27_HID)
 /* backboardd's digitizer filter reads these two numbers, and both booleans, off the event service
  * it opened. The descriptor already declares the digitizer's own usage pair, so the guard only has
  * to fix up the identity the generic keyboard personality overwrote: no DeviceUsagePairs entry. */
@@ -56,8 +59,6 @@ constexpr UINT32 kGuardLimitMs = 180000;
 /* "[0] stage (1 loading, 2 classes registered, 3 digitizer started, 4 running, <0 failed),
  *  [1] hide the digitizer, [2] guard checks, [3] usage pairs published, [4] HID load status,
  *  [5] IOHIDEventDriver load status." */
-volatile INT32 gTouchStats[8] = {0};
-
 VOID logDriverProperties(IORegistryEntry *driver, UINT32 elapsed)
 {
     UINT32 pageNum = 0, usageNum = 0, builtInFlag = 0, dispIntFlag = 0;
@@ -117,6 +118,7 @@ VOID usageGuard(VOID *context, wait_result_t)
     }
 }
 
+#endif
 }  // namespace
 
 extern "C" VOID dagu_touch_probe(void)
@@ -194,14 +196,21 @@ extern "C" VOID dagu_touch_probe(void)
         gTouchStats[0] = -8;
     }
 
+#if !defined(DAGU_MACOS27_HID)
     if (IOService *hidDevice = dagu_hid_device()) {
         /* Anchor the guard on DaguHidInput itself (lives for the whole boot) rather than the
          * temporary IOHIDResource reference released below. */
         thread_t guard = THREAD_NULL;
         if (kernel_thread_start(usageGuard, hidDevice, &guard) == KERN_SUCCESS) thread_deallocate(guard);
     }
+#endif
     OSSafeReleaseNULL(resource);
 
+#if defined(DAGU_MACOS27_HID)
+    LOG_INFO(TAG_TOUCH, TOUCH_CORE, "absolute pointer stage=%d HID family=%d\n",
+             (INT32)gTouchStats[0], (INT32)gTouchStats[4]);
+#else
     LOG_INFO(TAG_TOUCH, TOUCH_CORE, "touch stack up: stage=%d guard=%s families=%d/%d\n", (INT32)gTouchStats[0],
              gTouchStats[1] ? "off" : "on", (INT32)gTouchStats[4], (INT32)gTouchStats[5]);
+#endif
 }

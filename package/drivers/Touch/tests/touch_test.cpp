@@ -822,6 +822,46 @@ static void testHidPackAndLift(void)
     CHECK(report[1] == 0x03u && report[2] == 5u);
 }
 
+static void testAbsolutePointer()
+{
+    UINT8 report[DAGU_MOUSE_HID_REPORT_BYTES] = {};
+    DaguHidTouchState state = {}, next = {};
+    HxTouchFrame frame = {};
+    UINT32 lifts = 0;
+    CHECK(dagu_hid_mouse_pack(&state, &frame, report, sizeof report, &next, &lifts) == 0u);
+    frame.points[0].down = 1u;
+    frame.points[0].id = 3u;
+    frame.points[0].x = DAGU_TOUCH_MAX_X - 1u;
+    frame.points[0].y = 0u;
+    CHECK(dagu_hid_mouse_pack(&state, &frame, report, sizeof report - 1u, &next, &lifts) == 0u);
+    CHECK(dagu_hid_mouse_pack(&state, &frame, report, sizeof report, &next, &lifts) == 1u);
+    CHECK(report[0] == 3 && report[1] == 1 && report[2] == 0xff && report[3] == 0x7f);
+    CHECK(report[4] == 0 && report[5] == 0 && !lifts && next.id[0] == 3);
+    CHECK(state.count == 0u);  // caller has not yet committed the transfer
+    state = next;
+    frame.points[1] = frame.points[0];
+    frame.points[1].x = 0u;
+    frame.points[1].y = DAGU_TOUCH_MAX_Y - 1u;
+    frame.points[0].id = 9u;
+    CHECK(dagu_hid_mouse_pack(&state, &frame, report, sizeof report, &next, &lifts) == 1u);
+    CHECK(report[1] == 1 && report[2] == 0 && report[3] == 0 && next.id[0] == 3);
+    CHECK(report[4] == 0xff && report[5] == 0x7f && !lifts);
+    state = next;
+    frame.points[1].down = 0u;  // replacement cannot inherit a held button
+    for (UINT32 attempt = 0; attempt < 2; ++attempt) {
+        CHECK(dagu_hid_mouse_pack(&state, &frame, report, sizeof report, &next, &lifts) == 1u);
+        CHECK(!report[1] && report[4] == 0xff && report[5] == 0x7f && lifts == 1u && !next.count);
+        CHECK(state.count == 1u && state.id[0] == 3);  // pending lift survives failed submit
+    }
+    state = next;
+    CHECK(dagu_hid_mouse_pack(&state, &frame, report, sizeof report, &next, &lifts) == 1u);
+    CHECK(report[1] == 1 && next.id[0] == 9 && !lifts);
+    state = next;
+    frame = {};
+    CHECK(dagu_hid_mouse_pack(&state, &frame, report, sizeof report, &next, &lifts) == 1u);
+    CHECK(!report[1] && lifts == 1u && !next.count);
+}
+
 int main(void)
 {
     testProbe();
@@ -830,6 +870,7 @@ int main(void)
     testEdgeCoordinates();
     testCountZeroRelease();
     testHidPackAndLift();
+    testAbsolutePointer();
     printf("PASS: Hx83121A probe (awake, sleeping, wrong ID, dead bus) and the 68-byte event "
            "packet over the GENI SPI register model (%u checks)\n", gChecks);
     return 0;

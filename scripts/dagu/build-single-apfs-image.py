@@ -1,5 +1,8 @@
 #!/usr/bin/env python3
-"""Build the offline 47.00 GiB single-APFS-container image for UniXNU-dagu (`disk0`).
+"""Build the offline iPadOS 17.7.11 (21H461) single-APFS image for UniXNU-dagu.
+
+The Data volume produced here supplies /private/var. macOS requires a
+different Data layout at /System/Volumes/Data and is not supported here.
 
 What this produces
 ------------------
@@ -667,6 +670,16 @@ def link_cryptex_compat(os_mount: Path) -> list:
     return made
 
 
+def check_ipados_version(version_plist: bytes) -> None:
+    try:
+        version = plistlib.loads(version_plist)
+    except plistlib.InvalidFileException as error:
+        raise BuildError(f"invalid {SYSTEM_VERSION_REL}") from error
+    build = version.get("ProductBuildVersion") if isinstance(version, dict) else None
+    if build != "21H461":
+        raise BuildError(f"this /private/var image builder requires iPadOS 21H461, got {build!r}")
+
+
 def step3_merge(target: Path, sysos: Path, geom: dict, ctx: dict, *, owners: bool) -> dict:
     log("step 3/5: merge SystemOS into the OS volume")
     os_mount = ctx["mounts"] / "os"
@@ -683,6 +696,12 @@ def step3_merge(target: Path, sysos: Path, geom: dict, ctx: dict, *, owners: boo
         if not (sysos_mount / "System").is_dir() or not (sysos_mount / "usr").is_dir():
             raise BuildError(f"{sysos_mount} is not a SystemOS volume (need System/ and usr/)")
 
+        version_path = os_mount / SYSTEM_VERSION_REL
+        if not version_path.is_file():
+            raise BuildError(f"OS volume has no {SYSTEM_VERSION_REL}")
+        saved = version_path.read_bytes()
+        check_ipados_version(saved)
+
         stubs, kept = find_cryptex_os_stubs(os_mount)
         if len(stubs) < 1:
             raise BuildError("no System/Cryptexes/OS stub symlinks found on the OS volume; "
@@ -692,10 +711,6 @@ def step3_merge(target: Path, sysos: Path, geom: dict, ctx: dict, *, owners: boo
         log(f"  removed {len(stubs)} Cryptexes/OS stub symlinks, kept {len(kept)} "
             f"cryptex-root/view links")
 
-        version_path = os_mount / SYSTEM_VERSION_REL
-        if not version_path.is_file():
-            raise BuildError(f"OS volume has no {SYSTEM_VERSION_REL}")
-        saved = version_path.read_bytes()
         saved_mode = stat.S_IMODE(version_path.stat().st_mode)
         (ctx["work"] / "SystemVersion.plist.os").write_bytes(saved)
 
@@ -1370,6 +1385,10 @@ def main(argv=None) -> int:
     parser.add_argument("--keep-work", action="store_true")
     parser.add_argument("--force", action="store_true")
     args = parser.parse_args(argv)
+
+    if (os.environ.get("UNIXNU_XNU_TARGET") == "macosx" or
+            os.environ.get("UNIXNU_IPSW_BUILD") == "26C5035r"):
+        parser.error("this /private/var image builder supports iPadOS 21H461 only")
 
     geom = layout_geometry(args.disk_blocks_4k)
     work = args.work_dir or Path(tempfile.mkdtemp(

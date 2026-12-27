@@ -77,8 +77,13 @@ extern "C" VOID dagu_hud_on_frame(volatile UINT8 *fb, UINT32 width, UINT32 heigh
                                   UINT32 stride, UINT64 len) __attribute__((weak));
 static bool gHudFbRegistered;
 // Bound by scripts/dagu/dagu-gop-display.py: __ZN25IOMobileFramebufferLegacy10gMetaClassE.
+#if defined(NATIVE_LEGACY_MACOS)
+static const UINTPTR kExpectedLegacyMeta = DAGU_LEGACY_META;
+static const unsigned kExpectedLegacySize = 0x23a0;
+#else
 static const UINTPTR kExpectedLegacyMeta = 0xfffffff006b35940ULL;
 static const unsigned kExpectedLegacySize = 0x18a0;
+#endif
 
 // The kernel's own kmod record, and the display class initializer the late staging
 // deliberately moved out of __DATA,__mod_init_func.
@@ -215,6 +220,14 @@ static bool dagu_mode_set(UINT32 width, UINT32 height, UINT32 stride)
  */
 #define DAGU_REQ_RECT0     17u
 #define DAGU_REQ_RECT1     81u
+#if defined(NATIVE_LEGACY_MACOS)
+// 26C5035r request layout, including the first layer's transform.
+#define DAGU_REQ_MASKS     1144u
+#define DAGU_REQ_OPTIONS   1156u
+#define DAGU_REQ_DIMS      1168u
+#define DAGU_REQ_SURFACES  3336u
+#define DAGU_REQ_ROTATION  0x268u
+#else
 #define DAGU_REQ_MASKS     792u
 #define DAGU_REQ_OPTIONS   804u
 #define DAGU_REQ_DIMS      816u
@@ -226,6 +239,7 @@ static bool dagu_mode_set(UINT32 width, UINT32 height, UINT32 stride)
  * the geometry diagnostic below even when dimensions, rectangles and options all match.
  */
 #define DAGU_REQ_ROTATION  580u
+#endif
 
 static UINT32 dagu_req_word(const VOID *request, unsigned offset)
 {
@@ -246,6 +260,7 @@ static UINT32 dagu_req_word(const VOID *request, unsigned offset)
  * located. One dump turns the known constants - 1600 pixels, 2560 lines, 6400 bytes
  * per row, 'BGRA' - into field offsets, which is what the accessors need.
  */
+#if !defined(NATIVE_LEGACY_MACOS)
 static bool gSurfDumped;
 static bool gSurfaceSlotsDumped;
 static bool gSurfaceProbed;
@@ -276,6 +291,7 @@ static VOID dagu_dump_surface(const VOID *surface)
 	}
 }
 
+#endif
 static unsigned gValidationCalls;
 static unsigned gValidationRejected;
 static unsigned gValidationLogged;
@@ -534,6 +550,7 @@ VOID native_legacy_swap_validation_observed(bool accepted, unsigned reason, cons
 	 * 布局已经取到，留着它们只会在首次 swap 时读到失效/设备地址 —— 真机上表现就是
 	 * 一堆 DAGU-SURF 之后直接硬复位（2026-12-04 fl22，182s，panic_attempts=0）。
 	 * 需要重新逆向时用 boot arg `dagu-surf-probe=1` 显式打开。 */
+#if !defined(NATIVE_LEGACY_MACOS)
 	UINT32 surfProbe = 0;
 	(void)PE_parse_boot_argn("dagu-surf-probe", &surfProbe, sizeof surfProbe);
 	if (surfProbe) {
@@ -550,6 +567,7 @@ VOID native_legacy_swap_validation_observed(bool accepted, unsigned reason, cons
 			dagu_probe_surface(surface);
 		}
 	}
+#endif
 }
 
 /* DAGU-SWAP: the surface the request named, exactly as the validator measured it, plus which
@@ -933,6 +951,9 @@ void RegisterDisplayNodes()
 
 #pragma mark surfaces
 
+// 26C5035r uses the original IOSurface getters, bound by macos27_display.py.
+#if !defined(NATIVE_LEGACY_MACOS)
+
 /* DAGU-SURFACE: the legacy contract describes the surface a swap names. This board has no
  * IOSurface introspection (the prelinked kext exports no IOSurface method), so the description is
  * read from the instance's own fields, at the offsets dumped from the surface the compositor
@@ -1214,6 +1235,7 @@ UINT64 native_legacy_surface_allocation(OSObject *surface)
 	return dagu_surface_read(surface, &fields, nullptr) ? fields.allocation : 0ULL;
 }
 
+#endif
 #pragma mark gates (all off)
 
 // P5: the CPU presentation path asks this before every frame copy. dagu has no
@@ -1318,6 +1340,12 @@ VOID native_legacy_display_probe(void)
 		return;
 	}
 	const OSMetaClass *parent = meta->getSuperClass();
+#if defined(NATIVE_LEGACY_MACOS)
+	if (meta != (const OSMetaClass *)kExpectedLegacyMeta || meta->getClassSize() != kExpectedLegacySize) {
+		LOG_ERROR(TAG_DISPLAY, DISP_GOP, "P1: 26C5035r Legacy metaclass or extent changed\n");
+		return;
+	}
+#endif
 	LOG_DEBUG(TAG_DISPLAY, DISP_GOP, "P1: name=%s classSize=0x%x (expected 0x%x) match=%u parent=%s\n",
 	          meta->getClassName(), meta->getClassSize(), kExpectedLegacySize,
 	          meta->getClassSize() == kExpectedLegacySize,
@@ -1327,7 +1355,11 @@ VOID native_legacy_display_probe(void)
 	// (metaCast("IOMobileFramebufferLegacy") && metaCast("IOMobileFramebuffer") && metaCast("IOService")).
 	// At P1 only the metaclasses exist, so the same three names are walked as a superclass chain.
 	{
+#if defined(NATIVE_LEGACY_MACOS)
+		const OSSymbol *fbName = OSSymbol::withCString("IOMobileFramebufferService");
+#else
 		const OSSymbol *fbName = OSSymbol::withCString("IOMobileFramebuffer");
+#endif
 		const OSSymbol *svName = OSSymbol::withCString("IOService");
 		const OSMetaClass *fbMeta = fbName ? OSMetaClass::getMetaClassWithName(fbName) : nullptr;
 		const OSMetaClass *svMeta = svName ? OSMetaClass::getMetaClassWithName(svName) : nullptr;
@@ -1340,7 +1372,7 @@ VOID native_legacy_display_probe(void)
 		}
 		const bool chain = sawFramebuffer && sawService;
 		LOG_DEBUG(TAG_DISPLAY, DISP_GOP,
-		          "P1: parent chain legacy->IOMobileFramebuffer->IOService match=%u\n", (unsigned)chain);
+		          "P1: framebuffer parent and IOService match=%u\n", (unsigned)chain);
 		if (!chain) {
 			LOG_ERROR(TAG_DISPLAY, DISP_GOP, "P1: parent chain rejected; display bring-up stops here\n");
 			return;

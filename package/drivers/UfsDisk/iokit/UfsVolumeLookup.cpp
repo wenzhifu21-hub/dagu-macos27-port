@@ -62,7 +62,12 @@ constexpr unsigned kMaxRegistryScan = 512;
  * `ufsdisk-data-uuid=<UUID>` on the boot command line overrides the compiled-in selector with an
  * exact UUID, so a bring-up run can pin one specific volume without rebuilding the kernel. */
 constexpr const char *kDataVolumeName = "Data";
+#if defined(XNU_TARGET_OS_OSX) && XNU_TARGET_OS_OSX
+// 26C5035r keeps the source OS volume UUID, not the APFS container UUID.
+constexpr const char *kRootVolumeUuid = "84581E99-85BE-4957-AC53-2947E887B3E4";
+#else
 constexpr const char *kRootVolumeUuid = "04769D26-2CA0-4825-B443-E2E5F88300F2";
+#endif
 constexpr const char *kDataUuidBootArg = "ufsdisk-data-uuid";
 constexpr unsigned    kUuidTextLength = 36;
 
@@ -338,6 +343,11 @@ extern "C" INT32 native_ufs_volume_device(const CHAR8 *uuid_cstr, CHAR8 *bsd_pat
         }
     }
 
+    // A pinned Data selector must obey the same root exclusion as AUTO.
+    if (uuidEquals(selector, kRootVolumeUuid)) {
+        LOG_ERROR(TAG_UFS, UFS_CORE, "Data selector matches the OS volume, refusing mount\n");
+        return 0;
+    }
     const bool byName = isAutoSelector(selector);
     for (unsigned attempt = 0; attempt < kLookupAttempts; ++attempt) {
         const bool found = byName

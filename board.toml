@@ -150,7 +150,7 @@ unixnu = "../UniXNU"
 
 [package.defconfig]
 "ipados-17.7.11-21H461" = "dagu_defconfig"
-# macOS 27.3 draft (wip; not yet proven)
+# macOS 27.3 build profile, not hardware-qualified.
 "macos-27.3-26C5035r" = "dagu_macos_defconfig"
 
 [os_overrides."ipados-17.7.11-21H461".kernel]
@@ -184,10 +184,45 @@ enabled = [
   "diagd",
 ]
 
-# === macOS 27.3 WIP skeleton ===
-# Registered so the official macos-27.3-26C5035r profile can be selected.
-# This is NOT a confirmed bootable configuration: only the config fragments
-# have been switched to the official macOS fragment so far.
+# Experimental macOS 27.3 override. Storage and firmware require separate validation.
+[os_overrides."macos-27.3-26C5035r".board]
+description = "Xiaomi Pad 5 Pro 12.4 (dagu 22081281AC), 12+512, conservative 6 GiB kernel window"
+
+[os_overrides."macos-27.3-26C5035r".payload]
+# Retain dagu.dts's contiguous bank until the 12 GiB SKU carve-outs are measured.
+# Initial bring-up uses the firmware GOP and CPU copies, not another board's DPU registers.
+title = "UniXNU - dagu macOS 27.3 (26C5035r, experimental)"
+kernel_args = [
+  "-v", "msgbuf=1048576", "smp=1", "armcpu-spi-ipi=1", "armcpu-self-ipi=1", "armcpu-edge=1",
+  "vc-text=1", "timebase-hz=24000000", "timebase-user=1", "apfs-boot-shim=1",
+  "offline-mobile-graphics-load=1", "offline-legacy-register=1", "offline-legacy-phase=4",
+  "offline-legacy-gop=1", "offline-legacy-unit-scale=2", "offline-legacy-pm=1",
+  "offline-legacy-validate=1", "offline-legacy-transfer=1", "offline-legacy-retire=1",
+  "offline-legacy-cpu-present=1", "dpu-scanout=0", "vsync=60", "vsync-fixed=1",
+  "offline-key-events=1", "dagu-touch=1", "dagu-buttons=1", "dagu-usb=1", "dagu-usb-id=apple",
+]
+
+[os_overrides."macos-27.3-26C5035r".payload.adt]
+chip_id = "6050"
+macos_identity = true
+packed_data_ramdisk = true
+loader_inputs = true
+owned_memory_excluded_ranges = 64
+owned_memory_outside_ranges = 64
+root_match_volume_uuid = "84581E99-85BE-4957-AC53-2947E887B3E4"
+
+[os_overrides."macos-27.3-26C5035r".payload.runtime]
+# Host staging only. A seed is not a disk layout or a provisioned macOS Data volume.
+tool = "scripts/build-boot-runtime.py"
+target = "macos27"
+build = "26C5035r"
+gpu_addon = false
+boot_shims = true
+data_seed_tool = "scripts/make-macos-data-seed.py"
+trust_components = ["StaticTrustCache", "Cryptex1,SystemTrustCache", "Cryptex1,AppTrustCache"]
+data_gib = 16
+skip_setup = false
+
 [os_overrides."macos-27.3-26C5035r".kernel]
 defconfig = "dagu_macos_defconfig"
 config_fragments = [

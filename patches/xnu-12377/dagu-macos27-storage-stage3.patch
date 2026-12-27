@@ -214,7 +214,7 @@ index c5d0617f90272e7457e5a0e4cd6e7cc54cd373d8..46e348a96229fd1573c35c63e81e7b62
  #if defined(XNU_TARGET_OS_OSX) && XNU_TARGET_OS_OSX
  	(void)native_owner_data_prepare;
 diff --git a/iokit/bsddev/IOKitBSDInit.cpp b/iokit/bsddev/IOKitBSDInit.cpp
-index 2ee3c7af7791f110c97873511018ef00d23be2fe..680b14c139d13d85abc41950c4bd26be97f5594e 100644
+index 2ee3c7af7791f110c97873511018ef00d23be2fe..fe0fd3c4390ba467150f24193ccc0072bdf04342 100644
 --- a/iokit/bsddev/IOKitBSDInit.cpp
 +++ b/iokit/bsddev/IOKitBSDInit.cpp
 @@ -635,6 +635,85 @@ native_owner_publish_boot_manifest(dev_t rootDevice, const char *rootUUID,
@@ -244,7 +244,7 @@ index 2ee3c7af7791f110c97873511018ef00d23be2fe..680b14c139d13d85abc41950c4bd26be
 +native_ufs_publish_single_boot_manifest(void)
 +{
 +	static const char domain[] = "UfsDisk.SingleApfsBootSet.v1";
-+	static const char rootUUID[] = "04769D26-2CA0-4825-B443-E2E5F88300F2";
++	static const char rootUUID[] = "84581E99-85BE-4957-AC53-2947E887B3E4";
 +	uint8_t digest[48];
 +	uint8_t actual[48];
 +	size_t actualSize = sizeof(actual);

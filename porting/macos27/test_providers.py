@@ -1,0 +1,101 @@
+"""Host checks for the Stage A -> B handoff. Requires ../UniXNU and clang++ or ZIG."""
+from __future__ import annotations
+
+import os
+from pathlib import Path
+import re
+import runpy
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+
+
+DEVICE = Path(__file__).resolve().parents[2]
+SWPAC = DEVICE / 'package/drivers/SwPac'
+GOP = DEVICE.parent / 'UniXNU/drivers/GopFramebuffer'
+SCRIPTS = DEVICE / 'scripts/dagu'
+sys.path.insert(0, str(SCRIPTS))
+MachO = runpy.run_path(str(SCRIPTS / 'dagu-gop-display.py'))['MachO']
+
+HANDOFF = {
+    'native_legacy_panel_off', 'native_legacy_formats', 'native_legacy_direct_snapshot',
+    'dagu_touch_probe', 'dagu_hid_button_send', 'dagu_sensors_probe', 'dagu_sensors_handle_command',
+}
+
+
+def compile_object(source: Path, output: Path, *flags: str) -> set[str]:
+    if os.environ.get('ZIG'):
+        zig = Path(os.environ['ZIG']).resolve(strict=True)
+        compiler = [str(zig), 'clang', '-isystem', str(zig.parent / 'lib/include')]
+    else:
+        compiler = ['clang++']
+    subprocess.run([*compiler, '-target', 'arm64e-apple-macos', '-ffreestanding', '-std=c++17',
+                    '-fno-rtti', '-fno-exceptions', '-Wall', '-Wextra', '-Werror',
+                    '-I', DEVICE / 'package/core/Common', *flags, '-c', source, '-o', output],
+                   check=True)
+    # External section definitions (N_EXT | N_SECT), excluding local labels.
+    return {name for name, kind, _ in MachO(output).table() if kind & 0x0f == 0x0f}
+
+
+class ProviderTests(unittest.TestCase):
+    def setUp(self):
+        work = tempfile.TemporaryDirectory()
+        self.addCleanup(work.cleanup)
+        self.work = Path(work.name)
+
+    def test_provider_handoff(self):
+        recipe = (SWPAC / 'build.mk').read_text(encoding='utf-8').replace('\\\n', ' ')
+        names = re.search(r'^_DISPLAY_PROVIDERS := (.+)$', recipe, re.M)[1].split()
+        self.assertEqual(set(names), HANDOFF)
+        self.assertIn('FORBID_DEFINED := $(_DISPLAY_PROVIDERS)', recipe)
+        self.assertIn('OVERLAP_WITH := Display Touch Sensors', recipe)
+        self.assertIn('DaguWeakProviderStubs.o: dagu-refresh-providers', recipe)
+        flag = re.search(r'^FLAGS_DaguWeakProviderStubs := (\S+)$', recipe, re.M)[1]
+        source = SWPAC / 'DaguWeakProviderStubs.cpp'
+        obj = self.work / 'bridge.o'
+        candidate = compile_object(source, obj, flag)
+        final = compile_object(source, obj)
+        expected = {'_' + name for name in HANDOFF}
+        self.assertEqual(candidate - final, expected)
+        self.assertFalse(final & expected)
+        self.assertFalse(final - candidate)
+        self.assertIn('_native_external_display_active', final)
+
+    def test_optional_display_hooks(self):
+        patch = DEVICE / 'patches/dagu-display-macos27-optional.patch'
+        source = self.work / 'NativeLegacyDisplay.cpp'
+        shutil.copyfile(GOP / source.name, source)
+        subprocess.run(['git', 'apply', '--no-index', patch], cwd=self.work, check=True)
+        text = source.read_text(encoding='utf-8')
+        imports = set(re.findall(r'^extern "C" [^;]*?(\w+)\b(?:\([^;]*?\))? '
+                                 r'__attribute__\(\(weak_import\)\);', text, re.M))
+        self.assertEqual(imports, {
+            'native_adreno_fences', 'native_adreno_fences_detail', 'native_adreno_surface_fence',
+            'native_adreno_register_display_wake', 'native_adreno_arm_display_watch',
+            'native_adreno_disarm_display_watch', 'native_ufs_dpu_map', 'native_ufs_dpu_state',
+        })
+        self.assertNotIn('weak_import', (GOP / 'NativeGOPPresenter.cpp').read_text(encoding='utf-8'))
+        hooks = re.findall(r'^(static constexpr [^;]*?\(\*(\w+)\)\([^;]+?\) = nullptr;)', text, re.M)
+        self.assertEqual(len(hooks), 21)
+        for _, name in hooks:
+            # &hook would test the address of the pointer variable, always true.
+            self.assertNotRegex(text, r'(?<!&)&' + name + r'\b')
+        props = text.split('IOReturn setProperties(OSObject *properties) override {', 1)[1].split('}', 1)[0]
+        self.assertIn('return IOMobileFramebufferLegacy::setProperties(properties);', props)
+        self.assertNotIn('kIOReturnSuccess', props)
+        # Compile the actual pointer declarations and the YUV availability guard
+        # without needing a generated Kernel.framework or any Apple SDK.
+        probe = self.work / 'optional.cpp'
+        guard = re.search(r'static inline bool nativeYuvPlaneBindingsPresent\(\) \{[^}]+\}', text)[0]
+        probe.write_text('\n'.join([
+            '#include <stdint.h>', 'class OSObject; class IOMemoryDescriptor;',
+            *(decl for decl, _ in hooks), *(f'static_assert(!{name});' for _, name in hooks),
+            guard, 'extern "C" bool has_planes() { return nativeYuvPlaneBindingsPresent(); }',
+        ]), encoding='utf-8')
+        self.assertEqual(compile_object(probe, self.work / 'optional.o'), {'_has_planes'})
+
+
+if __name__ == '__main__':
+    unittest.main()
