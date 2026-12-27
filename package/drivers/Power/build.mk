@@ -10,7 +10,7 @@ SRCS := \
 	charging/DaguCharging.cpp
 CTOR_SRCS := battery/source/DaguPowerSource.cpp
 
-EXPORTS        := dagu_power_halt_restart_init dagu_rtc_init \
+EXPORTS        := dagu_power_install_psci dagu_power_halt_restart_init dagu_rtc_init \
                   dagu_battery_probe dagu_battery_handle_command \
                   dagu_charging_init dagu_chg_handle_command
 FORBID_DEFINED := dagu_epss_init dagu_epss_handle_command

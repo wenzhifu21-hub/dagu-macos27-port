@@ -79,27 +79,32 @@ if [ -z "$CHECKS" ]; then
 fi
 
 echo "== board/dagu: boot init manifest order, idempotency & redline suite (C++20 + ASan/UBSan)"
-# shellcheck disable=SC2086
-$CXX $SYSROOT_FLAG $COMMON_FLAGS -std=c++20 $CODESIGN_FLAG $INCLUDES -I"$COMMON/init" \
-    -DDAGU_BOARD_INIT_HOST_TEST=1 \
-    -fsanitize=address,undefined -fno-omit-frame-pointer \
-    "$HERE/board_init_test.cpp" \
-    "$DAGUBOARD/DaguBoardInit.cpp" \
-    "$COMMON/init/DaguInitTable.cpp" \
-    -o "$OUT/board-init-test"
+INIT_CHECKS=0
+for PROFILE in ipados macos; do
+    PSCI_FLAG=
+    if [ "$PROFILE" = macos ]; then PSCI_FLAG=-DDAGU_MACOS_EARLY_PSCI=1; fi
+    # shellcheck disable=SC2086
+    $CXX $SYSROOT_FLAG $COMMON_FLAGS -std=c++20 $CODESIGN_FLAG $INCLUDES -I"$COMMON/init" \
+        -DDAGU_BOARD_INIT_HOST_TEST=1 $PSCI_FLAG \
+        -fsanitize=address,undefined -fno-omit-frame-pointer \
+        "$HERE/board_init_test.cpp" \
+        "$DAGUBOARD/DaguBoardInit.cpp" \
+        "$COMMON/init/DaguInitTable.cpp" \
+        -o "$OUT/board-init-test-$PROFILE"
 
-if ! "$OUT/board-init-test" > "$OUT/init-suite.log" 2>&1; then
-    cat "$OUT/init-suite.log"
-    echo "core/Board: $OUT/board-init-test FAILED" >&2
-    exit 1
-fi
-cat "$OUT/init-suite.log"
-
-INIT_CHECKS=$(grep -o '[0-9][0-9]* checks' "$OUT/init-suite.log" | tail -n 1 | cut -d' ' -f1)
-if [ -z "$INIT_CHECKS" ]; then
-    echo "core/Board: board_init_test printed no check count" >&2
-    exit 1
-fi
+    if ! "$OUT/board-init-test-$PROFILE" > "$OUT/init-$PROFILE.log" 2>&1; then
+        cat "$OUT/init-$PROFILE.log"
+        echo "core/Board: $PROFILE board-init-test FAILED" >&2
+        exit 1
+    fi
+    cat "$OUT/init-$PROFILE.log"
+    PROFILE_CHECKS=$(grep -o '[0-9][0-9]* checks' "$OUT/init-$PROFILE.log" | tail -n 1 | cut -d' ' -f1)
+    if [ -z "$PROFILE_CHECKS" ]; then
+        echo "core/Board: $PROFILE board_init_test printed no check count" >&2
+        exit 1
+    fi
+    INIT_CHECKS=$((INIT_CHECKS + PROFILE_CHECKS))
+done
 
 echo "== board/dagu: all 5 map headers + DaguBoardInit.h compile as strict C11 (-Wall -Wextra -Werror)"
 cat > "$OUT/c_probe.c" <<'PROBE'

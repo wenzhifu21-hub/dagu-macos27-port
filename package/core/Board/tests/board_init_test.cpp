@@ -27,6 +27,12 @@
 
 #include "core/Board/DaguBoardInit.h"
 
+#if defined(DAGU_MACOS_EARLY_PSCI)
+static BOOL psciInstalled;
+static BOOL psciBeforeStorage;
+extern "C" VOID dagu_power_install_psci(VOID) { psciInstalled = TRUE; }
+#endif
+
 namespace {
 
 UINT32 gChecks = 0u;
@@ -107,7 +113,13 @@ UINT32 TraceCountOf(const CHAR8 *tag)
 VOID StubHwmon(VOID)        { Record("hwmon"); }
 VOID StubTrustCache(VOID)    { Record("dagutc"); }
 VOID StubAppsSmmuAdopt(VOID) { Record("apps_smmu_adopt"); }
-VOID StubUfsStorage(VOID)    { Record("ufs_storage"); }
+VOID StubUfsStorage(VOID)
+{
+#if defined(DAGU_MACOS_EARLY_PSCI)
+    psciBeforeStorage = psciInstalled;
+#endif
+    Record("ufs_storage");
+}
 VOID StubGpuBringup(VOID)    { Record("gpu_bringup"); }
 VOID StubVideo(VOID)         { Record("video"); }
 VOID StubKeystore(VOID)      { Record("keystore"); }
@@ -240,7 +252,14 @@ VOID TestStagedColdBootAndRedlines(VOID)
     dagu_board_init_set_hooks_for_test(&hooks);
 
     /* Stage 1: bsd_init.c after vfsinit() (dagu-board-bsd-init.patch) calls run_bsd(). */
+#if defined(DAGU_MACOS_EARLY_PSCI)
+    psciInstalled = psciBeforeStorage = FALSE;
+#endif
     dagu_board_init_run_bsd();
+#if defined(DAGU_MACOS_EARLY_PSCI)
+    Check(psciBeforeStorage, "macOS PSCI install precedes storage");
+    Check(!dagu_init_has_run("power_reset"), "keep EPSS and RTC deferred to L4");
+#endif
     CheckU32(gTraceCount, 6u, "run_bsd executes exactly L0..L3 (6 hooks)");
     CheckStr(gTrace[0], "hwmon", "D8-3: hwmon runs first in L0_CORE");
     CheckStr(gTrace[1], "dagutc", "L0 prio 20: dagutc registers dynamic trust cache sysctls");

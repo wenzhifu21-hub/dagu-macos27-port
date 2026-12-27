@@ -1,6 +1,9 @@
 # Layer 2 board truth tables, boot init manifest, and console command manifest
 DEPS := Common Qcom
 INCS := . core/Common/init soc/Qcom/smmu
+ifeq ($(UNIXNU_XNU_TARGET),macosx)
+DEFINES += DAGU_MACOS_EARLY_PSCI=1
+endif
 
 BOARD_CMD_FLAGS := -Wno-c99-designator -Wno-reorder-init-list -Wno-deprecated-declarations \
                    -Wno-deprecated-volatile -Wno-unused-function \

@@ -14,7 +14,7 @@
 
 #include "types.h"
 #include "debug/DebugUtil.h"
-#include "DaguPowerDispatch.h"
+#include "DaguPsci.h"
 
 /* DaguUsbCdc.cpp owns the DWC3 controller and provides this. Weak so a build without USB
  * still links cleanly and shuts down normally. */
@@ -35,7 +35,22 @@ extern "C" VOID dagu_epss_init(VOID) __attribute__((weak));
  * finished its own bring-up first, and a refused RTC must not be able to prevent it. */
 extern "C" VOID dagu_rtc_init(VOID) __attribute__((weak));
 
-static UINT64 daguPsciCall(UINT64 fid, UINT64 a1)
+namespace {
+struct DaguArmPsci {
+    static UINT64 call(UINT64 fid, UINT64 a1);
+    static UINT64 mask()
+    {
+        UINT64 saved;
+        __asm__ volatile("mrs %0, daif\n\tmsr daifset, #3" : "=r"(saved) :: "memory");
+        return saved;
+    }
+    static VOID restore(UINT64 saved)
+    {
+        __asm__ volatile("msr daif, %0" :: "r"(saved) : "memory");
+    }
+};
+
+UINT64 DaguArmPsci::call(UINT64 fid, UINT64 a1)
 {
     register UINT64 x0 __asm__("x0") = fid;
     register UINT64 x1 __asm__("x1") = a1;
@@ -49,9 +64,7 @@ static UINT64 daguPsciCall(UINT64 fid, UINT64 a1)
     return x0;
 }
 
-static UINT32 gPsciVersion;
-static bool   gSystemOffAvailable;
-static bool   gSystemResetAvailable;
+static DaguPsci gPsci;
 static UINT32 gInitDone;
 
 static INT32 daguPlatformPowerInvoke(UINT32 fid)
@@ -61,9 +74,7 @@ static INT32 daguPlatformPowerInvoke(UINT32 fid)
         dagu_usb_quiesce_for_reset();
     }
 
-    __asm__ volatile("msr daifset, #3" ::: "memory");
-
-    const UINT64 status = daguPsciCall(fid, 0);
+    const UINT64 status = DaguPsci::transition<DaguArmPsci>(fid);
 
     LOG_ERROR(TAG_CORE, CORE_POWER, "PSCI 0x%x returned 0x%llx; transition refused\n",
               fid, (unsigned long long)status);
@@ -75,10 +86,17 @@ static INT32 daguPlatformHaltRestart(unsigned int type)
 {
     if (daguPowerRequestsTransition(type)) {
         LOG_INFO(TAG_CORE, CORE_POWER, "haltRestart type=%u off=%u reset=%u\n",
-                 type, gSystemOffAvailable ? 1u : 0u, gSystemResetAvailable ? 1u : 0u);
+                 type, gPsci.off ? 1u : 0u, gPsci.reset ? 1u : 0u);
     }
-    return daguPowerDispatch(type, gSystemOffAvailable, gSystemResetAvailable,
-                             daguPlatformPowerInvoke);
+    return daguPowerDispatch(type, gPsci.off, gPsci.reset, daguPlatformPowerInvoke);
+}
+} // namespace
+
+/* Safe immediately after software PAC initialization, before storage probes.
+ * The iPadOS path only calls this from the original L4 hook below. */
+extern "C" VOID dagu_power_install_psci(VOID)
+{
+    (void)gPsci.install<DaguArmPsci>(&PE_halt_restart, daguPlatformHaltRestart);
 }
 
 extern "C" VOID dagu_power_halt_restart_init(VOID)
@@ -97,21 +115,16 @@ extern "C" VOID dagu_power_halt_restart_init(VOID)
     }
     DebugUtil::ApplyBootArgs(TAG_CORE, MASK_ALL);
 
-    gPsciVersion = static_cast<UINT32>(daguPsciCall(DAGU_PSCI_VERSION, 0));
-    gSystemOffAvailable = static_cast<INT32>(daguPsciCall(DAGU_PSCI_FEATURES,
-                                                          DAGU_PSCI_SYSTEM_OFF)) >= 0;
-    gSystemResetAvailable = static_cast<INT32>(daguPsciCall(DAGU_PSCI_FEATURES,
-                                                            DAGU_PSCI_SYSTEM_RESET)) >= 0;
-
-    int (*expected)(unsigned int) = nullptr;
-    const bool installed = __atomic_compare_exchange_n(&PE_halt_restart, &expected,
-                                                       daguPlatformHaltRestart, false,
-                                                       __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE);
-
-    LOG_INFO(TAG_CORE, CORE_POWER,
-             "platform halt/restart %s; PSCI v%x off=%u reset=%u\n",
-             installed ? "installed" : "retained (already owned)",
-             gPsciVersion, gSystemOffAvailable ? 1u : 0u, gSystemResetAvailable ? 1u : 0u);
+    dagu_power_install_psci();
+    const auto owner = __atomic_load_n(&PE_halt_restart, __ATOMIC_ACQUIRE);
+    if (owner == daguPlatformHaltRestart) {
+        LOG_INFO(TAG_CORE, CORE_POWER, "platform halt/restart installed; PSCI v%x off=%u reset=%u\n",
+                 gPsci.version, gPsci.off ? 1u : 0u, gPsci.reset ? 1u : 0u);
+    } else if (owner) {
+        LOG_INFO(TAG_CORE, CORE_POWER, "platform halt/restart retained (already owned)\n");
+    } else {
+        LOG_WARN(TAG_CORE, CORE_POWER, "platform halt/restart unavailable\n");
+    }
 
     /* The CPU-frequency tables, if the EPSS archive is in this build. Probe-only unless `dagu-epss`
      * says otherwise, and it must never be able to prevent the halt/restart install above, so a refused

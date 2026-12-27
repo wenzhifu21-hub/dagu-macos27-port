@@ -7,6 +7,11 @@
  */
 #include "DaguBoardInit.h"
 
+#if defined(DAGU_MACOS_EARLY_PSCI)
+/* Required in the macOS profile. libPower is already a force-loaded archive. */
+extern "C" VOID dagu_power_install_psci(VOID);
+#endif
+
 #if !defined(DAGU_BOARD_INIT_HOST_TEST)
 #include "soc/Qcom/smmu/QcomAppsSmmu.h"
 
@@ -168,6 +173,10 @@ extern "C" VOID dagu_board_init_run_bsd(VOID)
     if (dagu_swpac_probe_and_init) {
         dagu_swpac_probe_and_init();
     }
+#endif
+#if defined(DAGU_MACOS_EARLY_PSCI)
+    /* Install before UFS and other hardware probes. Keep EPSS and RTC at L4. */
+    dagu_power_install_psci();
 #endif
     dagu_board_init_register_all();
     (void)dagu_init_run_range(DAGU_INIT_L0_CORE, DAGU_INIT_L3_EARLY_SERVICES);

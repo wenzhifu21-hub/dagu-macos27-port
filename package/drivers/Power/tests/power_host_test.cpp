@@ -20,7 +20,7 @@
  *       -I package/Common -I package/Power \
  *       package/Power/tests/power_host_test.cpp -o /tmp/power_host_test && /tmp/power_host_test
  */
-#include "DaguPowerDispatch.h"
+#include "DaguPsci.h"
 
 #include <cstdio>
 
@@ -298,8 +298,113 @@ static VOID NullInvokeDeclines()
     Check(gLog.calls == 0u, "a null invoke is never called");
 }
 
+/* Simulate SMC and DAIF without touching the host machine. The same template
+ * drives DaguArmPsci on the board. */
+static int ExistingOwner(unsigned) { return 23; }
+static int BoardOwner(unsigned) { return 42; }
+struct FakePsci {
+    static inline UINT32 version, queries, features, transitions, masks, restores;
+    static inline UINT64 daif, saved, result;
+    static inline DaguPsci::Handler *race;
+    static VOID clear()
+    {
+        version = 0x10001;
+        queries = transitions = masks = restores = 0;
+        features = 3;
+        daif = saved = result = 0;
+        race = nullptr;
+    }
+    static UINT64 mask()
+    {
+        ++masks;
+        saved = daif;
+        daif |= 0xc0U;
+        return saved;
+    }
+    static VOID restore(UINT64 value)
+    {
+        ++restores;
+        Check(transitions == 1 && value == saved, "restore follows SMC and uses saved DAIF");
+        daif = value;
+    }
+    static UINT64 call(UINT64 fid, UINT64 arg)
+    {
+        if (fid == DAGU_PSCI_VERSION) {
+            ++queries;
+            Check(!arg, "PSCI_VERSION has no argument");
+            return version;
+        }
+        if (fid == DAGU_PSCI_FEATURES) {
+            ++queries;
+            Check(arg == DAGU_PSCI_SYSTEM_OFF || arg == DAGU_PSCI_SYSTEM_RESET,
+                  "query only the shutdown and restart capabilities");
+            if (race) *race = ExistingOwner;
+            return (features & (arg == DAGU_PSCI_SYSTEM_OFF ? 1U : 2U)) ? 0 : 0xffffffffU;
+        }
+        ++transitions;
+        Check(!arg && (fid == DAGU_PSCI_SYSTEM_OFF || fid == DAGU_PSCI_SYSTEM_RESET),
+              "transition uses the expected PSCI command");
+        Check(masks == 1 && restores == 0 && daif == (saved | 0xc0U),
+              "IRQ and FIQ masked during SMC without changing debug or SError bits");
+        return result;
+    }
+};
+
+static VOID PsciInstallation()
+{
+    for (UINT32 caps = 0; caps < 4; ++caps) {
+        FakePsci::clear();
+        FakePsci::features = caps;
+        DaguPsci psci{};
+        DaguPsci::Handler owner = nullptr;
+        Check(psci.install<FakePsci>(&owner, BoardOwner) == (caps != 0), "requires a supported operation");
+        Check(owner == (caps ? BoardOwner : nullptr), "publish only a usable callback");
+        Check(psci.off == bool(caps & 1U) && psci.reset == bool(caps & 2U), "PSCI capability pair");
+        Check(!psci.install<FakePsci>(&owner, BoardOwner) && FakePsci::queries == 3,
+              "late setup cannot repeat early probe");
+        Check(!FakePsci::transitions && !FakePsci::masks, "install neither masks IRQ nor resets");
+    }
+    const UINT32 badVersions[] = {0, 2, 0x80000000U, 0xffffffffU};
+    for (const auto version : badVersions) {
+        FakePsci::clear();
+        FakePsci::version = version;
+        DaguPsci psci{};
+        DaguPsci::Handler owner = nullptr;
+        Check(!psci.install<FakePsci>(&owner, BoardOwner) && !owner && FakePsci::queries == 1,
+              "unsupported firmware never receives PSCI_FEATURES");
+    }
+    FakePsci::clear();
+    DaguPsci first{}, second{};
+    DaguPsci::Handler owner = ExistingOwner;
+    Check(!first.install<FakePsci>(&owner, BoardOwner) && owner == ExistingOwner &&
+          !FakePsci::queries, "respect an existing callback without probing firmware");
+    owner = nullptr;
+    FakePsci::race = &owner;
+    Check(!second.install<FakePsci>(&owner, BoardOwner) && owner == ExistingOwner &&
+          FakePsci::queries == 3, "do not replace a callback installed during the probe");
+    FakePsci::race = nullptr;
+}
+
+static VOID PsciReturned()
+{
+    for (UINT32 bits = 0; bits < 16; ++bits) {
+        for (unsigned reset = 0; reset < 2; ++reset) {
+            FakePsci::clear();
+            FakePsci::daif = UINT64(bits) << 6;
+            FakePsci::result = reset ? 0 : ~UINT64(0);
+            const UINT32 fid = reset ? DAGU_PSCI_SYSTEM_RESET : DAGU_PSCI_SYSTEM_OFF;
+            Check(DaguPsci::transition<FakePsci>(fid) == FakePsci::result,
+                  "unexpected SMC returns retain their status");
+            Check(FakePsci::daif == (UINT64(bits) << 6) && FakePsci::restores == 1,
+                  "restore all incoming DAIF combinations, even on a zero return");
+        }
+    }
+}
+
 int main()
 {
+    PsciInstallation();
+    PsciReturned();
     PsciFunctionIds();
     ValueLadder();
     HaltUsesSystemOff();

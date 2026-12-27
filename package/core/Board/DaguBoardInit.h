@@ -64,7 +64,9 @@ VOID dagu_board_init_register_all(VOID);
  * Idempotent: safe to invoke from bsd_init / DaguVideoEntry before launchd (A1, A5, D8-3). */
 VOID dagu_board_init_run_early(VOID);
 
-/* Register all hooks and execute L0_CORE..L3_EARLY_SERVICES in strict order (the XNU bsd_init.c
+/* On macOS, install the PSCI halt/restart callback after software PAC setup,
+ * before any storage probe. EPSS and RTC stay in the original L4 hook.
+ * Register all hooks and execute L0_CORE..L3_EARLY_SERVICES in strict order (the XNU bsd_init.c
  * dagu-board-bsd-init.patch entry point, right after vfsinit()):
  *   L0 hwmon -> L0 dagutc -> L1 apps_smmu_adopt -> L2 ufs_storage -> L3 gpu_bringup -> L3 video.
  * This is the single early-boot hand-off point that replaced the former per-driver bsd_init.c calls.
