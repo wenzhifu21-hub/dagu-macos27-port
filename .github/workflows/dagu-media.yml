@@ -41,7 +41,8 @@ jobs:
           from unixnu.cli import Context, parser
           from unixnu.ipsw import Ipsw
           from unixnu.userdata import disk_blocks, image_size
-          ctx = Context(parser().parse_args(['ipsw', 'info', '--os', 'macos-27', '-D', '.',
+          # Only construct a context. Unlike ipsw info, build permits fetching the SoC profile.
+          ctx = Context(parser().parse_args(['build', 'kernel', '--os', 'macos-27', '-D', '.',
                                              '--config', 'unixnu.gha.toml']))
           windows = ctx.board['userdata']['windows']
           if [w['name'] for w in windows] != ['OS', 'SystemOS', 'App']:
