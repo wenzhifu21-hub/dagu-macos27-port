@@ -190,7 +190,7 @@ static VOID daguSensorThread(VOID *arg, wait_result_t waitResult)
             dagu_sensor_hid_tick();
 
             DaguMotionStatus motion{};
-            if ((dagu_sensor_motion_get_status != nullptr) &&
+            if (DAGU_HAS_MOTION_HOOK(dagu_sensor_motion_get_status) &&
                 dagu_sensor_motion_get_status(&motion)) {
                 dagu_sensor_hub_update_motion(&motion);
             }

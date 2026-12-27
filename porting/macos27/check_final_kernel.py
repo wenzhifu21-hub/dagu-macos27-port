@@ -55,6 +55,8 @@ def check(image, wifi=False, read_only=False):
             require(targets[hid.DESCRIPTOR] == k.get(desc), f'missing report descriptor {desc}')
         print(f'PASS {name}: {count} concrete slots')
     for name in ('_dagu_touch_probe', '_dagu_hid_button_send', '_dagu_sensors_probe',
+                 '_dagu_sensor_motion_get_status', '_dagu_sensor_motion_set_enabled', '_dagu_sensor_motion_set_raw',
+                 '_dagu_sensor_motion_set_orient', '_dagu_sensor_motion_set_ts_mode',
                  '_dagu_sensors_handle_command', '_native_legacy_direct_snapshot',
                  '_native_ufs_store_open', '_native_ufs_store_readv', '_dagu_accelerator_allocate', '_vr_open', '_vr_verify_block',
                  '_native_verified_block_root_authorized', '_native_verified_block_volume_device',

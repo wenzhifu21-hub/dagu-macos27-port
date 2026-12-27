@@ -206,15 +206,25 @@ extern "C" VOID dagu_hall_set_override(UINT8 mode) __attribute__((weak));
  * The four setters mirror the four things `sensor.orient` / `sensor.motion` can change; each
  * is also reachable through the boot args the driver itself parses, so the console is a
  * debug affordance, not the only way in. */
-extern "C" VOID dagu_sensor_motion_set_orient(UINT8 orient) __attribute__((weak));
-extern "C" VOID dagu_sensor_motion_set_raw(INT16 x, INT16 y, INT16 z) __attribute__((weak));
-extern "C" VOID dagu_sensor_motion_set_enabled(BOOL enabled) __attribute__((weak));
-extern "C" VOID dagu_sensor_motion_set_ts_mode(UINT8 tsMode) __attribute__((weak));
+#if defined(DAGU_LINK_MOTION_SINK)
+#define DAGU_MOTION_LINKAGE
+#define DAGU_HAS_MOTION_HOOK(hook) true
+#else
+#define DAGU_MOTION_LINKAGE __attribute__((weak))
+#define DAGU_HAS_MOTION_HOOK(hook) ((hook) != nullptr)
+#endif
+
+extern "C" VOID dagu_sensor_motion_set_orient(UINT8 orient) DAGU_MOTION_LINKAGE;
+extern "C" VOID dagu_sensor_motion_set_raw(INT16 x, INT16 y, INT16 z) DAGU_MOTION_LINKAGE;
+extern "C" VOID dagu_sensor_motion_set_enabled(BOOL enabled) DAGU_MOTION_LINKAGE;
+extern "C" VOID dagu_sensor_motion_set_ts_mode(UINT8 tsMode) DAGU_MOTION_LINKAGE;
 
 /* Fill `out` with the driver's live state; true only when the driver answers. A null hook or
  * a false return makes `sensor.status` print no motion line at all, rather than a row of
  * zeroes that would read as "device present but dead". */
-extern "C" BOOL dagu_sensor_motion_get_status(DaguMotionStatus *out) __attribute__((weak));
+extern "C" BOOL dagu_sensor_motion_get_status(DaguMotionStatus *out) DAGU_MOTION_LINKAGE;
+
+#undef DAGU_MOTION_LINKAGE
 
 /* ---- S3: SLPI status formatting hook (inverted: owned by qcom/slpi/) ------- */
 

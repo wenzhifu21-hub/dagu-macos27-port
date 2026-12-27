@@ -928,7 +928,7 @@ static const CHAR8 *LidModeName(UINT8 mode)
 static VOID RefreshMotionNodes(VOID)
 {
     DaguMotionStatus motion = {};
-    if ((dagu_sensor_motion_get_status != nullptr) && dagu_sensor_motion_get_status(&motion)) {
+    if (DAGU_HAS_MOTION_HOOK(dagu_sensor_motion_get_status) && dagu_sensor_motion_get_status(&motion)) {
         dagu_sensor_hub_update_motion(&motion);
     }
 }
@@ -1065,7 +1065,7 @@ static VOID EmitStatus(EmitFn emit, VOID *ctx, BOOL all)
      * row would read as "accelerometer present but stuck" and send a debugging session the
      * wrong way. */
     DaguMotionStatus motion = {};
-    if ((dagu_sensor_motion_get_status != nullptr) && dagu_sensor_motion_get_status(&motion)) {
+    if (DAGU_HAS_MOTION_HOOK(dagu_sensor_motion_get_status) && dagu_sensor_motion_get_status(&motion)) {
         (VOID)snprintf(buf, sizeof(buf),
                        "[sensor] motion on=%u st=%u ori=%s ts=%u gv=(%d,%d,%d) rep=%u err=%u"
                        " tsi=%u\r\n",
@@ -1823,7 +1823,7 @@ extern "C" BOOL dagu_sensors_handle_command(const CHAR8 *cmd,
                 emit(ctx, "[sensor] usage: sensor.orient raw <x> <y> <z> (signed INT16)\r\n");
                 return true;
             }
-            if (dagu_sensor_motion_set_raw == nullptr) {
+            if (!DAGU_HAS_MOTION_HOOK(dagu_sensor_motion_set_raw)) {
                 emit(ctx, "[sensor] motion driver not loaded, raw vector not applied\r\n");
                 return true;
             }
@@ -1850,7 +1850,7 @@ extern "C" BOOL dagu_sensors_handle_command(const CHAR8 *cmd,
             return true;
         }
 
-        if (dagu_sensor_motion_set_orient == nullptr) {
+        if (!DAGU_HAS_MOTION_HOOK(dagu_sensor_motion_set_orient)) {
             emit(ctx, "[sensor] motion driver not loaded, orient not applied\r\n");
             return true;
         }
@@ -1885,7 +1885,7 @@ extern "C" BOOL dagu_sensors_handle_command(const CHAR8 *cmd,
                 return true;
             }
             const UINT8 tsMode = (UINT8)parsed;
-            if (dagu_sensor_motion_set_ts_mode == nullptr) {
+            if (!DAGU_HAS_MOTION_HOOK(dagu_sensor_motion_set_ts_mode)) {
                 emit(ctx, "[sensor] motion driver not loaded, ts mode not applied\r\n");
                 return true;
             }
@@ -1910,7 +1910,7 @@ extern "C" BOOL dagu_sensors_handle_command(const CHAR8 *cmd,
             return true;
         }
 
-        if (dagu_sensor_motion_set_enabled == nullptr) {
+        if (!DAGU_HAS_MOTION_HOOK(dagu_sensor_motion_set_enabled)) {
             emit(ctx, "[sensor] motion driver not loaded, state not applied\r\n");
             return true;
         }

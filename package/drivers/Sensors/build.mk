@@ -33,4 +33,11 @@ FLAGS_DaguSlpiSee       := -mgeneral-regs-only
 FLAGS_DaguSensorHub   := -mgeneral-regs-only
 EXPORTS              := dagu_sensors_probe dagu_sensors_handle_command
 FORBID_IMPORTS_PLAIN := OSMetaClass::preModLoad OSMetaClass::postModLoad
+ifeq ($(UNIXNU_XNU_TARGET),macosx)
+# The staged HID sink is always in this archive on macOS. A weak definition
+# introduces dyld imports that the static XNU fileset cannot resolve.
+DEFINES += DAGU_LINK_MOTION_SINK=1
+EXPORTS += dagu_sensor_motion_get_status dagu_sensor_motion_set_enabled dagu_sensor_motion_set_orient \
+           dagu_sensor_motion_set_raw dagu_sensor_motion_set_ts_mode
+endif
 include $(BUILD_MODULE)

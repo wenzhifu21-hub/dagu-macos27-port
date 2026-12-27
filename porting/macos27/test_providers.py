@@ -6,6 +6,7 @@ from pathlib import Path
 import re
 import runpy
 import shutil
+import struct
 import subprocess
 import sys
 import tempfile
@@ -66,6 +67,30 @@ class ProviderTests(unittest.TestCase):
             self.assertFalse(exported.startswith(('_native_verified_block_', '_native_ufs_store_')), exported)
             self.assertNotIn('IOAccelerator', exported)
             self.assertFalse(exported.startswith('_nw_wifi_'), exported)
+
+    def test_macos_motion_sink_is_strong(self):
+        sensor = DEVICE / 'package/drivers/Sensors'
+        src = self.work / 'motion.cpp'
+        src.write_text("""#include "DaguSensorHub.h"
+#include "DaguSensorHidSink.h"
+extern "C" VOID dagu_sensor_motion_set_orient(UINT8) {}
+extern "C" VOID dagu_sensor_motion_set_raw(INT16,INT16,INT16) {}
+extern "C" VOID dagu_sensor_motion_set_enabled(BOOL) {}
+extern "C" VOID dagu_sensor_motion_set_ts_mode(UINT8) {}
+extern "C" BOOL dagu_sensor_motion_get_status(DaguMotionStatus*) { return false; }
+""", encoding='utf8')
+        for linked in (False, True):
+            obj = self.work / 'motion.o'
+            includes = [f'-I{sensor / name}' for name in ('hub', 'sink', 'simulated/motion')]
+            compile_object(src, obj, *includes, *(['-DDAGU_LINK_MOTION_SINK=1'] if linked else []))
+            macho = MachO(obj)
+            at = next(offset for command, offset, _ in macho.commands if command == 2)
+            start = struct.unpack_from('<I', macho.blob, at+8)[0]
+            hooks = {name: struct.unpack_from('<H', macho.blob, start + 16*i + 6)[0]
+                     for i, (name, kind, _) in enumerate(macho.table())
+                     if name.startswith('_dagu_sensor_motion_') and kind & 15 == 15}
+            self.assertEqual(len(hooks), 5)
+            self.assertEqual({bool(desc & 0x80) for desc in hooks.values()}, {not linked})
 
     def test_optional_display_hooks(self):
         patch = DEVICE / 'patches/dagu-display-macos27-optional.patch'
