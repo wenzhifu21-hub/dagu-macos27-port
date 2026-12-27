@@ -41,10 +41,20 @@ jobs:
       - name: Install matching EDK II tools on macOS
         if: runner.os == 'macOS'
         run: |
+          set -euo pipefail
           export HOMEBREW_NO_AUTO_UPDATE=1
-          brew install mtools nasm acpica dtc llvm lld
-          echo "$(brew --prefix llvm)/bin" >> "$GITHUB_PATH"
-          echo "$(brew --prefix lld)/bin" >> "$GITHUB_PATH"
+          brew install mtools nasm acpica dtc
+          # The Intel runner provides LLVM 20 but not the COFF linker.
+          # Zig 0.15.2 distributes LLD 20.1.2 in its macOS x86_64 wheel.
+          brew_bin="$(brew --prefix llvm@20)/bin"
+          linker="$RUNNER_TEMP/edk2-lld"
+          python3 -m pip install --only-binary=:all: --no-deps --target "$linker" ziglang==0.15.2
+          printf '%s\n' '#!/bin/sh' 'exec "$RUNNER_TEMP/edk2-lld/ziglang/zig" lld-link "$@"' > "$linker/lld-link"
+          chmod +x "$linker/lld-link"
+          "$brew_bin/clang" --version
+          "$linker/lld-link" --version
+          echo "$brew_bin" >> "$GITHUB_PATH"
+          echo "$linker" >> "$GITHUB_PATH"
       - name: Install matching EDK II tools on Linux
         if: runner.os == 'Linux'
         run: |
