@@ -43,6 +43,8 @@ jobs:
           llvm_bin="$(brew --prefix llvm@20)/bin"
           if ! test -x "$llvm_bin/llvm-objcopy"; then llvm_bin="$(brew --prefix llvm)/bin"; fi
           export PATH="$PATH:$llvm_bin"
+          export SDKROOT="$(xcrun --sdk macosx --show-sdk-path)"
+          test -f "$SDKROOT/usr/include/stdio.h"
           export CC="$(xcrun -f clang)"
           export CXX="$(xcrun -f clang++)"
           xcrun clang --version
