@@ -41,9 +41,11 @@ def main():
         [HERE + 'test_gpu_abi.py', '--unixnu', '../UniXNU'],
         *[[HERE + 'test_' + name + '.py'] for name in (
             'modules', 'providers', 'ath11k_sources', 'wifi_build', 'macos_hooks',
-            'macos_image', 'macos_root', 'storage_abi')],
+            'macos_image', 'macos_root', 'local_root', 'storage_abi')],
         [UFS + 'test_mac_windows.py'],
         [UFS + 'test_data_cow.py'],
+        ['package/drivers/UfsDisk/experimental/test_usb_root.py'],
+        ['package/drivers/UfsDisk/experimental/test_usb_bot.py'],
         [HERE + 'run_windows_drivers.py'],
     ]
     audio = [HERE + 'test_audio_abi.py']
