@@ -36,6 +36,8 @@ def main():
         [DAGU + 'check-modules.py', '--defconfig', 'configs/dagu_macos_defconfig', '--check-unixnu-clean'],
         [DAGU + 'test-rewrite-arm64e-pac.py'],
         [UFS + 'test_build_mode.py'],
+        [HERE + 'test_trust.py'],
+        [HERE + 'test_gpu_abi.py', '--unixnu', '../UniXNU'],
         *[[HERE + 'test_' + name + '.py'] for name in (
             'modules', 'providers', 'ath11k_sources', 'wifi_build', 'macos_hooks',
             'macos_image', 'macos_root', 'storage_abi')],

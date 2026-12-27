@@ -148,6 +148,12 @@ def assemble(report, raw, policies, public, output):
         dest.write(header(layout))
     layout.update(sha256=readback(path, layout), owner_anchor_sha256=hashlib.sha256(key).hexdigest(),
                   hardware_tested=False, data_initialized=False, device_access=False, deployable=False)
+    # Retain only the matching public key for independent host-side readback.
+    with regular_input(public) as data, (output / 'owner-public.pem').open('xb') as saved:
+        pem = data.read(4097)
+        require(len(pem) <= 4096 and pem.startswith(b'-----BEGIN PUBLIC KEY-----'), 'bad public key')
+        saved.write(pem)
+    require(anchor(output / 'owner-public.pem', UNIXNU / 'kits/VerifiedRoot') == key, 'public key changed')
     with (output / 'root-report.json').open('x', encoding='utf8') as stream:
         json.dump(layout, stream, indent=2)
     return layout

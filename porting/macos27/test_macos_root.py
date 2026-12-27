@@ -11,6 +11,7 @@ import test_macos_image as fixtures
 
 sys.path.insert(0, str(fixtures.SCRIPT.parent))
 import macos27_root as root
+from verify_root import verify
 
 
 class RootTests(unittest.TestCase):
@@ -54,6 +55,32 @@ class RootTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 root.readback(path, layout)
             path.write_bytes(data)
+
+    def test_no_private_workspace_needed(self):
+        work = self.top / 'public-check'
+        work.mkdir()
+        layout = root.assemble(self.report, self.top, self.top, self.public, work)
+        path = work / 'unixnu-root.img'
+        def verify_fixture(anchor=layout['owner_anchor_sha256']):
+            return verify(path, work / 'owner-public.pem', anchor, self.report)
+        self.assertEqual(verify_fixture()['sha256'], layout['sha256'])
+        with self.assertRaisesRegex(ValueError, 'owner key'):
+            verify_fixture('00'*32)
+        blob = bytearray(path.read_bytes())
+        with path.open('r+b') as f:
+            f.seek(layout['extents'][0]['offset']+8193)
+            f.write(b'X')
+        with self.assertRaisesRegex(ValueError, 'invalid signed block'):
+            verify_fixture()
+        # Repair both untrusted directory hashes after damaging the RSA signature.
+        policy = layout['extents'][3]
+        at = policy['offset']
+        blob[at+166] ^= 1
+        policy['sha256'] = hashlib.sha256(blob[at:at+policy['size']]).hexdigest()
+        blob[:4096] = root.header(layout)
+        path.write_bytes(blob)
+        with self.assertRaises(subprocess.CalledProcessError):
+            verify_fixture()
 
     def test_policy_integrity(self):
         env = (self.top / 'verified-root-OS/manifest.bin').read_bytes()
