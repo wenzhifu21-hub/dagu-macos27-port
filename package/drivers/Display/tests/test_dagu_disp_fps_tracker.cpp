@@ -17,6 +17,7 @@
  */
 #include "types.h"
 #include "DaguDispFpsTracker.h"
+#include "DaguPanelGeometry.h"
 #include "hwmonitor/HWMonitor.h"
 #include "hwmonitor/core/HwMonRegistry.h"
 
@@ -46,6 +47,23 @@ UINT64 FeedFrames(DaguDispFpsTracker *tracker, UINT64 base_ns, UINT64 interval_n
         dagu_disp_fps_tracker_record(tracker, ts);
     }
     return ts;
+}
+
+void TestPanelGeometry()
+{
+    constexpr UINT32 dpi = dagu_panel_dot_pitch(1600u, 2560u);
+    static_assert(sizeof(dpi) == 4, "getDotPitch expects four bytes");
+    CHECK(dpi == 243u);
+    // NativeLegacyDisplay uses integer millimetres for the EDID detailed timing
+    // and rounded centimetres for the base block and display attributes.
+    CHECK(1600u * 254u / dpi / 10u == 167u);
+    CHECK(2560u * 254u / dpi / 10u == 267u);
+    CHECK((1600u * 254u / dpi + 50u) / 100u == 17u);
+    CHECK((2560u * 254u / dpi + 50u) / 100u == 27u);
+    CHECK(!dagu_panel_dot_pitch(2560u, 1600u));
+    CHECK(!dagu_panel_dot_pitch(1800u, 2880u));
+    CHECK(!dagu_panel_dot_pitch(1600u, 0u));
+    CHECK(!dagu_panel_dot_pitch(0u, 2560u));
 }
 
 void TestEmptyState()
@@ -243,6 +261,7 @@ void TestNodeRegistrationContract()
 
 int main()
 {
+    TestPanelGeometry();
     TestEmptyState();
     TestSteady60Hz();
     TestSteady120HzRingWrap();

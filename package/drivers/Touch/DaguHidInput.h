@@ -6,7 +6,7 @@
  *   DaguTouchRuntime.cpp  the kernel thread that maps GCC/TLMM/QUP/SE4, probes the HX83121A and polls it when the
  *                         interrupt line is low, calling dagu_hid_touch_send() with each decoded frame;
  *   DaguTouchProbe.cpp    the boot-arg gate (`dagu-touch=1`): registers the HID classes between preModLoad and
- *                         postModLoad, starts them and then starts the runtime thread.
+ *                         postModLoad, starts the poll thread and then waits for IOHIDResource.
  *
  * Wire and pin facts live in DaguTouchBoard.h / GeniSpi.h / Hx83121.h (owned by the hardware layer); nothing here
  * touches a register. */
@@ -41,7 +41,8 @@ INT32 dagu_hid_touch_release_all(void);
 /* Reports whose submitReport() failed since boot; published by the runtime as touch.report_err. */
 UINT32 dagu_hid_touch_report_errors(void);
 
-/* True once the event driver under the digitizer has matched, so reports reach backboardd and are worth sending. */
+/* iPadOS waits for the event driver. macOS reports local readiness of the IOHIDDevice
+ * only, since an external DriverKit consumer need not publish an event-driver child. */
 BOOL dagu_hid_ready(void);
 
 /* The started digitizer service, the registry anchor of the usage-pair guard (DaguTouchProbe.cpp), or nullptr. */

@@ -512,12 +512,19 @@ OSDefineMetaClassAndStructors(DaguHidInput, IOHIDDevice)
 
 namespace {
 volatile bool gStarted;
-DaguHidInput *volatile gDevice;
+DaguHidInput *gDevice;
+
+// The SPI thread starts before IOHIDResource matching. Pair every reader with
+// the publication of the fully initialized, boot-lifetime device below.
+DaguHidInput *publishedDevice()
+{
+    return __atomic_load_n(&gDevice, __ATOMIC_ACQUIRE);
+}
 }  // namespace
 
 extern "C" INT32 dagu_hid_touch_send(const HxTouchFrame *frame)
 {
-    DaguHidInput *device = gDevice;
+    DaguHidInput *device = publishedDevice();
     if (frame == nullptr || device == nullptr) return kIOReturnNotReady;
     return device->touchSend(frame);
 }
@@ -526,7 +533,7 @@ extern "C" INT32 dagu_hid_touch_send(const HxTouchFrame *frame)
  * the SPI path faults or resets, so a lost release packet cannot leave a finger stuck down in backboardd. */
 extern "C" INT32 dagu_hid_touch_release_all(void)
 {
-    DaguHidInput *device = gDevice;
+    DaguHidInput *device = publishedDevice();
     if (device == nullptr) return kIOReturnNotReady;
     return device->releaseAll();
 }
@@ -538,28 +545,27 @@ extern "C" UINT32 dagu_hid_touch_report_errors(void)
 
 extern "C" BOOL dagu_hid_ready(void)
 {
-    DaguHidInput *device = gDevice;
+    DaguHidInput *device = publishedDevice();
     return device != nullptr ? (BOOL)device->readyForReports() : false;
 }
 
 extern "C" IOService *dagu_hid_device(void)
 {
-    return gDevice;
+    return publishedDevice();
 }
 
 /* Physical keys use the Consumer collection. On macOS only, DaguMacButtons may instead select the fixed
  * Accessibility Shortcuts keyboard report or its release. */
 extern "C" INT32 dagu_hid_button_send(UINT32 mask)
 {
-    DaguHidInput *device = gDevice;
+    DaguHidInput *device = publishedDevice();
     if (device == nullptr) return kIOReturnNotReady;
     return device->buttonSend(mask);
 }
 
 extern "C" BOOL dagu_hid_input_start(IOService *provider)
 {
-    if (__atomic_load_n(&gStarted, __ATOMIC_ACQUIRE)) return gDevice != nullptr;
-    __atomic_store_n(&gStarted, true, __ATOMIC_RELEASE);
+    if (__atomic_exchange_n(&gStarted, true, __ATOMIC_ACQ_REL)) return publishedDevice() != nullptr;
     if (provider == nullptr) {
         LOG_ERROR(TAG_TOUCH, TOUCH_HID, "no provider; digitizer not created\n");
         return false;
@@ -580,7 +586,7 @@ extern "C" BOOL dagu_hid_input_start(IOService *provider)
     }
     /* The device lives for the boot: it stays attached, so the probe's provider reference is not needed; the
      * class' own free() releases the work loop with it. */
-    gDevice = device;
+    __atomic_store_n(&gDevice, device, __ATOMIC_RELEASE);
     LOG_INFO(TAG_TOUCH, TOUCH_HID, "digitizer published on %s (report %u, %u fingers)\n",
              provider->getName(), kReportId, kFingers);
     return true;

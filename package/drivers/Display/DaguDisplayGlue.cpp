@@ -59,6 +59,9 @@
 #include "hwmonitor/HWMonitor.h"
 /* 内核全局真实送屏 FPS：纯算法 header（DaguDispFpsTracker.h），无内核头依赖，可宿主单测。 */
 #include "DaguDispFpsTracker.h"
+#if defined(NATIVE_LEGACY_MACOS)
+#include "DaguPanelGeometry.h"
+#endif
 /* Layer-2 board boot manifest (Wave 4 W4-2 / D8-4): owns L0..L6 peripheral and late-GPU hooks. */
 #include "core/Board/DaguBoardInit.h"
 /* OS-profile sandbox client list (same helper DaguBacklight uses for AppleARMBacklight). */
@@ -449,7 +452,9 @@ VOID native_legacy_swap_validation_observed(bool accepted, unsigned reason, cons
 		/* One line per swap, the request fields included: per-frame, so VERBOSE for the first
 		 * few and DEBUG afterwards. A rejected swap is the interesting case and goes to WARN.
 		 */
-		if (number <= 6) {
+		// A valid blank swap has reason 5 and no IOSurface. The bound macOS
+		// getBytesPerRow method directly dereferences its receiver.
+		if (number <= 6 && surface) {
 			LOG_VERBOSE(TAG_DISPLAY, DISP_SWAP,
 			            "validate=%u accepted=1 reason=0 request=%p display=%ux%u reqdims=%ux%u "
 			            "sstride=%llu\n",
@@ -464,7 +469,7 @@ VOID native_legacy_swap_validation_observed(bool accepted, unsigned reason, cons
 		}
 		/* An accepted request that is not the panel's plain full frame (a rotated one, or one
 		 * carrying the +580 word) is still scanned out as-is, so it must leave a line. */
-		dagu_swap_geometry_report(number, 0u, request);
+		if (surface) dagu_swap_geometry_report(number, 0u, request);
 		/* sstride is the row the compositor's surface carries (6400, or 10240 when the GPU pads
 		 * the rows); it is what the direct-scanout flip programs into the DPU. */
 		LOG_DEBUG(TAG_DISPLAY, DISP_SWAP,
@@ -473,7 +478,7 @@ VOID native_legacy_swap_validation_observed(bool accepted, unsigned reason, cons
 		          number, surface,
 		          (unsigned)dagu_req_word(request, DAGU_REQ_DIMS),
 		          (unsigned)dagu_req_word(request, DAGU_REQ_DIMS + 4),
-		          (unsigned long long)native_legacy_surface_stride((OSObject *)surface),
+		          surface ? (unsigned long long)native_legacy_surface_stride((OSObject *)surface) : 0ULL,
 		          (unsigned)dagu_req_word(request, DAGU_REQ_MASKS),
 		          (unsigned)dagu_req_word(request, DAGU_REQ_MASKS + 4),
 		          (unsigned)dagu_req_word(request, DAGU_REQ_MASKS + 8),
@@ -1457,7 +1462,7 @@ static VOID daguDisplayLateProbeBody(void)
 		const OSObject *names[2] = {OSString::withCString("IOCoreSurfaceRoot"),
 		                            OSString::withCString("IOSurfaceRoot")};
 		OSArray *list = (names[0] && names[1]) ? OSArray::withObjects(names, 2, 0) : nullptr;
-		if (matching && list && !matching->setObject(gIONameMatchKey, list)) OSSafeReleaseNULL(matching);
+		if (matching && (!list || !matching->setObject(gIONameMatchKey, list))) OSSafeReleaseNULL(matching);
 		OSSafeReleaseNULL(list);
 		for (unsigned index = 0; index < 2; index++) {
 			if (names[index]) names[index]->release();
@@ -1472,6 +1477,7 @@ static VOID daguDisplayLateProbeBody(void)
 		IOSleep(100);
 		rounds++;
 	}
+	OSSafeReleaseNULL(matching);
 	UINT64 waitedNs = 0;
 	absolutetime_to_nanoseconds(mach_absolute_time() - waitBegan, &waitedNs);
 	const bool surfaceFound = surface != nullptr;
@@ -1533,6 +1539,17 @@ static VOID daguDisplayLateProbeBody(void)
 	ranges->setObject(memory);
 	nub->setDeviceMemory(ranges);
 	nub->setName("NativeGOPFramebuffer");
+#if defined(NATIVE_LEGACY_MACOS)
+	// CoreDisplay and the EDID builder query the provider during framebuffer start.
+	// Missing size metadata must not prevent a working firmware mode from starting.
+	if (const UINT32 dpi = dagu_panel_dot_pitch(videoWidth, videoHeight)) {
+		OSData *pitch = OSData::withBytes(&dpi, sizeof(dpi));
+		if (!pitch || !nub->setProperty("dot-pitch", pitch)) {
+			LOG_WARN(TAG_DISPLAY, DISP_GOP, "panel dot-pitch unavailable\n");
+		}
+		OSSafeReleaseNULL(pitch);
+	}
+#endif
 	{
 		const bool attached = nub->attach(parent);
 		const bool started = attached && nub->start(parent);
@@ -1583,13 +1600,18 @@ static VOID daguDisplayLateProbeBody(void)
 		if (!attached) return;
 		daguPendingDisplay = nullptr;
 
+#if !defined(NATIVE_LEGACY_MACOS)
+		// The following diagnostic offsets are specific to iPadOS 21H461.
 		const UINT64 ownerBefore = *(const UINT64 *)((const CHAR8 *)display + 64);
 		LOG_DEBUG(TAG_DISPLAY, DISP_GOP, "P3: before start isOpen=%u isInactive=%u owner=0x%llx\n",
 		          display->isOpen(nullptr), display->isInactive(), (unsigned long long)ownerBefore);
 		const unsigned progressBefore = *(const UINT32 *)((const CHAR8 *)display + 6288);
+#endif
 		const bool started = display->start(nub);
+#if !defined(NATIVE_LEGACY_MACOS)
 		const unsigned progressAfter = *(const UINT32 *)((const CHAR8 *)display + 6288);
 		const unsigned ordinal = *(const UINT32 *)((const CHAR8 *)display + 6088);
+#endif
 		const UINT64 entry = display->getRegistryEntryID();
 		IOService *up = display->getProvider();
 		IOService *root = nub->getProvider();
@@ -1612,8 +1634,10 @@ static VOID daguDisplayLateProbeBody(void)
 		          up, up ? up->getMetaClass()->getClassName() : "-",
 		          root, root ? root->getMetaClass()->getClassName() : "-",
 		          display->getName() ? display->getName() : "-");
+#if !defined(NATIVE_LEGACY_MACOS)
 		LOG_DEBUG(TAG_DISPLAY, DISP_GOP, "P3: base start progress %u -> %u (passed open gate=%u) ordinal=%u\n",
 		          progressBefore, progressAfter, progressAfter != progressBefore, ordinal);
+#endif
 		LOG_DEBUG(TAG_DISPLAY, DISP_GOP,
 		          "P4: stage=%u surface=%u probe=%u start=%u dt=%u\n", started ? 10u : 5u,
 		          surfaceFound, probeMatch, started, dtAttached);

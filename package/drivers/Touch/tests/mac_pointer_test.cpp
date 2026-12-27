@@ -5,6 +5,10 @@
 #include "../DaguMacPointer.h"
 #include "../DaguTouchRelease.h"
 #include "../../Buttons/DaguMacButtons.h"
+#include "../../Display/DaguPanelGeometry.h"
+
+static_assert(dagu_panel_dot_pitch(DAGU_TOUCH_PANEL_W, DAGU_TOUCH_PANEL_H) == 243u,
+              "HX83121A axes must match dagu's native portrait GOP");
 #if __STDC_HOSTED__
 #include <stdio.h>
 #define CHECK(x) do { if (!(x)) { printf("FAIL line %d: %s\n", __LINE__, #x); return 1; } } while (0)
