@@ -6,6 +6,8 @@ on:
     paths:
       - '.github/workflows/dagu-firmware.yml'
       - 'porting/macos27/ram_firmware.py'
+      - 'porting/macos27/experiments/*trace*.py'
+      - 'porting/macos27/experiments/*early_blockio.py'
       - 'board.toml'
       - 'scripts/dagu/prepare-dagu-firmware.py'
       - 'dts/dagu.dts'
@@ -18,7 +20,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, macos-26-intel]
+        os: ${{ fromJSON(contains(github.event.head_commit.message, '[trace boot]') && '["ubuntu-24.04"]' || '["ubuntu-24.04","macos-26-intel"]') }}
+    env:
+      TRACE: ${{ contains(github.event.head_commit.message, '[trace boot]') && '1' || '0' }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 55
     steps:
@@ -62,6 +66,16 @@ jobs:
           sudo apt-get update -q
           sudo apt-get install -y --no-install-recommends llvm-18 clang-18 lld-18 uuid-dev nasm acpica-tools device-tree-compiler mtools
           echo /usr/lib/llvm-18/bin >> "$GITHUB_PATH"
+      - name: Test the firmware overlays, verifier and local pairing on synthetic inputs
+        if: env.TRACE == '1'
+        working-directory: device
+        run: |
+          set -euo pipefail
+          python3 porting/macos27/test_ram_firmware.py
+          python3 porting/macos27/test_receive_sealed_boot.py
+          for test in early_blockio stage_trace trace_shim pair_trace_boot; do
+            python3 "porting/macos27/experiments/test_${test}.py"
+          done
       - name: Build dagu firmware
         working-directory: UniXNU
         run: |
@@ -71,15 +85,24 @@ jobs:
           for tool in clang llvm-lib llvm-rc lld-link; do command -v "$tool"; done
           clang --version
           lld-link --version
-          python3 ../device/porting/macos27/ram_firmware.py --build ../uefi-dagu -- python3 ./unixnu build firmware "${opts[@]}"
+          flags=()
+          if [[ "$TRACE" == 1 ]]; then flags+=(--trace); fi
+          python3 ../device/porting/macos27/ram_firmware.py "${flags[@]}" --build ../uefi-dagu -- python3 ./unixnu build firmware "${opts[@]}"
           git -C ../uefi-dagu diff --exit-code -- Platforms/Xiaomi/daguPkg Silicon
-      - name: Verify firmware-only boot container without publishing it
+      - name: Verify the firmware-only boot container and restore the BootShim source
         working-directory: UniXNU
         run: |
           set -euo pipefail
-          python3 ./unixnu bootimg -D ../device --config ../device/unixnu.gha.toml --os macos-27 \
-            --ramdisk none --output "$RUNNER_TEMP/firmware-only.img"
-          python3 ../device/porting/macos27/ram_firmware.py --boot "$RUNNER_TEMP/firmware-only.img"
+          pack=()
+          flags=()
+          if [[ "$TRACE" == 1 ]]; then
+            pack=(python3 ../device/porting/macos27/ram_firmware.py --trace-pack ../uefi-dagu --)
+            flags+=(--trace)
+          fi
+          "${pack[@]}" python3 ./unixnu bootimg -D ../device --config ../device/unixnu.gha.toml --os macos-27 \
+            --ramdisk none --output "$RUNNER_TEMP/boot.img"
+          python3 ../device/porting/macos27/ram_firmware.py "${flags[@]}" --boot "$RUNNER_TEMP/boot.img"
+          git -C ../uefi-dagu diff --exit-code -- BootShim Platforms/Xiaomi/daguPkg Silicon
           cat "$RUNNER_TEMP/boot.json"
           echo "UEFI packing only. No macOS payload or hardware test." >> "$GITHUB_STEP_SUMMARY"
       - name: Compile the board ADT and round-trip a 224 MiB test FAT through the real boot packer
@@ -87,3 +110,33 @@ jobs:
         run: |
           python3 porting/macos27/check_handoff.py --transport-test
           echo "Synthetic FAT and real ADT. No macOS kernel or hardware test." >> "$GITHUB_STEP_SUMMARY"
+      - name: Encrypt only the validated Android v1 container for this recipient
+        id: seal
+        if: >-
+          success() && github.event_name == 'push' && github.run_attempt == 1 &&
+          github.repository == 'wenzhifu21-hub/dagu-macos27-port' &&
+          github.ref == 'refs/heads/codex/dagu-26c5035r' &&
+          env.TRACE == '1' && runner.os == 'Linux' &&
+          contains(github.event.head_commit.message, '[firmware only]') &&
+          contains(github.event.head_commit.message, '[sealed boot]')
+        run: |
+          set -euo pipefail
+          umask 077
+          cd "$RUNNER_TEMP"
+          pem="$GITHUB_WORKSPACE/device/porting/macos27/boot-recipient.pem"
+          test "$(shasum -a 256 "$pem" | cut -d' ' -f1)" = 3aef5b9470f65be135c3e852e77395d98e4b75fcb9c861efd1f5f9315a78f88b
+          test -f boot.img && test ! -L boot.img && test ! -e boot.img.cms
+          openssl cms -encrypt -binary -in boot.img -out boot.img.cms -outform DER \
+            -aes-256-gcm -recip "$pem" -keyopt rsa_padding_mode:oaep \
+            -keyopt rsa_oaep_md:sha256 -keyopt rsa_mgf1_md:sha256
+          test -s boot.img.cms
+          shasum -a 256 boot.img boot.img.cms
+      - name: Retain the encrypted boot container for one day
+        if: success() && steps.seal.outcome == 'success'
+        uses: actions/upload-artifact@v4
+        with:
+          name: dagu-sealed-boot-${{ github.run_id }}
+          path: ${{ runner.temp }}/boot.img.cms
+          compression-level: 0
+          retention-days: 1
+          if-no-files-found: error

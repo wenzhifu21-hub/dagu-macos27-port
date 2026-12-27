@@ -176,7 +176,7 @@ def publish(dest, data, digest):
             os.link(staged, dest)  # POSIX rename would overwrite another process's output.
 
 
-def receive(archive, archive_sha256, sealed_sha256, boot_sha256, key, output):
+def receive(archive, archive_sha256, sealed_sha256, boot_sha256, key, output, *, trace_firmware=False):
     for expected in (archive_sha256, sealed_sha256, boot_sha256):
         require(re.fullmatch('[0-9a-fA-F]{64}', expected), 'provide three independent SHA-256 digests')
     dest = new_output(output)
@@ -188,7 +188,17 @@ def receive(archive, archive_sha256, sealed_sha256, boot_sha256, key, output):
     plain = decrypt(sealed, key)
     del sealed
     check_digest(plain, boot_sha256, 'plaintext boot')
-    boot.ramdisk(plain)  # Includes Android v1 layout, magic, addresses, padding and mkbootimg ID.
+    if trace_firmware:
+        from ram_firmware import check_boot
+        from experiments.pair_trace_boot import _content_id
+        check_boot(plain, require_trace=True)
+        size, = struct.unpack_from('<I', plain, 8)
+        require(len(plain) == boot.PAGE + size + (-size % boot.PAGE) and
+                not any(plain[boot.PAGE+size:]) and not any(plain[16:32]) and
+                plain[576:608] == _content_id(plain[boot.PAGE:boot.PAGE+size], b''),
+                'expected a firmware-only trace boot.img')
+    else:
+        boot.ramdisk(plain)  # Android v1 layout, magic, addresses, padding and mkbootimg ID.
     publish(dest, plain, boot_sha256)
     return dict(boot_sha256=boot_sha256.lower(), boot_bytes=len(plain), sealed_sha256=sealed_sha256.lower(),
                 archive_sha256=archive_sha256.lower(), recipient_sha256=CERTIFICATE_SHA256,
@@ -203,6 +213,7 @@ def main():
     parser.add_argument('--boot-sha256', required=True, help='plaintext boot.img digest from the same build')
     parser.add_argument('--key', required=True, type=Path, help='local recipient private key file')
     parser.add_argument('--output', required=True, type=Path, help='new local boot.img file')
+    parser.add_argument('--trace-firmware', action='store_true', help='expect the firmware-only trace boot.img')
     args = parser.parse_args()
     try:
         result = receive(**vars(args))

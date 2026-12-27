@@ -141,7 +141,7 @@ class FirmwareTests(unittest.TestCase):
         (tmp / ram.PKG / 'Driver').mkdir(parents=True)
         package = tmp.parent / PACKAGE
         original = {}
-        for rel in (*ram.FILTERS, ram.CONFIG, ram.PKG+'dagu.dsc', ram.SIL+'SiliciumPkg.dsc.inc'):
+        for rel in (*ram.FILTERS, ram.CONFIG, ram.PKG+'dagu.dsc', ram.SIL+'SiliciumPkg.dsc.inc', ram.SIL+'Sec/Sec.c'):
             target = tmp / rel
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(source / rel, target)
@@ -189,6 +189,14 @@ class FirmwareTests(unittest.TestCase):
                            env=dict(os.environ, UNIXNU_UEFI=str(tmp)), stdout=subprocess.PIPE)
             check_driver()
         self.assertFalse(staged_dir.exists())
+        with self.assertRaisesRegex(RuntimeError, 'trace compiler'):
+            with ram.staged(tmp, trace=True):
+                self.assertIn(b'DaguTraceStage (10U', (tmp / ram.PKG / ram.RAM_C).read_bytes())
+                self.assertIn(b'DaguTraceStage (2U', (tmp / ram.SIL / 'Sec/Sec.c').read_bytes())
+                order = (tmp / ram.PKG / 'Include/APRIORI.inc').read_bytes()
+                self.assertLess(order.index(b'UniXNURamDiskDxe.inf'), order.index(b'ScmDxeLA.inf'))
+                raise RuntimeError('trace compiler')
+        self.assertFalse(staged_dir.exists())
         for file, old in original.items():
             self.assertEqual(old, file.read_bytes())
         staged_dir.mkdir()
@@ -213,6 +221,8 @@ class FirmwareTests(unittest.TestCase):
         struct.pack_into('<I', head, 8, len(data))
         struct.pack_into('<II', head, 36, 4096, 1)
         self.assertEqual(ram.check_boot(head+data), ram.check_fd(fd))
+        with self.assertRaisesRegex(ValueError, 'diagnostic shim'):
+            ram.check_boot(head+data, require_trace=True)
         with self.assertRaisesRegex(ValueError, 'DTB'):
             ram.check_boot(head + data[:-4] + b'xxxx')
         with self.assertRaisesRegex(ValueError, 'transport'):

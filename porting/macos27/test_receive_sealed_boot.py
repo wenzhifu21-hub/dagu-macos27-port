@@ -110,6 +110,15 @@ class ReceiveTests(unittest.TestCase):
             receiver.receive(**{**args, 'boot_sha256': '0'*64})
         self.assert_unpublished()
 
+    def test_trace_requires_pinned_firmware_and_no_ramdisk(self):
+        args = self.inputs()
+        with self.assertRaises(ValueError):
+            receiver.receive(**args, trace_firmware=True)
+        with patch('ram_firmware.check_boot') as check, self.assertRaisesRegex(ValueError, 'firmware-only'):
+            receiver.receive(**args, trace_firmware=True)
+        check.assert_called_once_with(self.plain, require_trace=True)
+        self.assert_unpublished()
+
     def test_wrong_certificate_and_key(self):
         args = self.inputs()
         with patch.object(receiver, 'CERTIFICATE_SHA256', '0'*64), \

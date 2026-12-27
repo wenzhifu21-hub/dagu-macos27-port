@@ -104,7 +104,7 @@ def update(name, data):
 
 
 @contextmanager
-def staged(root):
+def staged(root, *, trace=False):
     root = root.resolve(strict=True)
     dsc = (root / (SIL + 'SiliciumPkg.dsc.inc')).read_text(encoding='utf-8')
     require(re.findall(r'^\s*\w+\.PcdEmuVariableNvModeEnable\s*\|\s*(\w+)', dsc, re.M) == ['TRUE'],
@@ -123,6 +123,18 @@ def staged(root):
     require(re.findall(rb'^\s*([^;\s]+\.c)\s*$', inf, re.M) == [b'UniXNURamDiskDxe.c']
             and NEEDED['UniXNURamDiskDxe'].encode() in inf, 'unexpected RAM driver INF')
     driver = fix_chunk_cache((package / RAM_C).read_bytes())
+    if trace:
+        from experiments.early_blockio import stage_apriori
+        from experiments.stage_trace import trace_ram, trace_sec
+        driver = trace_ram(driver)
+        apriori = root / PKG / 'Include/APRIORI.inc'
+        before, filtered = plan[apriori]
+        plan[apriori] = before, stage_apriori(filtered)
+        sec = root / SIL / 'Sec/Sec.c'
+        require(sec.resolve(strict=True) == sec and sec.is_file() and sec.stat().st_nlink == 1,
+                'expected regular SEC source')
+        original = sec.read_bytes()
+        plan[sec] = original, trace_sec(original)
     target = root / (PKG + RAM_DRIVER)
     require(target.parent.resolve(strict=True) == target.parent and not target.exists(),
             'expected a new RAM driver directory')
@@ -176,7 +188,7 @@ def check_volume(data):
     return len(names)
 
 
-def check_fd(fd):
+def check_fd(fd, *, trace=False):
     require(len(fd) == FD_SIZE, 'unexpected dagu FD size')
     # The same codec GUID can also occur in SEC. Only decode GUID-defined sections.
     sections = []
@@ -191,29 +203,59 @@ def check_fd(fd):
             sections.append(fd[start+off:start+size])
     require(len(sections) == 1, 'expected one LZMA-guided FVMAIN')
     decoder = lzma.LZMADecompressor(format=lzma.FORMAT_ALONE, memlimit=128 << 20)
-    raw = decoder.decompress(sections[0], max_length=32 << 20)
+    try:
+        raw = decoder.decompress(sections[0], max_length=32 << 20)
+    except lzma.LZMAError as error:
+        raise ValueError('bad LZMA firmware volume') from error
     require(decoder.eof and len(raw) < 32 << 20, 'incomplete or oversized FVMAIN')
     count = check_volume(raw)
+    if trace:
+        from experiments.early_blockio import verify_apriori
+        verify_apriori(raw)
+        print('PASS APRIORI: PCD before RAM before Scm and Tz', file=sys.stderr)
     digest = hashlib.sha256(fd).hexdigest()
     print(f'PASS RAM firmware: {count} files, {len(NEEDED)} required, {len(BLOCKED)} excluded, FD {digest}',
           file=sys.stderr)
     return digest
 
 
-def check_boot(data):
+TRACE_SHIM_SHA256 = '340de4053687738ba4b99c0ee5cfd44d19738915cd88e5dea96de5df4bd3c830'
+
+
+def check_boot(data, *, require_trace=False):
     require(data[:8] == b'ANDROID!' and struct.unpack_from('<II', data, 36) == (4096, 1), 'expected boot v1')
     n, = struct.unpack_from('<I', data, 8)
     require(0 < n <= 8 << 20 and len(data) >= 4096+n, 'bad firmware transport')
     decoder = zlib.decompressobj(31)
-    image = decoder.decompress(data[4096:4096+n], FD_SIZE + 1048576)
+    try:
+        image = decoder.decompress(data[4096:4096+n], FD_SIZE + 1048576)
+    except zlib.error as error:
+        raise ValueError('bad gzip firmware transport') from error
     require(decoder.eof and FD_SIZE < len(image) < FD_SIZE + 1048576 and
             decoder.unused_data[:4] == b'\xd0\x0d\xfe\xed', 'bad BootShim, FD or DTB transport')
-    require(len(image) == FD_SIZE + 112 and image[56:60] == b'ARM\x64' and
+    trace = len(image) == FD_SIZE + 224 and hashlib.sha256(image[:224]).hexdigest() == TRACE_SHIM_SHA256
+    require(trace or not require_trace, 'expected pinned diagnostic shim')
+    require((trace or len(image) == FD_SIZE + 112) and image[56:60] == b'ARM\x64' and
             struct.unpack_from('<QQ', image, 8) == (0x9FC00000, len(image)), 'wrong dagu ARM64 image header')
     dtb = decoder.unused_data
     require(len(dtb) >= 40 and struct.unpack_from('>I', dtb, 4)[0] == len(dtb) and
             hashlib.sha256(dtb).hexdigest() == DTB_SHA256, 'wrong or concatenated dagu DTB')
-    return check_fd(image[-FD_SIZE:])
+    return check_fd(image[-FD_SIZE:], trace=trace)
+
+
+@contextmanager
+def staged_shim(root):
+    from experiments.trace_shim import trace_shim
+    path = root.resolve(strict=True) / 'BootShim/BootShim.S'
+    require(path.resolve(strict=True) == path and path.is_file() and path.stat().st_nlink == 1,
+            'expected regular BootShim source')
+    original = path.read_bytes()
+    marked = trace_shim(original)
+    try:
+        path.write_bytes(marked)
+        yield
+    finally:
+        path.write_bytes(original)
 
 
 def main():
@@ -222,20 +264,26 @@ def main():
     group.add_argument('--build', type=Path, help='disposable uefi-dagu checkout')
     group.add_argument('--boot', type=Path)
     group.add_argument('--fd', type=Path)
+    group.add_argument('--trace-pack', type=Path, help='stage diagnostic BootShim for the bootimg command')
+    p.add_argument('--trace', action='store_true', help='enable or require the diagnostic profile')
     args, command = p.parse_known_args()
-    if args.build:
+    if args.trace_pack:
+        require(command[:1] == ['--'] and len(command) > 1, 'supply bootimg command after --')
+        with staged_shim(args.trace_pack):
+            subprocess.run(command[1:], check=True)
+    elif args.build:
         require(command[:1] == ['--'] and len(command) > 1, 'supply the firmware build after --')
         env = dict(os.environ, UNIXNU_FIRMWARE_DEFINES='DAGU_RAM_FIRMWARE=1')
-        with staged(args.build):
+        with staged(args.build, trace=args.trace):
             subprocess.run(command[1:], env=env, check=True)
-        check_fd((args.build / 'Build/daguPkg/RELEASE_CLANGPDB/FV/SILICIUM_UEFI.fd').read_bytes())
+        check_fd((args.build / 'Build/daguPkg/RELEASE_CLANGPDB/FV/SILICIUM_UEFI.fd').read_bytes(), trace=args.trace)
     else:
         require(not command, 'unexpected arguments')
         from windows_boot import read_file
         if args.fd:
-            check_fd(read_file(args.fd, FD_SIZE))
+            check_fd(read_file(args.fd, FD_SIZE), trace=args.trace)
         else:
-            check_boot(read_file(args.boot, 192 << 20))
+            check_boot(read_file(args.boot, 192 << 20), require_trace=args.trace)
 
 
 if __name__ == '__main__':
