@@ -196,6 +196,10 @@ title = "UniXNU - dagu macOS 27.3 (26C5035r, experimental)"
 size_mib = 224
 kernel_args = [
   "-v", "msgbuf=1048576", "smp=1", "armcpu-spi-ipi=1", "armcpu-self-ipi=1", "armcpu-edge=1",
+  # The 4K-page TTBR0 patch enables 39-bit (512 GiB) user addresses.
+  "arm64_maxoffset=0x7ffe000000",
+  # Use the configured window. Keep firmware-reserved holes out of the allocator.
+  "window-auto=0", "memory-outside=0",
   "syshook=0", "vc-text=1", "timebase-hz=24000000", "timebase-user=1", "apfs-boot-shim=1",
   "offline-mobile-graphics-load=1", "offline-legacy-register=1", "offline-legacy-phase=4",
   "offline-legacy-gop=1", "offline-legacy-unit-scale=2", "offline-legacy-pm=1",
@@ -216,7 +220,7 @@ macos_identity = true
 packed_data_ramdisk = true
 loader_inputs = true
 owned_memory_excluded_ranges = 64
-owned_memory_outside_ranges = 64
+owned_memory_floor = 0xc0000000
 root_match_volume_uuid = "84581E99-85BE-4957-AC53-2947E887B3E4"
 
 [os_overrides."macos-27.3-26C5035r".payload.runtime]

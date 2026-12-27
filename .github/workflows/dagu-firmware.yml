@@ -34,7 +34,7 @@ jobs:
       - name: Install matching EDK II tools
         run: |
           sudo apt-get update -q
-          sudo apt-get install -y --no-install-recommends llvm-18 clang-18 lld-18 uuid-dev nasm acpica-tools
+          sudo apt-get install -y --no-install-recommends llvm-18 clang-18 lld-18 uuid-dev nasm acpica-tools device-tree-compiler mtools
           echo /usr/lib/llvm-18/bin >> "$GITHUB_PATH"
       - name: Build dagu firmware
         working-directory: UniXNU
@@ -51,3 +51,8 @@ jobs:
             --ramdisk none --output "$RUNNER_TEMP/firmware-only.img"
           cat "$RUNNER_TEMP/boot.json"
           echo "UEFI packing only. No macOS payload or hardware test." >> "$GITHUB_STEP_SUMMARY"
+      - name: Compile the board ADT and round-trip a 224 MiB test FAT through the real boot packer
+        working-directory: device
+        run: |
+          python3 porting/macos27/check_handoff.py --transport-test
+          echo "Synthetic FAT and real ADT. No macOS kernel or hardware test." >> "$GITHUB_STEP_SUMMARY"
