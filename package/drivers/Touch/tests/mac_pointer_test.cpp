@@ -4,6 +4,7 @@
 //   -Ipackage/soc/Qcom -Ipackage/soc/Qcom/geni package/drivers/Touch/tests/mac_pointer_test.cpp -o /tmp/dagu-pointer
 #include "../DaguMacPointer.h"
 #include "../DaguTouchRelease.h"
+#include "../../Buttons/DaguMacButtons.h"
 #if __STDC_HOSTED__
 #include <stdio.h>
 #define CHECK(x) do { if (!(x)) { printf("FAIL line %d: %s\n", __LINE__, #x); return 1; } } while (0)
@@ -28,6 +29,102 @@ static INT32 cancel()
 {
     return ++attempts <= failures ? -1 : 0;
 }
+
+namespace keys {
+static UINT32 events[32];
+static unsigned count;
+static UINT32 failCommand;
+static INT32 send(UINT32 command)
+{
+    if (count < 32) events[count] = command;
+    ++count;
+    if (command != failCommand) return 0;
+    failCommand = ~0u;
+    return -1;
+}
+
+static int test()
+{
+    const UINT32 up = DAGU_BTN_VOLUME_UP, down = DAGU_BTN_VOLUME_DOWN;
+    const UINT32 both = up | down, power = DAGU_BTN_POWER;
+    static_assert(DAGU_BUTTONS_POLL_MS == 10u, "timing checks use 10 ms samples");
+    DaguMacButtons buttons;
+    auto poll = [&](UINT32 mask, unsigned samples = 1) {
+        while (samples--) buttons.sample(mask, send);
+    };
+    count = 0;
+    failCommand = ~0u;
+    poll(0, 200);
+    poll(up, 9);
+    poll(both, 21);
+    poll(down, 5);
+    poll(0, 15);
+    CHECK(!count);  // no volume panel, no shortcut before both keys lift
+    poll(0);
+    CHECK(count == 1 && events[0] == DAGU_A11Y_DOWN);
+    poll(0, 9);
+    CHECK(count == 1);
+    failCommand = DAGU_A11Y_UP;
+    poll(0, 50);
+    CHECK(count == 3 && events[1] == DAGU_A11Y_UP && events[2] == DAGU_A11Y_UP);
+
+    UINT8 report[9];
+    CHECK(dagu_mac_shortcut_report(events[0], report));
+    CHECK(report[0] == 1 && report[1] == 0x0c && !report[2] && report[3] == 0x3e);
+    for (unsigned i = 4; i < 9; ++i) CHECK(!report[i]);
+    CHECK(dagu_mac_shortcut_report(events[1], report) && report[0] == 1);
+    for (unsigned i = 1; i < 9; ++i) CHECK(!report[i]);
+    CHECK(!dagu_mac_shortcut_report(power, report));
+    CHECK(!dagu_mac_shortcut_report(up | DAGU_A11Y_DOWN, report));
+
+    count = 0;
+    poll(down, 4);
+    poll(0);
+    CHECK(count == 2 && events[0] == down && !events[1]);  // quick tap
+    poll(up, 15);
+    CHECK(count == 2);
+    poll(up, 20);
+    CHECK(count == 3 && events[2] == up);
+    poll(both);
+    CHECK(count == 4 && !events[3]);  // release a volume key already reported
+    poll(0, 35);
+    CHECK(count == 6 && events[4] == DAGU_A11Y_DOWN && events[5] == DAGU_A11Y_UP);
+
+    count = 0;
+    poll(power | both);
+    poll(both);
+    poll(0, 40);
+    CHECK(count == 3 && events[0] == (power | both) && events[1] == both && !events[2]);
+    poll(both);
+    poll(0, 5);
+    poll(power);
+    poll(0, 40);
+    CHECK(count == 5 && events[3] == power && !events[4]);
+
+    count = 0;
+    poll(both);
+    CHECK(buttons.cancel(send));
+    poll(0, 70);
+    CHECK(!count);  // an all-clear caused by a failed PMIC read cannot trigger F5
+    poll(both);
+    poll(0, 16);
+    CHECK(buttons.cancel(send));
+    CHECK(count == 2 && events[0] == DAGU_A11Y_DOWN && events[1] == DAGU_A11Y_UP);
+    failCommand = DAGU_A11Y_DOWN;
+    poll(both);
+    poll(0, 60);
+    CHECK(count == 3 && events[2] == DAGU_A11Y_DOWN);  // no stale retry after a failed press
+    failCommand = up;
+    poll(up, 60);
+    poll(0, 20);
+    CHECK(count == 4 && events[3] == up);
+    poll(down, 60);
+    failCommand = 0;
+    poll(0, 20);
+    CHECK(count == 7 && events[4] == down && !events[5] && !events[6]);
+    return 0;
+}
+}  // namespace keys
 
 static int releaseTest()
 {
@@ -106,6 +203,7 @@ static int wheelOverOneSecond(unsigned samples)
 
 int main()
 {
+    CHECK(keys::test() == 0);
     CHECK(releaseTest() == 0);
     static_assert(DAGU_TOUCH_MAX_X == 12800 && DAGU_TOUCH_MAX_Y == 20480, "portrait 1600x2560");
     DaguMacPointerState state = {};
@@ -208,7 +306,7 @@ int main()
     CHECK(!s.length && !s.next.scrolling);
     CHECK(wheelOverOneSecond(60) == -10 && wheelOverOneSecond(120) == -10);
 #if __STDC_HOSTED__
-    puts("PASS: dagu macOS absolute pointer, silent IRQ release retry, cancellation and optional two-finger wheel");
+    puts("PASS: dagu macOS pointer, silent IRQ release retry, optional wheel and volume chord for Accessibility Shortcuts");
 #endif
     return 0;
 }

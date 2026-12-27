@@ -1,15 +1,14 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
-// Boot-arg gate for the dagu touch screen (Xiaomi Pad 6, SM8250-AC, iPadOS 17.7.11-21H461).
+// Boot-arg gate for the dagu touch screen (Xiaomi Pad 5 Pro 12.4, SM8250-AC).
 //
 // `dagu-touch=1` selects the whole stack, in this order:
-//   1. com.apple.iokit.IOHIDFamily and com.apple.iokit.IOHIDEventDriver are loaded (the event driver is what
-//      turns the digitizer's reports into IOKit events; the family alone leaves the device unmatched);
+//   1. IOHIDFamily is loaded. iPadOS additionally loads IOHIDEventDriver as a separate kext.
 //   2. DaguHidInput's metaclasses are registered between preModLoad and postModLoad, exactly like the display and
 //      backlight classes, so no module initializer registers them before IOHIDFamily exists;
 //   3. the runtime thread (DaguTouchRuntime.cpp) takes the SPI engine and polls the controller;
 //   4. the first IOHIDResource is found (IOHIDDevice's provider family) and the touch-only digitizer is created
 //      as its child and started;
-//   5. a 2 ms guard thread publishes the digitizer usage pair on the matched event driver and interface until
+//   5. on iPadOS, a 2 ms guard thread publishes the digitizer usage pair on the matched event driver and interface until
 //      it is there (at most 180 s, then the thread exits).
 //
 // The controller is brought up before the HID side waits for anything: the 5 s IOHIDResource wait must not

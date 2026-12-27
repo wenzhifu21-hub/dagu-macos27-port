@@ -34,6 +34,10 @@
 #include "types.h"
 #include "debug/DebugUtil.h"
 #include "DaguButtonsCore.h"
+#if defined(DAGU_MACOS_BUTTONS)
+#include <pexpert/pexpert.h>
+#include "DaguMacButtons.h"
+#endif
 // package/_Qcom/spmi: the one shared SPMI v5 arbiter bus (mapping, transaction lock, PPID->APID search, byte read).
 #include "soc/Qcom/spmi/DaguSpmiV5.h"
 
@@ -73,9 +77,8 @@ VOID fail(UINT32 stage, INT32 error)
               stage, error, (UINT32)gButtonStats[3], gButtonStats[4], gButtonStats[1], gButtonStats[2]);
 }
 
-/* Tell the HID device what is held. Only the Consumer bits of Report ID 2 travel; a nullptr sink means the
- * digitizer was not linked in, which is not an error. Call with `mask` already debounced. */
-VOID publish(UINT32 mask)
+/* Consumer mask or one fixed macOS keyboard shortcut command. No HID device in Stage A. */
+INT32 publish(UINT32 mask)
 {
     /* With the digitizer absent there is nowhere to send the keys, but the decode still has to be visible: this
      * is the only evidence a board bring-up has that the register path works. -101 is kIOReturnNotAttached, in
@@ -85,6 +88,11 @@ VOID publish(UINT32 mask)
     /* Press/release detail is DEBUG; a delivery failure is the only thing worth a WARN. */
     if (result != 0) {
         LOG_WARN(TAG_CORE, CORE_BTN, "mask=0x%x hid rc=%d\n", mask, result);
+#if defined(DAGU_MACOS_BUTTONS)
+    } else if (mask == DAGU_A11Y_DOWN || mask == DAGU_A11Y_UP) {
+        LOG_INFO(TAG_CORE, CORE_BTN, "Accessibility Shortcuts Option-Command-F5 %s\n",
+                 mask == DAGU_A11Y_DOWN ? "down" : "up");
+#endif
     } else {
         LOG_DEBUG(TAG_CORE, CORE_BTN, "mask=0x%x (%s%s%s) changed=%d hid rc=%d\n", mask,
                   (mask & DAGU_BTN_POWER) != 0u ? "power " : "",
@@ -92,6 +100,7 @@ VOID publish(UINT32 mask)
                   (mask & DAGU_BTN_VOLUME_DOWN) != 0u ? "vol- " : "",
                   gButtonStats[5], result);
     }
+    return result;
 }
 
 VOID run(VOID *, wait_result_t)
@@ -188,6 +197,12 @@ VOID run(VOID *, wait_result_t)
     struct DaguButtonsDebounce debounce;
     dagu_buttons_debounce_init(&debounce);
     UINT32 errors = 0;
+#if defined(DAGU_MACOS_BUTTONS)
+    DaguMacButtons buttons;
+    UINT32 arg = 0;
+    const bool shortcut = !PE_parse_boot_argn("dagu-a11y-keys", &arg, sizeof arg) || arg == 1u;
+    LOG_INFO(TAG_CORE, CORE_BTN, "volume chord Accessibility Shortcuts=%u\n", (UINT32)shortcut);
+#endif
 
     LOG_INFO(TAG_CORE, CORE_BTN, "SPMI buttons ready: arbiter=0x%08x pon_apid=%d gpio6_apid=%d poll=%u ms\n",
              version, ponApid, gpioApid, DAGU_BUTTONS_POLL_MS);
@@ -205,11 +220,20 @@ VOID run(VOID *, wait_result_t)
                 LOG_DEBUG(TAG_CORE, CORE_BTN, "read failed rc=%d errors=%u\n", result, errors);
                 continue;
             }
-            /* Never leave a held key on a dead bus. publish() is reached even when no key is held, so the HID
-            * side sees an explicit all-clear once instead of keeping the last report it was given. */
+            /* A synthetic release on bus failure must never trigger an accessibility action. */
             debounce.stable = 0u;
             debounce.candidate = 0u;
-            publish(0u);
+#if defined(DAGU_MACOS_BUTTONS)
+            if (shortcut) {
+                for (UINT32 attempt = 0; attempt < 3u; ++attempt) {
+                    if (buttons.cancel(publish)) break;
+                    IOSleep(DAGU_BUTTONS_POLL_MS);
+                }
+            } else
+#endif
+            {
+                publish(0u);
+            }
             LOG_ERROR(TAG_CORE, CORE_BTN, "bus dead after %u read errors (rc=%d); producer stopped\n",
                       errors, result);
             fail(5, result);
@@ -218,13 +242,17 @@ VOID run(VOID *, wait_result_t)
         errors = 0;
 
         const UINT32 mask = dagu_buttons_decode(ponStatus, gpioStatus);
-        if (!dagu_buttons_step(&debounce, mask)) continue;
-        if (gButtonStats[5] < 2) {
+        const bool changed = dagu_buttons_step(&debounce, mask) != 0;
+        if (changed && gButtonStats[5] < 2) {
             LOG_VERBOSE(TAG_CORE, CORE_BTN, "raw pon=0x%02x gpio6=0x%02x -> mask=0x%x\n", ponStatus,
                         gpioStatus, debounce.stable);
         }
-        publish(debounce.stable);
-        gButtonStats[5] = gButtonStats[5] + 1;
+#if defined(DAGU_MACOS_BUTTONS)
+        if (shortcut) buttons.sample(debounce.stable, publish);
+        else
+#endif
+        if (changed) publish(debounce.stable);
+        if (changed) gButtonStats[5] = gButtonStats[5] + 1;
     }
 }
 

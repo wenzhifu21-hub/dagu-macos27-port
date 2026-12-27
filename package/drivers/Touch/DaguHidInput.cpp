@@ -27,6 +27,7 @@
 #if defined(DAGU_MACOS27_HID)
 #include <pexpert/pexpert.h>
 #include "DaguMacPointer.h"
+#include "DaguMacButtons.h"
 #endif
 #include "DaguButtonsCore.h"
 #include "Display/DaguHidStage.h"
@@ -376,21 +377,20 @@ private:
         return (INT32)inputLoop->runAction(&DaguHidInput::releaseAction, this);
     }
 
-    /* The button driver's thread (DaguButtonsRuntime.cpp) calls buttonSend on every change of the pressed set.
-     * Report ID 2's Consumer collection is the descriptor's second collection; its four one-bit fields make the
-     * whole payload one byte, so the report is { report id, bits } and nothing else. */
+    /* Keep the full command through both sides of the work-loop gate. The macOS-only shortcut
+     * commands live outside the ordinary Consumer bits, which are masked only when packing Report 2. */
     static IOReturn buttonAction(OSObject *owner, VOID *arg0, VOID *, VOID *, VOID *)
     {
         DaguHidInput *self = OSDynamicCast(DaguHidInput, owner);
         if (self == nullptr) return kIOReturnBadArgument;
-        return (IOReturn)self->buttonSendLocked((UINT32)(UINTPTR)arg0 & DAGU_BTN_MASK);
+        return (IOReturn)self->buttonSendLocked((UINT32)(UINTPTR)arg0);
     }
 
     INT32 buttonSend(UINT32 mask)
     {
         if (inputLoop == nullptr) return kIOReturnNotReady;
         return (INT32)inputLoop->runAction(&DaguHidInput::buttonAction, this,
-                                           reinterpret_cast<VOID *>((UINTPTR)(mask & DAGU_BTN_MASK)));
+                                           reinterpret_cast<VOID *>((UINTPTR)mask));
     }
 
     /* Runs on inputLoop's gate, like touchSendLocked(). A report with no event driver behind it would sit in the
@@ -399,8 +399,19 @@ private:
     {
         if (!readyForReports()) return kIOReturnNotReady;
         UINT8 report[2] = { (UINT8)kConsumerReportId, (UINT8)(mask & DAGU_BTN_MASK) };
+        const UINT8 *bytes = report;
+        UINT32 length = sizeof report;
+#if defined(DAGU_MACOS27_HID)
+        UINT8 keyboard[9];
+        if (dagu_mac_shortcut_report(mask, keyboard)) {
+            bytes = keyboard;
+            length = sizeof keyboard;
+        } else if (mask & ~DAGU_BTN_MASK) {
+            return kIOReturnBadArgument;
+        }
+#endif
         IOBufferMemoryDescriptor *buffer =
-            IOBufferMemoryDescriptor::withBytes(report, sizeof report, kIODirectionNone);
+            IOBufferMemoryDescriptor::withBytes(bytes, length, kIODirectionNone);
         const IOReturn result = buffer ? submitReport(buffer) : kIOReturnNoMemory;
         OSSafeReleaseNULL(buffer);
         return (INT32)result;
@@ -476,6 +487,8 @@ public:
          * fingers are ever down together for UIKit (no pinch, no system gestures). */
         setProperty("DigitizerCollectionDispatch", true);
 #endif
+        // 26C5035r IOHIDDevice::start registers us unless RegisterService is explicitly false.
+        // Leave that property unset and avoid a duplicate registration/matching pass.
         if (!IOHIDDevice::start(provider)) return false;
         LOG_DEBUG(TAG_TOUCH, TOUCH_HID, "digitizer service started (report %u, %u fingers)\n", kReportId,
                   kFingers);
@@ -534,9 +547,8 @@ extern "C" IOService *dagu_hid_device(void)
     return gDevice;
 }
 
-/* The physical keys (DaguButtonsRuntime.cpp) reach the Consumer collection through here. Unlike the digitizer
- * there is no frame to translate: the caller has already decoded the PMIC registers into Report ID 2 bits, and
- * only the four Consumer bits of that report travel. */
+/* Physical keys use the Consumer collection. On macOS only, DaguMacButtons may instead select the fixed
+ * Accessibility Shortcuts keyboard report or its release. */
 extern "C" INT32 dagu_hid_button_send(UINT32 mask)
 {
     DaguHidInput *device = gDevice;
