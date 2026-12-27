@@ -54,6 +54,10 @@ python porting/macos27/verify_native_windows.py --kernel <kernel.macho> --kernel
 
 自动查找串口最多等待 300 秒。若同一标识出现多次、打开前端口变化或超时，主机终止此次服务。传输时标准错误流只记录目录和每个区段首次成功回应的时间、请求序号和累计进度。日志表示电脑已发送数据，不能证明平板已完成验签、挂载或桌面启动。
 
+主机发送握手后等待首个完整请求的总时限为 135 秒，分段到达不会重置期限。没有请求或只接到部分请求就断开会报错并关闭串口。后续请求允许系统长时间空闲。设备端按 dagu 国行设备树设置高速 USB PHY 的三个参数。如果四秒内没有任何控制器事件，先确认控制器已停机，再允许一次 PHY 重新初始化。
+
+检查启动运行包时，本机从每个可执行文件的主 CodeDirectory 读取 4 KiB 代码页摘要，逐页重算，再把全部 CDHash 与同次启动的 owner 模块逐一比对。此检查不替代 macOS 构建时对资源和特殊签名槽执行的 `codesign` 检查。
+
 - [临时固件构建器](ram_firmware.py) 从一次性 UEFI 工作区的优先调度表和固件清单移除 UFS、SD、USB 大容量存储、分区扫描、DaguLog、MassStorage 与 FFU 入口，关闭日志文件同步。保留模拟 EFI 变量、内存盘、DiskIo、FAT 和引导器。原版 DaguLog 的日志缓冲区默认配置为零，移除驱动还能避免额外磁盘探测。构建结束恢复原文件。读取成品时解开 BootShim、UEFI FD 和 LZMA 固件卷，核对文件 GUID。此检查无法证明小米 ABL、基带及其他闭源固件的全部行为。
 - [内核入口](../../package/drivers/UfsDisk/iokit/UfsBootstrap.cpp) 在原 UFS 初始化前选择专用 CDC。启动者需指定这个模式。读盘失败直接停止，禁止回退到 UFS。Windows 提供只读内容，内核按原有 VerifiedRoot 策略验签和逐块校验，三卷中 OS 最后发布。16 GiB 逻辑 Data 使用 512 MiB 易失写时复制预算，重启丢失，空间耗尽会出错。
 - [协议](../../package/drivers/Usb/DaguUsbRoot.h) 在 CDC-ACM 上独占连接。Windows 发一次 8 字节 `DAGUHI01`，平板按小端 `<8sIIQ>` 请求 `DAGURD01`、从 1 递增的序号、1 至 32 页、相对根盘的首个 4 KiB 页号。返回原 24 字节请求及完整数据。只允许单个未完成请求，没有任意路径、写入、控制台或重启命令。传输异常、掉线或错误帧会使会话失效。

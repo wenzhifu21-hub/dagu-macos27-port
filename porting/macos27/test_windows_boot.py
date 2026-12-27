@@ -325,23 +325,30 @@ class PairTests(unittest.TestCase):
         import runpy
         import check_final_kernel
         import macos27_runtime as runtime
-        import macos27_trust as trust
-        from test_trust import fixture
+        from test_trust import fixture, page_fixture
 
         hooks = runpy.run_path(str(Path(runtime.__file__).with_name('compose-hooks.py')))
-        code = struct.pack('<4I', 0xfeedfacf, 0x100000c, 2, 2) + bytes(16)
-        addon = hooks['write_addon']([dict(name=name, body=code, mode=0o755) for name in runtime.EXECUTABLES])
+        tools = [page_fixture(4100 + i) for i in range(len(runtime.EXECUTABLES))]
+        addon = hooks['write_addon']([dict(name=name, body=bytes(tool[0]), mode=0o755)
+                                      for name, tool in zip(sorted(runtime.EXECUTABLES), tools)])
         (self.folder / 'kernel.macho.adt').write_bytes(b'adt')
         (self.folder / 'kernel.macho.gpuaddon').write_bytes(addon)
         cache = self.folder / 'kernel.macho.trustcache'
-        cache.write_bytes(fixture())
+        bundle = fixture()
+        for i, digest in enumerate(sorted(tool[1] for tool in tools)):
+            start = len(bundle) - 24 * (len(tools) - i)
+            bundle[start:start+20] = bytes.fromhex(digest)
+        cache.write_bytes(bundle)
         handoff = SimpleNamespace(check_adt=lambda *args: None)
-        self.assertEqual(boot.check_runtime(self.folder, '-v', handoff, runtime, trust), 2)
+        self.assertEqual(boot.check_runtime(self.folder, '-v', handoff, runtime), 2)
         with self.assertRaisesRegex(ValueError, 'incomplete desktop'):
-            boot.check_runtime(self.folder, '-v dagu-metal=1', handoff, runtime, trust)
+            boot.check_runtime(self.folder, '-v dagu-metal=1', handoff, runtime)
+        cache.write_bytes(fixture())
+        with self.assertRaisesRegex(ValueError, 'owner trust'):
+            boot.check_runtime(self.folder, '-v', handoff, runtime)
         cache.write_bytes(fixture((1, 1, 1, 1)))
         with self.assertRaisesRegex(ValueError, 'owner CDHashes'):
-            boot.check_runtime(self.folder, '-v', handoff, runtime, trust)
+            boot.check_runtime(self.folder, '-v', handoff, runtime)
         for bad in (addon[:-1], changed(addon, 32, 1), changed(addon, 32, 0xffffffff)):
             with self.assertRaises(ValueError):
                 boot.check_addon_bounds(bad)

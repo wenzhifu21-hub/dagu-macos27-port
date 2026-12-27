@@ -1,11 +1,56 @@
 """Host-only trust bundle fixtures. No IPSW, signing keys or Apple tools required."""
+import hashlib
 from pathlib import Path
 import struct
 import sys
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'scripts/dagu'))
-from macos27_trust import validate_bundle
+from macos27_trust import validate_bundle, verify_code_pages, verify_owner_files
+
+
+def page_fixture(limit=5001):
+    slots = (limit + 4095) // 4096
+    cd = bytearray(96 + 32 * slots)
+    struct.pack_into('>9I4B', cd, 0, 0xfade0c02, len(cd), 0x20400, 2, 96, 88, 0, slots, limit, 32, 2, 0, 12)
+    cd[88:92] = b'test'
+    body = bytearray(limit)
+    struct.pack_into('<8I', body, 0, 0xfeedfacf, 0x0100000c, 2, 2, 1, 16, 0, 0)
+    struct.pack_into('<4I', body, 32, 0x1d, 16, limit, len(cd) + 20)
+    for page in range(slots):
+        cd[96 + 32*page:128 + 32*page] = hashlib.sha256(body[page*4096:(page+1)*4096]).digest()
+    return (body + struct.pack('>5I', 0xfade0cc0, 20+len(cd), 1, 0, 20) + cd,
+            hashlib.sha256(cd).hexdigest()[:40])
+
+
+class CodePageTests(unittest.TestCase):
+    def test_page_alignment_and_owner_identity(self):
+        for size in (4096, 4097, 5001, 8192):
+            body, owner = page_fixture(size)
+            self.assertEqual(verify_code_pages(body), owner)
+            files = [('helper', 0o755, body), ('metadata', 0o644, b'no signature')]
+            verify_owner_files(files, (owner,))
+            with self.assertRaisesRegex(ValueError, 'owner trust'):
+                verify_owner_files(files, ('01' * 20,))
+
+    def test_reject_corrupt_pages_even_with_matching_cdhash(self):
+        original, owner = page_fixture()
+        for at in (100, 4095, 4096, 5000):
+            body = original.copy()
+            body[at] ^= 1
+            with self.assertRaisesRegex(ValueError, 'page .* mismatch'):
+                verify_owner_files([('tool', 0o755, body)], (owner,))
+
+    def test_reject_malformed_signature(self):
+        body, _ = page_fixture()
+        for size in (0, 31, 47, 5001, len(body) - 1):
+            with self.assertRaises(ValueError):
+                verify_code_pages(body[:size])
+        for at in (0, 16, 20, 32, 36, 40, 44, 5001, 5009, 5017, 5021, 5025, 5037, 5053, 5057, 5060):
+            bad = body.copy()
+            bad[at] ^= 0xff
+            with self.subTest(at=at), self.assertRaises(ValueError):
+                verify_code_pages(bad)
 
 
 def fixture(counts=(2, 2, 2, 2)):

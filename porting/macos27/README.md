@@ -28,7 +28,7 @@
 - [Data](../../scripts/dagu/ramblock_cow.py) 保持 16 GiB 逻辑容量和原始种子身份。内存写时复制预算为 512 MiB，含索引，另有[单次请求暂存开销](../../package/drivers/UfsDisk/MACOS_DATA.md)。预算耗尽时返回错误。退出或重启丢失变更。内存压缩走 `vm_compressor=2`，保留种子里指向系统模板的 `/Library/Apple` 链接，可能限制软件包安装。未开启持久化和日志窗口。
 - [启动辅助程序](../../scripts/dagu/macos27_runtime.py) 诊断模式仅打包 `apfs_boot_util` 和 `unixnu-absentd`，用 Xcode 分别签名并检验。校验三份原始信任模块原样保留。关闭 iPadOS SysHook 注入，不预置用户、默认密码或自动登录。
 - [Wi-Fi](../../package/drivers/Wifi/macos27/README.md) 区分内核库、固件、客户端和用户服务。独立客户端包默认禁用，不进入首启包。不包含真实用户凭据。尚未完成联网、蓝牙、音频、相机、休眠和充电温控实测。
-
+- USB 临时启动先于 UFS 初始化返回。音频 ADSP 和传感器 SLPI 的现有固件读取器依赖本地 modem 分区，因而这两条路径当前不可用。[DSP 输入预检](experiments/DSP_INPUTS.md) 只核对已解包文件的结构和长度。[Wi-Fi 临时合并实验](experiments/WIFI_RUNTIME.md) 保留客户端禁用状态。两项实验均独立于首启包。
 - 电池和充电状态采用观测模式，充电电流写接口在此配置中关闭。RTC 和 TSENS0 CPU 温度采样已接入。测温只提供监测，不构成经过验证的热保护。休眠唤醒、动态调频与持续负载仍待实机验证。
 
 ## Windows 复验
@@ -42,6 +42,8 @@ python porting/macos27/verify_windows.py
 ```
 
 带 `--candidate <kernel.macho>` 会额外实测显示、HID 和 USB ABI，同时需要同级 `../uefi-dagu` 下的 dagu 和 pipa 设备树。仅对成对构建的只读诊断内核再传 `--final`，要求具体驱动、网络库、Data 内存写入标记、三组存储标识和 UFS 只读标记。Windows 上缺少 GNU Make 时会跳过 Make 选择测试，Xcode 签名测试仅在 macOS 执行。无任何设备操作。
+
+[内存选择测试](experiments/test_dagu_window.py) 用 DarwinBoot 的实际 C 函数和模拟 EFI 内存表核对 6 GiB 窗口、96 MiB 额外保留量和 64 个排除区间。实用入口为 `python porting/macos27/experiments/test_dagu_window.py`。当存在低地址空洞或固件分配失败时，若高区仍有可用内存，选择器可能越过 ADT 声明的末端。下限本身不限制末端。以设备的实际 EFI 表和最终选择为准。
 
 已生成的签名根盘可以在 Windows 重新验证。使用独立记录的内核公钥锚摘要，不能仅信任随镜像提供的摘要。新构建的根盘目录含公钥，不需要私钥。
 
@@ -58,6 +60,8 @@ python porting/macos27/verify_root.py <根盘文件> --public <owner-public.pem>
 3. 构建 UEFI。调用 `fetch-macos27-volumes.py --images <新目录>` 提取原盘。使用 `macos27_root.py --prepare --images <原盘目录> --workspace <新密钥目录> --output <新根盘目录>` 创建并验证全套策略。留存原始密钥目录，后续可用 `--assemble` 在 Windows 复验和重组，要求已有原盘与已签名策略。
 4. 将 `DAGU_ROOT_PUBLIC_PEM` 指向本次策略的 `build/verified-root-host/keys/owner-public.pem`。仅首次创建安装种子时使用 `build kernel payload --init-data`。随后沿用同一份 Data 和同一平台标识，核实 UUID 已编入内核。构建菜单、ADT、FAT 和 Android v1 容器，用 `check_handoff.py --boot <boot.img> --root-dir <根盘目录>` 对照同一构建树逐层回读。
 5. CI 使用一次性身份和密钥，完成后销毁。默认仅保留文本诊断。受限定的 `[sealed boot]` 可另存 1 天启动镜像密文，密钥和系统卷不会作为附件发布。任何下载的固件、系统卷、备份、密钥和镜像都不应提交。仅 Windows 环境无法直接复现需要 Xcode、APFS 和 macOS 系统工具的步骤。
+
+桌面构建默认选择 Apple Silicon 宿主。推送时同时指定 `[desktop]` 和 `[intel metal]` 可选 Intel Mac，使用 LLVM 20 和独立的着色器工具环境，仍然生成 arm64e 目标。[Intel 独立验证](https://github.com/wenzhifu21-hub/dagu-macos27-port/actions/runs/52108194393) 已通过 A650 插件编译、验签和运行包检查。使用 USB 内存启动路径还需 `[usb root]`。
 
 ## 桌面图形验证
 

@@ -185,7 +185,6 @@ def check_boot(ctx, boot, scratch, transport_only, root_dir):
     check_adt((scratch / 'kernel.macho.adt').read_bytes(), entry['args'].split())
     sys.path.insert(0, str(DEVICE / 'scripts/dagu'))
     import macos27_runtime
-    from macos27_trust import validate_bundle
     args = set(entry['args'].split())
     switches = {'dagu-gpu-start=1', 'dagu-metal=1', 'gpu-addon=1'}
     if os.getenv('DAGU_REQUIRE_USB_ROOT') == '1':
@@ -194,8 +193,8 @@ def check_boot(ctx, boot, scratch, transport_only, root_dir):
     if os.getenv('DAGU_METAL_TREE'):
         require(metal, 'missing desktop arguments')
     require(metal or args.isdisjoint(switches), 'incomplete desktop boot switches')
-    count = macos27_runtime.check_addon((scratch / 'kernel.macho.gpuaddon').read_bytes(), metal=metal)
-    validate_bundle((scratch / 'kernel.macho.trustcache').read_bytes(), count)
+    count = macos27_runtime.check_addon((scratch / 'kernel.macho.gpuaddon').read_bytes(), metal=metal,
+                                       trust_bundle=(scratch / 'kernel.macho.trustcache').read_bytes())
     print('PASS DarwinBoot trust cache layout and runtime file list, owner count:', count)
     seed = scratch / 'scratch-data.img'
     logical, _ = runpy.run_path(str(ctx.tree / 'drivers/DarwinBoot/Test/packed_ramdisk.py'))['regions'](seed.read_bytes())

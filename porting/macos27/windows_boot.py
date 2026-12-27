@@ -437,7 +437,7 @@ def check_addon_bounds(addon):
     require(cursor == length, 'unexpected addon trailing bytes')
 
 
-def check_runtime(scratch, line, handoff, runtime, trust):
+def check_runtime(scratch, line, handoff, runtime):
     args = line.split()
     handoff.check_adt(read_file(scratch / 'kernel.macho.adt', 16*MIB), args)
     if 'dagu-usb-root=1' in args:
@@ -453,10 +453,11 @@ def check_runtime(scratch, line, handoff, runtime, trust):
     addon = read_file(scratch / 'kernel.macho.gpuaddon', 64*MIB)
     check_addon_bounds(addon)
     try:
-        count = runtime.check_addon(addon, metal=metal)
+        count = runtime.check_addon(addon, metal=metal,
+                                    trust_bundle=read_file(scratch / 'kernel.macho.trustcache', 16*MIB))
     except SystemExit as error:
         raise ValueError(str(error)) from error
-    trust.validate_bundle(read_file(scratch / 'kernel.macho.trustcache', 16*MIB), count)
+    print(f'PASS: checked all signed code pages and {count} owner CDHashes')
     return count
 
 
@@ -465,7 +466,6 @@ def check_installation(scratch, root_dir, line):
     import check_final_kernel as final
     import macos27_root as root
     import macos27_runtime
-    import macos27_trust
     from unixnu.util import Error
 
     directory = Path(root_dir)
@@ -479,7 +479,7 @@ def check_installation(scratch, root_dir, line):
     # Keep stdout machine-readable. The shared validators print progress.
     with contextlib.redirect_stdout(sys.stderr):
         try:
-            count = check_runtime(scratch, line, handoff, macos27_runtime, macos27_trust)
+            count = check_runtime(scratch, line, handoff, macos27_runtime)
             image = final.Fileset(kernel)
             final.check(image, wifi=True, read_only=True)
             identity = check_seed(scratch / 'scratch-data.img', image, handoff.UNIXNU, handoff.runtime, root)

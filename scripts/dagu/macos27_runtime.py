@@ -10,7 +10,7 @@ import struct
 import tempfile
 
 from macos27_metal import METAL
-from macos27_trust import validate_bundle
+from macos27_trust import validate_bundle, verify_owner_files
 
 TRUST = ['StaticTrustCache', 'Cryptex1,SystemTrustCache', 'Cryptex1,AppTrustCache']
 EXECUTABLES = {'bootshim/apfs_boot_util', 'bin/unixnu-absentd'}
@@ -23,7 +23,7 @@ DESKTOP = {PUBLISH, PLUGIN+'Info.plist', PLUGIN+'Resources/gpu-build.json',
            PLUGIN+'MacOS/libvulkan_freedreno.dylib'}
 
 
-def check_addon(data, metal=False):
+def check_addon(data, metal=False, *, trust_bundle=None):
     hooks = runpy.run_path(str(Path(__file__).with_name('compose-hooks.py')))
     files = hooks['parse_addon'](data)
     hooks['validate_addon'](data, [dict(name=name, mode=mode, body=body) for name, mode, body in files])
@@ -52,6 +52,8 @@ def check_addon(data, metal=False):
         magic, cpu, sub, kind = struct.unpack_from('<4I', body)
         if (magic, cpu, sub & 255, kind) != (0xfeedfacf, 0x0100000c, 2, binaries[name]):
             raise ValueError('unexpected arm64e file type at ' + name)
+    if trust_bundle is not None:
+        verify_owner_files(files, validate_bundle(trust_bundle, len(binaries)))
     return len(binaries)
 
 
