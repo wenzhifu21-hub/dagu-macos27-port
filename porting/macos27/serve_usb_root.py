@@ -191,6 +191,8 @@ def exchange(channel, image, observe=None):
     channel.reset_input_buffer()
     channel.reset_output_buffer()
     require(channel.write(HELLO) == len(HELLO), 'incomplete handshake')
+    if observe:
+        print('USB host wrote the complete handshake. Waiting for the first read.', file=sys.stderr, flush=True)
     expected, requests, sent = 1, 0, 0
     next_progress = 256 * boot.MIB
     while (header := read_request(channel, first=requests == 0)) is not None:
@@ -198,6 +200,9 @@ def exchange(channel, image, observe=None):
         require(command == READ and sequence == expected, 'invalid read opcode or sequence')
         require(1 <= count <= MAX_PAGES and page + count <= ROOT_BYTES // PAGE,
                 'invalid read count or extent')
+        if observe and requests == 0:
+            print(f'USB first valid read: request {sequence}, page {page}, count {count}',
+                  file=sys.stderr, flush=True)
         start, size = page * PAGE, count * PAGE
         require(image.seek(start) == start, 'root seek failed')
         payload = image.read(size)

@@ -2,13 +2,14 @@
 
 目标机为 `dagu`、`22081281AC`、12 GB + 512 GB，目标系统为 `26C5035r`。代码维护在 [codex/dagu-26c5035r](https://github.com/wenzhifu21-hub/dagu-macos27-port/tree/codex/dagu-26c5035r)。本目录中的早期审计和单 APFS 方案仅供追溯。
 
-**尚无真机启动或桌面证据。请勿刷写。** 目标机保留 Android。优先验证[Windows 通过 USB 只读供盘](WINDOWS_USB.md)，当前没有空闲安装分区。[双系统与真机验收](NEXT_STEPS.md) 列出空间、备份、回退和测试条件。
+**首次临时引导回到了 Android，未见 macOS。请勿刷写。** [本机引导记录与诊断格说明](experiments/TRACE_BOOT.md)区分了引导器应答、固件执行和系统启动。目标机保留 Android。使用 [Windows 通过 USB 只读供盘](WINDOWS_USB.md)，当前没有空闲安装分区。[双系统与真机验收](NEXT_STEPS.md) 列出空间、备份、回退和测试条件。
 
 ## 各阶段的证据
 
 | 对象 | 已做的验证 | 尚不能据此认定的功能 |
 |---|---|---|
-| XNU 12377.121.6 | 干净源码逐个应用 193 个补丁。20 个板级模块，18 个 force-load 项 | 验证真机调度、功耗和应用兼容性仍需实测 |
+| [Intel Mac 完整构建](https://github.com/wenzhifu21-hub/dagu-macos27-port/actions/runs/52112436143/job/161140387834) | 34 套板级测试，Stage B、A650 运行包、RAM 固件、签名三卷与内核配对，Windows 本地 37 项验收及 4,263,936 块验证通过 | 首次临时启动未见 UEFI 或系统盘请求，未证实运行到 XNU |
+| XNU 12377.121.6 | 早期干净源码逐个应用 193 个补丁。现用配置已增至 194 个。20 个板级模块，18 个 force-load 项 | 验证真机调度、功耗和应用兼容性仍需实测 |
 | [macOS 宿主测试](https://github.com/wenzhifu21-hub/dagu-macos27-port/actions/runs/52083989940) | 34 套通过，包含 Wi-Fi 292 项 | 无线射频、音视频、传感器及其他硬件的实际运行情况 |
 | [三卷检查](https://github.com/wenzhifu21-hub/dagu-macos27-port/actions/runs/52079503913) | OS、SystemOS、App 三个原盘的大小、SHA-256、APFS 结构和卷 UUID 匹配 | 系统已挂载、launchd 已启动 |
 | [UEFI 与压缩传输测试](https://github.com/wenzhifu21-hub/dagu-macos27-port/actions/runs/52082528197) | 真实 dagu 固件、24 节点 ADT，测试 FAT 的 224 个压缩块逐块解码后整盘摘要相同 | 原厂加载器能识别带真实系统的引导镜像 |

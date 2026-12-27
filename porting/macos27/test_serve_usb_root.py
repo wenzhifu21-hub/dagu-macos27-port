@@ -79,10 +79,24 @@ class ProtocolTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'short serial write'):
                 server.exchange(channel, io.BytesIO(b'Z' * 34 * 4096), observe)
         lines = records.getvalue().splitlines()
-        self.assertEqual(len(lines), 2)
-        self.assertIn('directory, request 1', lines[0])
-        self.assertIn('OS.vroot, request 2', lines[1])
+        self.assertEqual(len(lines), 4)
+        self.assertIn('host wrote the complete handshake', lines[0])
+        self.assertIn('first valid read: request 1, page 0, count 1', lines[1])
+        self.assertIn('directory, request 1', lines[2])
+        self.assertIn('OS.vroot, request 2', lines[3])
         self.assertNotIn('ZZ', records.getvalue())
+
+    def test_milestones_distinguish_short_hello_bad_request_and_failed_first_reply(self):
+        for channel, expected in [(Channel(request(), short_at=1), []),
+                                  (Channel(request(seq=2)), ['complete handshake']),
+                                  (Channel(request(), short_at=2), ['complete handshake', 'first valid read'])]:
+            records = io.StringIO()
+            with patch.object(sys, 'stderr', records), self.assertRaises(ValueError):
+                server.exchange(channel, io.BytesIO(bytes(4096)), server.milestones({}))
+            lines = records.getvalue().splitlines()
+            self.assertEqual(len(lines), len(expected))
+            for line, message in zip(lines, expected):
+                self.assertIn(message, line)
 
     def test_fragmented_live_reads_binary_transparency(self):
         data = bytes(range(256)) * 16 * 33

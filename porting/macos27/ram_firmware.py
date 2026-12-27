@@ -73,7 +73,7 @@ def fix_chunk_cache(data):
     return data.replace(start, b'  mCachedChunk = MAX_UINT32;' + newline + start)
 
 
-def update(name, data):
+def update(name, data, *, panel=False):
     source = data.decode('utf-8')
     if name in (PKG + 'dagu.dsc', PKG + 'Include/DXE.inc'):
         # Use the same package root as DaguLogDxe, in both DSC and FDF.
@@ -88,6 +88,9 @@ def update(name, data):
         require(n == 1, 'missing log sync setting')
         return result.encode()
     remove = FILTERS[name]
+    if panel and name.startswith(PKG):
+        from experiments.trace_dispatch import PARTITION_CLIENTS
+        remove = remove | PARTITION_CLIENTS.keys()
     kept, dropped = [], []
     for line in source.splitlines(keepends=True):
         m = re.match(r'^\s*INF\s+\S*/([^/\s]+)\.inf\s*(?:#.*)?$', line)
@@ -104,7 +107,8 @@ def update(name, data):
 
 
 @contextmanager
-def staged(root, *, trace=False):
+def staged(root, *, trace=False, panel_core=None):
+    require(panel_core is None or trace, 'numbered trace requires --trace')
     root = root.resolve(strict=True)
     dsc = (root / (SIL + 'SiliciumPkg.dsc.inc')).read_text(encoding='utf-8')
     require(re.findall(r'^\s*\w+\.PcdEmuVariableNvModeEnable\s*\|\s*(\w+)', dsc, re.M) == ['TRUE'],
@@ -115,7 +119,7 @@ def staged(root, *, trace=False):
         require(path.resolve(strict=True) == path and path.is_file() and path.stat().st_nlink == 1,
                 'expected a regular firmware source file')
         old = path.read_bytes()
-        plan[path] = old, update(name, old)
+        plan[path] = old, update(name, old, panel=panel_core is not None)
     # UniXNU's assembled tree/package is a symlink to the upstream checkout.
     # Copy this standalone module into the disposable platform instead.
     package = root.parent / 'UniXNU/package/UniXNUPkg'
@@ -135,6 +139,18 @@ def staged(root, *, trace=False):
                 'expected regular SEC source')
         original = sec.read_bytes()
         plan[sec] = original, trace_sec(original)
+        if panel_core is not None:
+            from experiments import trace_dispatch as panel
+            from experiments.trace_ranges import guard_ram
+            driver = panel.numbered_ram(guard_ram(driver))
+            plan[sec] = original, panel.numbered_sec(plan[sec][1])
+            core = panel_core.resolve(strict=True)
+            for rel in panel.PINS:
+                src = (root if rel == panel.BDS else core) / rel
+                require(src.resolve(strict=True) == src and src.is_file() and src.stat().st_nlink == 1,
+                        'expected regular diagnostic source')
+                before = src.read_bytes()
+                plan[src] = before, panel.overlay(rel, before)
     target = root / (PKG + RAM_DRIVER)
     require(target.parent.resolve(strict=True) == target.parent and not target.exists(),
             'expected a new RAM driver directory')
@@ -188,7 +204,7 @@ def check_volume(data):
     return len(names)
 
 
-def check_fd(fd, *, trace=False):
+def check_fd(fd, *, trace=False, panel=False):
     require(len(fd) == FD_SIZE, 'unexpected dagu FD size')
     # The same codec GUID can also occur in SEC. Only decode GUID-defined sections.
     sections = []
@@ -213,6 +229,10 @@ def check_fd(fd, *, trace=False):
         from experiments.early_blockio import verify_apriori
         verify_apriori(raw)
         print('PASS APRIORI: PCD before RAM before Scm and Tz', file=sys.stderr)
+    if panel:
+        from experiments.trace_dispatch import verify_panel
+        verify_panel(raw)
+        print('PASS panel: 84 DXE codes, no PILDxe or SPSSDxe', file=sys.stderr)
     digest = hashlib.sha256(fd).hexdigest()
     print(f'PASS RAM firmware: {count} files, {len(NEEDED)} required, {len(BLOCKED)} excluded, FD {digest}',
           file=sys.stderr)
@@ -222,7 +242,7 @@ def check_fd(fd, *, trace=False):
 TRACE_SHIM_SHA256 = '340de4053687738ba4b99c0ee5cfd44d19738915cd88e5dea96de5df4bd3c830'
 
 
-def check_boot(data, *, require_trace=False):
+def check_boot(data, *, require_trace=False, panel=False):
     require(data[:8] == b'ANDROID!' and struct.unpack_from('<II', data, 36) == (4096, 1), 'expected boot v1')
     n, = struct.unpack_from('<I', data, 8)
     require(0 < n <= 8 << 20 and len(data) >= 4096+n, 'bad firmware transport')
@@ -234,13 +254,13 @@ def check_boot(data, *, require_trace=False):
     require(decoder.eof and FD_SIZE < len(image) < FD_SIZE + 1048576 and
             decoder.unused_data[:4] == b'\xd0\x0d\xfe\xed', 'bad BootShim, FD or DTB transport')
     trace = len(image) == FD_SIZE + 224 and hashlib.sha256(image[:224]).hexdigest() == TRACE_SHIM_SHA256
-    require(trace or not require_trace, 'expected pinned diagnostic shim')
+    require(trace or not (require_trace or panel), 'expected pinned diagnostic shim')
     require((trace or len(image) == FD_SIZE + 112) and image[56:60] == b'ARM\x64' and
             struct.unpack_from('<QQ', image, 8) == (0x9FC00000, len(image)), 'wrong dagu ARM64 image header')
     dtb = decoder.unused_data
     require(len(dtb) >= 40 and struct.unpack_from('>I', dtb, 4)[0] == len(dtb) and
             hashlib.sha256(dtb).hexdigest() == DTB_SHA256, 'wrong or concatenated dagu DTB')
-    return check_fd(image[-FD_SIZE:], trace=trace)
+    return check_fd(image[-FD_SIZE:], trace=trace, panel=panel)
 
 
 @contextmanager
@@ -266,7 +286,11 @@ def main():
     group.add_argument('--fd', type=Path)
     group.add_argument('--trace-pack', type=Path, help='stage diagnostic BootShim for the bootimg command')
     p.add_argument('--trace', action='store_true', help='enable or require the diagnostic profile')
+    p.add_argument('--panel-core', type=Path, help='Mu_Basecore tree for the numbered --trace --build profile')
+    p.add_argument('--panel', action='store_true', help='require numbered trace on readback')
     args, command = p.parse_known_args()
+    require(not args.panel_core or (args.build and args.trace), 'use --panel-core with --trace --build')
+    require(not args.panel or args.boot or args.fd, 'use --panel with --boot or --fd')
     if args.trace_pack:
         require(command[:1] == ['--'] and len(command) > 1, 'supply bootimg command after --')
         with staged_shim(args.trace_pack):
@@ -274,16 +298,17 @@ def main():
     elif args.build:
         require(command[:1] == ['--'] and len(command) > 1, 'supply the firmware build after --')
         env = dict(os.environ, UNIXNU_FIRMWARE_DEFINES='DAGU_RAM_FIRMWARE=1')
-        with staged(args.build, trace=args.trace):
+        with staged(args.build, trace=args.trace, panel_core=args.panel_core):
             subprocess.run(command[1:], env=env, check=True)
-        check_fd((args.build / 'Build/daguPkg/RELEASE_CLANGPDB/FV/SILICIUM_UEFI.fd').read_bytes(), trace=args.trace)
+        check_fd((args.build / 'Build/daguPkg/RELEASE_CLANGPDB/FV/SILICIUM_UEFI.fd').read_bytes(),
+                 trace=args.trace, panel=args.panel_core is not None)
     else:
         require(not command, 'unexpected arguments')
         from windows_boot import read_file
         if args.fd:
-            check_fd(read_file(args.fd, FD_SIZE), trace=args.trace)
+            check_fd(read_file(args.fd, FD_SIZE), trace=args.trace or args.panel, panel=args.panel)
         else:
-            check_boot(read_file(args.boot, 192 << 20), require_trace=args.trace)
+            check_boot(read_file(args.boot, 192 << 20), require_trace=args.trace, panel=args.panel)
 
 
 if __name__ == '__main__':

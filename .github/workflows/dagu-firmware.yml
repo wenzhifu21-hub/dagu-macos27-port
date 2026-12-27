@@ -7,6 +7,7 @@ on:
       - '.github/workflows/dagu-firmware.yml'
       - 'porting/macos27/ram_firmware.py'
       - 'porting/macos27/experiments/*trace*.py'
+      - 'porting/macos27/experiments/trace_drivers.txt'
       - 'porting/macos27/experiments/*early_blockio.py'
       - 'board.toml'
       - 'scripts/dagu/prepare-dagu-firmware.py'
@@ -73,7 +74,7 @@ jobs:
           set -euo pipefail
           python3 porting/macos27/test_ram_firmware.py
           python3 porting/macos27/test_receive_sealed_boot.py
-          for test in early_blockio stage_trace trace_shim pair_trace_boot; do
+          for test in early_blockio stage_trace trace_shim pair_trace_boot trace_panel trace_ranges; do
             python3 "porting/macos27/experiments/test_${test}.py"
           done
       - name: Build dagu firmware
@@ -86,8 +87,16 @@ jobs:
           clang --version
           lld-link --version
           flags=()
-          if [[ "$TRACE" == 1 ]]; then flags+=(--trace); fi
+          if [[ "$TRACE" == 1 ]]; then
+            python3 ./unixnu fetch edk2 "${opts[@]}"
+            cores=(../device/out/feeds/mu_basecore-*)
+            test "${#cores[@]}" -eq 1
+            test "$(git -C "${cores[0]}" rev-parse HEAD)" = cfb93724a06ff86ff5ba971413368a7809ee42a5
+            DAGU_TEST_CORE="${cores[0]}" python3 ../device/porting/macos27/experiments/test_trace_dispatch.py
+            flags+=(--trace --panel-core "${cores[0]}")
+          fi
           python3 ../device/porting/macos27/ram_firmware.py "${flags[@]}" --build ../uefi-dagu -- python3 ./unixnu build firmware "${opts[@]}"
+          if [[ "$TRACE" == 1 ]]; then git -C "${cores[0]}" diff --exit-code -- MdeModulePkg/Core/Dxe; fi
           git -C ../uefi-dagu diff --exit-code -- Platforms/Xiaomi/daguPkg Silicon
       - name: Verify the firmware-only boot container and restore the BootShim source
         working-directory: UniXNU
@@ -97,7 +106,7 @@ jobs:
           flags=()
           if [[ "$TRACE" == 1 ]]; then
             pack=(python3 ../device/porting/macos27/ram_firmware.py --trace-pack ../uefi-dagu --)
-            flags+=(--trace)
+            flags+=(--trace --panel)
           fi
           "${pack[@]}" python3 ./unixnu bootimg -D ../device --config ../device/unixnu.gha.toml --os macos-27 \
             --ramdisk none --output "$RUNNER_TEMP/boot.img"
