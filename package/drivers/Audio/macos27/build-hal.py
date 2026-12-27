@@ -90,8 +90,13 @@ def sdk_flags(sdk):
 
 def audit():
     board = tomllib.loads((DEVICE / 'board.toml').read_text(encoding='utf-8'))
-    args = board['os_overrides']['macos-27.3-26C5035r']['payload']['kernel_args']
-    require(not any(a.startswith('dagu-audio') for a in args), 'macOS audio probe must stay disabled')
+    profile = board['os_overrides']['macos-27.3-26C5035r']
+    args = profile['payload']['kernel_args']
+    require(not any(a.startswith('dagu-audio') for a in args)
+            and 'audio-hal' not in profile.get('hooks', {}).get('enabled', []),
+            'macOS audio probe and HAL hook must stay disabled')
+    require(sorted(a for a in args if a.startswith(('timebase-hz=', 'timebase-user=')))
+            == ['timebase-hz=24000000', 'timebase-user=1'], 'unexpected macOS timebase request')
     plist()
     # Use both real frontends. The header itself also asserts all fixed sizes
     # and offsets; pin the public constants separately from that header.
@@ -116,7 +121,8 @@ def audit():
                             '-x', lang, '-c', '-', '-o', obj], input='\n'.join(checks), text=True, check=True)
             check_macho(obj.read_bytes(), kind=1, platform=platform)
     return {'experimental': True, 'installed_by_tool': False, 'service': 'DaguAudio',
-            'board_probe_requested': False, 'header_targets': [TARGET, 'arm64e-apple-ios27.0'],
+            'board_probe_requested': False, 'requested_timebase_hz': 24000000,
+            'header_targets': [TARGET, 'arm64e-apple-ios27.0'],
             'contract': CONTRACT}
 
 
@@ -150,6 +156,7 @@ def verify(bundle):
 
 def build():
     require(not OUTPUT.exists() and not OUTPUT.is_symlink(), f'preserving {OUTPUT}, use --verify-only')
+    require(OUTPUT.parent.resolve() == OUTPUT.parent, 'refusing redirected output directory')
     OUTPUT.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=OUTPUT.parent) as temp:
         bundle = Path(temp) / OUTPUT.name
