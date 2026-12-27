@@ -377,7 +377,8 @@ def main():
         needed += ("dagu_data_cow_limit_bytes", "native_ram_block_volume_seed",
                    "native_verified_block_manifest_sha384", "native_verified_block_root_authorized",
                    "native_verified_block_volume_device", "vr_open", "vr_verify_block", "vr_xnu_crypto",
-                   "verified_root_key", "native_ufs_store_open", "native_ufs_store_read", "native_ufs_store_write")
+                   "verified_root_key", "native_ufs_store_open", "native_ufs_store_read", "native_ufs_store_readv",
+                   "native_ufs_store_write")
     absent = [symbol for symbol in needed if symbol not in defined]
 
     if missing:

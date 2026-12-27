@@ -200,6 +200,9 @@ kernel_args = [
   "arm64_maxoffset=0x7ffe000000",
   # Use the configured window. Keep firmware-reserved holes out of the allocator.
   "window-auto=0", "memory-outside=0",
+  # Compress in memory. Never back swap with the volatile Data overlay.
+  # Retain the Data seed's link to the system copy of /Library/Apple.
+  "vm_compressor=2", "materialize-library-apple=0",
   "syshook=0", "vc-text=1", "timebase-hz=24000000", "timebase-user=1", "apfs-boot-shim=1",
   "offline-mobile-graphics-load=1", "offline-legacy-register=1", "offline-legacy-phase=4",
   "offline-legacy-gop=1", "offline-legacy-unit-scale=2", "offline-legacy-pm=1",

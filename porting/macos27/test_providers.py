@@ -63,6 +63,7 @@ class ProviderTests(unittest.TestCase):
         self.assertFalse(final - candidate)
         self.assertIn('_native_external_display_active', final)
         for exported in candidate | final:
+            self.assertFalse(exported.startswith(('_native_verified_block_', '_native_ufs_store_')), exported)
             self.assertNotIn('IOAccelerator', exported)
             self.assertFalse(exported.startswith('_nw_wifi_'), exported)
 

@@ -71,6 +71,9 @@ class ProfileTests(unittest.TestCase):
         payload = mac["payload"]
         args = payload["kernel_args"]
         self.assertIn("apfs-boot-shim=1", args)
+        for key, value in (("vm_compressor", "2"), ("materialize-library-apple", "0")):
+            self.assertEqual([arg for arg in args if arg.partition("=")[0] == key], [key+"="+value])
+        self.assertFalse({arg.partition("=")[0] for arg in args} & {"data-persist", "data-reset"})
         self.assertFalse(set(args) & {"syshook=1", "gpu-addon=1", "wifi-addon=1", "audio-addon=1"})
         runtime = payload["runtime"]
         self.assertEqual((runtime["target"], runtime["build"]), ("macos27", "26C5035r"))

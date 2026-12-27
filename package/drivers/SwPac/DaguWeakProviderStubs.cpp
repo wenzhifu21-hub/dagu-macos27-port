@@ -20,7 +20,6 @@ volatile unsigned int native_external_display_active = 0;
 volatile unsigned int sheng_system_sleeping = 0;
 
 long native_exit_trace(void) { return -1; }
-long native_ufs_store_readv(void) { return -1; }
 }
 
 /* The GPU base is supplied by the selected profile's original graphics family. */

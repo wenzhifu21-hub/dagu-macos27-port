@@ -63,6 +63,8 @@ def compile_and_run(include, work):
         exe = work / "cow"
         subprocess.run([os.environ.get("CXX", "c++"), *flags, "-fsanitize=address,undefined",
                         "-fno-omit-frame-pointer", test, "-o", exe], check=True)
+        if sys.platform == "darwin":
+            subprocess.run(["codesign", "--force", "--sign", "-", exe], check=True)
         subprocess.run([exe], check=True)
         return
     zig = shutil.which(os.environ.get("ZIG", "zig"))
