@@ -49,6 +49,7 @@ NEEDED = {
 }
 GUID = uuid.UUID('EE4E5898-3914-4259-9D6E-DC7BD79403CF').bytes_le
 FD_SIZE = 3 << 20
+DTB_SHA256 = '11debe3bfdbd6b3fde6ada8a70099736fd3795621a94eafdd225e2479b929784'
 
 
 def require(condition, message):
@@ -171,6 +172,11 @@ def check_boot(data):
     image = decoder.decompress(data[4096:4096+n], FD_SIZE + 1048576)
     require(decoder.eof and FD_SIZE < len(image) < FD_SIZE + 1048576 and
             decoder.unused_data[:4] == b'\xd0\x0d\xfe\xed', 'bad BootShim, FD or DTB transport')
+    require(len(image) == FD_SIZE + 112 and image[56:60] == b'ARM\x64' and
+            struct.unpack_from('<QQ', image, 8) == (0x9FC00000, len(image)), 'wrong dagu ARM64 image header')
+    dtb = decoder.unused_data
+    require(len(dtb) >= 40 and struct.unpack_from('>I', dtb, 4)[0] == len(dtb) and
+            hashlib.sha256(dtb).hexdigest() == DTB_SHA256, 'wrong or concatenated dagu DTB')
     return check_fd(image[-FD_SIZE:])
 
 

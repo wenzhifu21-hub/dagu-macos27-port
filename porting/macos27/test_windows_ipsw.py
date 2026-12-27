@@ -62,6 +62,23 @@ class WindowsDownloadTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'bounds'):
                 fetch.range_bytes(first, length, total)
 
+    def test_app_and_changed_cache(self):
+        blob, name, data = io.BytesIO(), 'test.dmg', b'App fixture' * 25
+        with zipfile.ZipFile(blob, 'w', compression=zipfile.ZIP_DEFLATED) as z:
+            z.writestr(name, data)
+        pin = hashlib.sha256(data).hexdigest()
+        with tempfile.TemporaryDirectory() as tmp, zipfile.ZipFile(blob) as z, patch.object(
+                fetch, 'APP', (name, len(data), pin)):
+            folder = Path(tmp).resolve()
+            fetch.fetch_app(z, folder)
+            fetch.fetch_app(z, folder)
+            self.assertEqual((folder / name).read_bytes(), data)
+            self.assertIn('Cryptex1,AppOS', (folder / (name + '.json')).read_text())
+            (folder / name).write_bytes(bytes(len(data)))
+            with self.assertRaisesRegex(ValueError, 'ZIP'):
+                fetch.fetch_app(z, folder)
+            self.assertEqual((folder / name).read_bytes(), bytes(len(data)))
+
     def test_resume_and_crc(self):
         blob = io.BytesIO()
         name = 'fixture.dmg.aea'

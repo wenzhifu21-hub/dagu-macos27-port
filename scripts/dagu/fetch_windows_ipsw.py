@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Resume the two large stored ZIP members of Apple's 26C5035r IPSW in the local build cache."""
+"""Fetch the three system volumes and resume the large stored ZIP members of Apple's 26C5035r IPSW in the local build cache."""
 import argparse
 import concurrent.futures
 import hashlib
@@ -8,6 +8,7 @@ import json
 import os
 from pathlib import Path
 import sys
+import tempfile
 import threading
 import time
 import urllib.parse
@@ -21,6 +22,7 @@ from unixnu.cli import Context, parser
 from unixnu.ipsw import RangeFile
 
 URL = 'https://updates.cdn-apple.com/2026FallSeed/53df7654-4865-4259-8dae-30177b76f104/UniversalMac_27.3_26C5035r_Restore.ipsw'
+APP = ('141-22106-021.dmg', 54525952, '797bb1e07e354e80e75d3be2658d8f586b343dbdc05cb93cb880e772ab0d23d1')
 MEMBERS = {'SystemOS': ('141-22145-021.dmg.aea', 2483027968),
            'OS': ('141-22233-021.dmg.aea', 11408506880)}
 BLOCK = 2 << 20
@@ -72,6 +74,30 @@ def validate(path, info):
             digest.update(data)
     root.require(crc == info.CRC, 'stored member differs from Apple ZIP directory')
     return digest.hexdigest()
+
+
+def fetch_app(archive, cache):
+    name, size, pin = APP
+    entries = [i for i in archive.infolist() if i.filename == name]
+    root.require(len(entries) == 1 and entries[0].file_size == size, 'unexpected App component')
+    info = entries[0]
+    path = cache / name
+    if not os.path.lexists(path):
+        with tempfile.TemporaryDirectory(dir=cache) as temp:
+            work = Path(temp) / name
+            with archive.open(info) as source, work.open('xb') as target:
+                while data := source.read(BLOCK):
+                    root.require(target.tell() + len(data) <= size, 'oversized App component')
+                    target.write(data)
+            root.require(validate(work, info) == pin, 'wrong App component SHA-256')
+            work.rename(path)
+    root.require(validate(path, info) == pin, 'changed App component')
+    record = cache / (name + '.json')
+    if not os.path.lexists(record):
+        with record.open('x') as out:
+            json.dump(dict(member=name, source='remote', size=size, sha256=pin,
+                           component='Cryptex1,AppOS'), out)
+    print(f'PASS Apple ZIP CRC and App OS SHA-256: {pin}', flush=True)
 
 
 def fetch(archive, key, cache, jobs):
@@ -145,7 +171,7 @@ def fetch(archive, key, cache, jobs):
 def main():
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument('--jobs', type=int, default=8, choices=range(1, 25))
-    cli.add_argument('--volume', choices=list(MEMBERS))
+    cli.add_argument('--volume', choices=['App', *MEMBERS])
     args = cli.parse_args()
     device = root.HERE.parents[1]
     ctx = Context(parser().parse_args(['build', 'kernel', '--os', 'macos-27', '-D', str(device),
@@ -157,6 +183,10 @@ def main():
     # Use a direct TLS connection for both the directory and the member data.
     urllib.request.install_opener(urllib.request.build_opener(urllib.request.ProxyHandler({})))
     with RangeFile(URL, block=256 << 10, retries=8) as stream, zipfile.ZipFile(stream) as archive:
+        if args.volume in (None, 'App'):
+            fetch_app(archive, cache)
+        if args.volume == 'App':
+            return
         for name in ([args.volume] if args.volume else MEMBERS):
             fetch(archive, name, cache, args.jobs)
 

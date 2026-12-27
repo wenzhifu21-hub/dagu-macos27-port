@@ -1,5 +1,7 @@
 """Exercise the UEFI source selection and the compressed FD verifier offline."""
 import gzip
+import hashlib
+from unittest.mock import patch
 import lzma
 from pathlib import Path
 import shutil
@@ -55,12 +57,24 @@ class FirmwareTests(unittest.TestCase):
         fd = fixture(ram.NEEDED.values())
         head = bytearray(4096)
         head[:8] = b'ANDROID!'
-        data = gzip.compress(bytes(4096) + fd) + b'\xd0\x0d\xfe\xed'
+        shim = bytearray(112)
+        shim[56:60] = b'ARM\x64'
+        struct.pack_into('<QQ', shim, 8, 0x9fc00000, len(shim)+len(fd))
+        dtb = struct.pack('>II32x', 0xd00dfeed, 40)
+        self.enterContext(patch.object(ram, 'DTB_SHA256', hashlib.sha256(dtb).hexdigest()))
+        data = gzip.compress(shim + fd) + dtb
         struct.pack_into('<I', head, 8, len(data))
         struct.pack_into('<II', head, 36, 4096, 1)
         self.assertEqual(ram.check_boot(head+data), ram.check_fd(fd))
-        with self.assertRaisesRegex(ValueError, 'transport'):
+        with self.assertRaisesRegex(ValueError, 'DTB'):
             ram.check_boot(head + data[:-4] + b'xxxx')
+        with self.assertRaisesRegex(ValueError, 'transport'):
+            ram.check_boot(head + data[:-40] + bytes(40))
+        shim[56] ^= 1
+        data = gzip.compress(shim + fd) + dtb
+        struct.pack_into('<I', head, 8, len(data))
+        with self.assertRaisesRegex(ValueError, 'ARM64'):
+            ram.check_boot(head + data)
 
     def test_reject_unsafe_drivers(self):
         for name, value in ram.BLOCKED.items():
