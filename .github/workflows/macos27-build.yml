@@ -40,6 +40,7 @@ jobs:
           python3 porting/macos27/test_macos_root.py
           python3 porting/macos27/test_macos_hooks.py
           python3 porting/macos27/test_trust.py
+          python3 porting/macos27/test_dualboot.py
           python3 porting/macos27/test_gpu_abi.py --unixnu ../UniXNU
           python3 -m venv "$RUNNER_TEMP/dagu-verifier"
           "$RUNNER_TEMP/dagu-verifier/bin/python" -m pip install cryptography

@@ -37,6 +37,7 @@ def main():
         [DAGU + 'test-rewrite-arm64e-pac.py'],
         [UFS + 'test_build_mode.py'],
         [HERE + 'test_trust.py'],
+        [HERE + 'test_dualboot.py'],
         [HERE + 'test_gpu_abi.py', '--unixnu', '../UniXNU'],
         *[[HERE + 'test_' + name + '.py'] for name in (
             'modules', 'providers', 'ath11k_sources', 'wifi_build', 'macos_hooks',
