@@ -61,6 +61,10 @@ def check_adt(blob, args):
     tree = unpack_adt(blob)
     base = '/device-tree'
     chosen = tree[base + '/chosen']
+    product = tree[base + '/product']
+    require(not {'partially-occluded-display', 'oled-display', 'supports-burnin-mitigation'}.intersection(product) and
+            all(product.get(k) == bytes(4) for k in ('artwork-device-subtype', 'has-round-cornered-mac-display')),
+            'macOS inherited a MacBook display aperture')
     require(tree[base]['model'] == b'Mac17,11\0', 'wrong OS identity')
     require(b'xiaomi,dagu\0' in tree[base]['compatible'].split(b'\0', 1)[1], 'wrong hardware')
     require(chosen['chip-id'] == struct.pack('<I', 0x6050), 'wrong chip id')
@@ -86,7 +90,8 @@ def check_adt(blob, args):
                 cpu['timebase-frequency'] == struct.pack('<I', 19200000), f'bad CPU {i}')
     keys = [arg.partition('=')[0] for arg in args]
     require(len(set(keys)) == len(keys), 'duplicate kernel arguments')
-    for value in ('dagu-chg=0', 'dagu-battery=1', 'dagu-rtc=1', 'vm_compressor=2', 'materialize-library-apple=0',
+    for value in ('dagu-sensors=4096', 'dagu-epss=0',
+                  'dagu-chg=0', 'dagu-battery=1', 'dagu-rtc=1', 'vm_compressor=2', 'materialize-library-apple=0',
                   'window-auto=0', 'memory-outside=0', 'arm64_maxoffset=0x7ffe000000',
                   'timebase-hz=24000000', 'timebase-user=1', 'apfs-boot-shim=1'):
         require(value in args, 'missing ' + value)
@@ -136,6 +141,15 @@ def check_pair(kernel, root_dir):
     hashes = fs.read(symbols['_dagu_root_sha256'], 96)
     require(hashes == b''.join(bytes.fromhex(r['sha256']) for r in layout['extents'][:3]),
             'kernel pins do not match the root disks')
+    if '_dagu_root_signed_headers' in symbols:
+        records = fs.read(symbols['_dagu_root_signed_headers'], 3 * 544)
+        with root_file.open('rb') as f:
+            for i, part in enumerate(result['extents'][3:]):
+                f.seek(part['offset'])
+                require(records[i*544:(i+1)*544] == f.read(544), 'mismatched signed root header')
+        print('PASS all public policy headers match authenticated root bytes')
+    elif os.environ.get('DAGU_REQUIRE_ROOT_HEADERS') == '1':
+        raise ValueError('missing public headers for local root reconstruction')
     print('PASS same owner anchor and signed volume pins in the FAT kernel and all root policies')
 
 

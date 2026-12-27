@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import runpy
+import struct
 import subprocess
 import tomllib
 import uuid
@@ -35,6 +36,26 @@ def public_anchor(kit, path):
     if not path.is_file() or path.stat().st_size > 4096 or not path.read_bytes().startswith(b'-----BEGIN PUBLIC KEY-----'):
         raise ValueError('set DAGU_ROOT_PUBLIC_PEM to the installation owner-public.pem')
     return runpy.run_path(str(kit / 'tools/manifest.py'))['public_anchor'](path)
+
+
+def signed_headers(profile, key, directory):
+    """Public receipts only. The three actual policies are still checked on every boot."""
+    parts = []
+    for name in ('OS', 'SystemOS', 'App'):
+        path = directory / name / 'manifest.header.bin'
+        if path.is_symlink() or not path.is_file() or path.stat().st_size != 544:
+            raise ValueError('missing 544-byte public header for ' + name)
+        record = path.read_bytes()
+        magic, version, base, page, reserved, size, count = struct.unpack_from('<8s4I2Q', record)
+        if ((magic, version, base, page, reserved) != (b'VROOT01\0', 1, 160, 4096, 0)
+                or not size or count != (size + 4095) // 4096
+                or record[40:56] != uuid.UUID(profile['root'][name.lower() + '_volume_uuid']).bytes
+                or record[56:88].hex() != profile['root'][name.lower() + '_image_sha256']
+                or record[120:152] != hashlib.sha256(key).digest()
+                or int.from_bytes(record[152:160], 'little') != 1 or not any(record[160:])):
+            raise ValueError('wrong signed policy header for ' + name)
+        parts.append(record)
+    return b''.join(parts)
 
 
 def compile_c(recipe, source, dest, include):
@@ -71,6 +92,12 @@ def main():
     source = output / 'root_anchor.c'
     source.write_text('#define DAGU_DEFINE_PINS 1\n#include "dagu_root_pins.h"\n#include "verified_root.h"\nconst uint8_t verified_root_key[VR_KEY_BYTES] = {'
                       + ','.join(str(n) for n in key) + '};\n')
+    receipts = os.environ.get('DAGU_ROOT_POLICY_DIR')
+    if receipts:
+        headers = signed_headers(profile, key, Path(receipts))
+        with source.open('a') as f:
+            f.write('__attribute__((used)) const uint8_t dagu_root_signed_headers[3 * 544] = {' +
+                    ','.join(str(n) for n in headers) + '};\n')
     obj = tree / 'build/xnu/ios-obj/DEVELOPMENT_ARM64_BCM2837/bsd/DEVELOPMENT/bsd_init.o.json'
     recipe = json.loads(obj.read_text().strip().rstrip(','))
     for src in (kit / 'src/verified_root.c', kit / 'adapters/xnu_crypto.c', source):

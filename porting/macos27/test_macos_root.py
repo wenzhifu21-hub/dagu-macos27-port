@@ -82,6 +82,27 @@ class RootTests(unittest.TestCase):
         with self.assertRaises(subprocess.CalledProcessError):
             verify_fixture()
 
+    def test_public_headers(self):
+        extract = runpy.run_path(str(root.HERE / 'dagu-root.py'))['signed_headers']
+        directory = self.top / 'headers'
+        profile = {'root': {}}
+        records = []
+        for name, row in self.report['inputs'].items():
+            profile['root'][name.lower() + '_volume_uuid'] = row['volume_uuid']
+            profile['root'][name.lower() + '_image_sha256'] = row['sha256']
+            header = (self.top / ('verified-root-' + name) / 'manifest.bin').read_bytes()[:544]
+            (directory / name).mkdir(parents=True)
+            (directory / name / 'manifest.header.bin').write_bytes(header)
+            records.append(header)
+        key = root.anchor(self.public, root.UNIXNU / 'kits/VerifiedRoot')
+        self.assertEqual(extract(profile, key, directory), b''.join(records))
+        with self.assertRaisesRegex(ValueError, 'wrong signed'):
+            extract(profile, key[::-1], directory)
+        for bad in (records[0], records[2][1:], records[2] + b'X', records[2][:160] + bytes(384)):
+            (directory / 'App/manifest.header.bin').write_bytes(bad)
+            with self.assertRaises(ValueError):
+                extract(profile, key, directory)
+
     def test_policy_integrity(self):
         env = (self.top / 'verified-root-OS/manifest.bin').read_bytes()
         key = root.anchor(self.public, root.UNIXNU / 'kits/VerifiedRoot')
