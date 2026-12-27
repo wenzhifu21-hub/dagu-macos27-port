@@ -5,8 +5,8 @@
 are exactly the three things that break a boot most quietly:
 
   1. **`CONFIG_XNU_EXTRA_LD_ARCHIVES`.** kernel.py's archive preflight only inspects keys that
-     end in `_ARCHIVE` (singular) whose value ends in `.a` (kernel.py:191-193). The board's
-     force-load list is `_ARCHIVES` (plural) holding 18 `-Wl,-force_load,<path>` words inside
+     end in `_ARCHIVE` (singular) whose value ends in `.a`. The board's
+     force-load list is `_ARCHIVES` (plural) holding `-Wl,-force_load,<path>` words inside
      one quoted string, so every path in it is unvalidated: a stale row means `ld` fails late
      (or, worse for a weak-imported module, the feature silently never appears). This script
      checks every path exists, and that no two force-loaded archives define the same strong
@@ -27,15 +27,19 @@ is step 2 of `scripts/check-device.sh`.
 
     python3 scripts/dagu/check-modules.py --device .
     python3 scripts/dagu/check-modules.py --device . --tree out/dagu/<profile>/dagu/tree
+    python3 scripts/dagu/check-modules.py --defconfig configs/dagu_macos_defconfig \
+        --archives-dir out/dagu/macos-27.3-26C5035r/dagu_macos/tree/build/dagu
     python3 scripts/dagu/check-modules.py --device . --check-unixnu-clean
 """
 
 from __future__ import annotations
 
 import argparse
+import re
 import subprocess
 import sys
 from pathlib import Path
+from typing import NamedTuple
 
 SCRIPT_DIR = Path(__file__).resolve().parent          # <device>/scripts/dagu
 DEVICE_DEFAULT = SCRIPT_DIR.parent.parent             # <device>
@@ -47,6 +51,22 @@ UNIXNU_ALLOWED = {"drivers/DarwinBoot"}
 
 FORCE_LOAD_PREFIX = "-Wl,-force_load,"
 ARCHIVES_KEY = "CONFIG_XNU_EXTRA_LD_ARCHIVES"
+UFS_KEY = "CONFIG_XNU_NATIVE_UFS_ARCHIVE"
+DISPLAY_KEY = "CONFIG_XNU_NATIVE_LEGACY_DISPLAY"
+SWPAC_KEY = "CONFIG_XNU_SW_PAC"
+DISPLAY_ARCHIVE = "{tree}/build/native-legacy-display/libNativeLegacyDisplay.late.a"
+
+# Stage A supplies these in SwPac. Stage B must restore the real owners.
+DISPLAY_PROVIDERS = {
+    "Display": ("native_legacy_panel_off", "native_legacy_formats", "native_legacy_direct_snapshot"),
+    "Touch": ("dagu_hid_button_send", "dagu_touch_probe"),
+    "Sensors": ("dagu_sensors_handle_command", "dagu_sensors_probe"),
+}
+
+
+class Module(NamedTuple):
+    archive: str
+    exports: tuple[str, ...]
 
 
 class Failure(RuntimeError):
@@ -107,58 +127,77 @@ def read_board(device: Path):
         return tomllib.load(handle)
 
 
-def defconfig_value(device: Path, key: str) -> str | None:
-    """The unquoted value of `KEY=...` in configs/dagu_defconfig, ignoring commented rows.
-
-    Comments matter: this file keeps removed knobs as `# CONFIG_...="..."` prose, and those
-    rows still contain `-Wl,-force_load,` text. Only an uncommented assignment counts.
-    """
-    path = device / "configs" / "dagu_defconfig"
+def select_profile(device: Path, requested: Path | None) -> tuple[dict, Path]:
+    """Resolve the board override like unixnu/profiles.py: merge, then remove dotted keys."""
+    board = read_board(device)
+    overrides = board.pop("os_overrides", {})
+    name = board["kernel"]["defconfig"]
+    path = requested or Path(name)
+    if not path.is_absolute():
+        path = device / ("configs" if path.parent == Path(".") else "") / path
     if not path.is_file():
         raise Failure(f"{path} is missing")
-    for raw in path.read_text().splitlines():
-        line = raw.strip()
-        if not line.startswith(f"{key}="):
+    profiles = {board["board"]["os_profile"]: name}
+    for profile, override in overrides.items():
+        if "defconfig" in override.get("kernel", {}):
+            profiles[profile] = override["kernel"]["defconfig"]
+    matched = [profile for profile, cfg in profiles.items() if cfg == path.name]
+    if len(matched) != 1:
+        raise Failure(f"{path.name} does not select exactly one board.toml profile")
+    profile = matched[0]
+    overlay = overrides.get(profile, {})
+    removed = overlay.pop("remove", [])
+
+    def merge(base, changes):
+        for key, value in changes.items():
+            if isinstance(value, dict) and isinstance(base.get(key), dict):
+                merge(base[key], value)
+            else:
+                base[key] = value
+
+    merge(board, overlay)
+    for dotted in removed:
+        *parents, leaf = dotted.split(".")
+        node = board
+        for key in parents:
+            node = node.get(key, {})
+        node.pop(leaf, None)
+    board["board"]["os_profile"] = profile
+    return board, path
+
+
+def read_config(path: Path) -> dict[str, str]:
+    config = {}
+    for raw in path.read_text(encoding="utf-8").splitlines():
+        key, sep, value = raw.strip().partition("=")
+        if not sep or key not in {ARCHIVES_KEY, UFS_KEY, DISPLAY_KEY, SWPAC_KEY, "CONFIG_XNU_NATIVE_UFS"}:
             continue
-        value = line.split("=", 1)[1].strip()
+        if key in config:
+            raise Failure(f"{path}: duplicate {key}")
+        value = value.strip()
         if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
             value = value[1:-1]
-        return value
-    return None
+        config[key] = value
+    return config
 
 
-def force_load_paths(value: str, tree: Path | None) -> list[str]:
-    """Every `-Wl,-force_load,<path>` word in a defconfig value, `{tree}` substituted."""
-    paths = []
-    for token in value.split():
-        if not token.startswith(FORCE_LOAD_PREFIX):
-            continue
-        path = token[len(FORCE_LOAD_PREFIX):]
-        if tree is not None:
-            path = path.replace("{tree}", str(tree))
-        paths.append(path)
-    return paths
-
-
-def find_tree(device: Path, os_profile: str, explicit: Path | None) -> tuple[Path | None, str]:
-    """(tree root, how it was found). `None` means the archive-existence check cannot run."""
-    if explicit is not None:
-        tree = explicit if explicit.is_absolute() else (Path.cwd() / explicit)
-        tree = tree.resolve()
+def find_tree(device: Path, profile: str, config: Path, args) -> Path | None:
+    """Only inspect the selected profile. Both explicit path options require real outputs."""
+    if args.archives_dir is not None:
+        directory = args.archives_dir.resolve()
+        if not directory.is_dir() or directory.parts[-2:] != ("build", "dagu"):
+            raise Failure(f"--archives-dir {directory} must be an existing <tree>/build/dagu")
+        return directory.parent.parent
+    if args.tree is not None:
+        tree = args.tree.resolve()
         if not tree.is_dir():
             raise Failure(f"--tree {tree} is not a directory")
-        return tree, "explicit"
-
-    candidate = device / "out" / "dagu" / os_profile / "dagu" / "tree"
-    if candidate.is_dir():
-        return candidate.resolve(), "auto (out/dagu/<profile>/dagu/tree)"
-
-    matches = sorted(device.glob("out/dagu/*/dagu/tree"))
-    directories = [match for match in matches if match.is_dir()]
-    if len(directories) == 1:
-        return directories[0].resolve(), f"auto ({directories[0].relative_to(device)})"
-
-    return None, "not found"
+        return tree
+    variant = config.name.removesuffix("_defconfig")
+    tree = device / "out" / "dagu" / profile / variant / "tree"
+    if (tree / "build/dagu").is_dir():
+        return tree.resolve()
+    return None
 
 
 # --------------------------------------------------------------------------------------
@@ -233,7 +272,7 @@ def check_script_syntax(device: Path) -> int:
     broken = []
     for path in scripts:
         try:
-            compile(path.read_text(), str(path), "exec")
+            compile(path.read_bytes(), str(path), "exec")
         except SyntaxError as error:
             broken.append(f"{path.name}:{error.lineno}: {error.msg}")
         except (ValueError, OSError) as error:  # NUL bytes, undecodable file, ...
@@ -249,44 +288,130 @@ def check_script_syntax(device: Path) -> int:
 # check c: force-loaded archives exist and do not collide
 # --------------------------------------------------------------------------------------
 
-def check_force_load_archives(device: Path, board: dict, tree: Path, value: str) -> dict:
-    """Check c: every `-Wl,-force_load` path exists; no strong symbol is defined twice."""
-    gate = load_gate(device)
-    resolved = board.get("board", {}).get("os_profile", "")
-    paths = force_load_paths(value, tree)
-    if not paths:
-        raise Failure(f"{ARCHIVES_KEY} in configs/dagu_defconfig has no {FORCE_LOAD_PREFIX} "
-                      "entry; the device modules would only be linked when referenced")
+def module_output(device: Path, relative: str) -> Module:
+    """Mirror module.mk's default archive and the literal overrides used by this board."""
+    name = Path(relative).name
+    recipe = device / "package" / relative / "build.mk"
+    text = recipe.read_text(encoding="utf-8").replace("\\\n", " ")
+    archive = re.search(r"^ARCHIVE\s*:=\s*(\S+)", text, re.M)
+    output = archive[1] if archive else f"$(OUT_DIR)/lib{name.removeprefix('_')}.a"
+    output = output.replace("$(OUT_DIR)", "{tree}/build/dagu").replace("$(TREE)", "{tree}")
+    exports = re.search(r"^EXPORTS\s*:=\s*([^#\n]+)", text, re.M)
+    required = tuple(exports[1].split()) if exports else ()
+    # The custom builders have no EXPORTS variable. Check their C entry points too.
+    required += {
+        "UfsDisk": ("native_source_storage_start", "native_ufs_single_disk_root_authorized"),
+        "Video": ("dagu_video_module_init", "dagu_video_handle_command"),
+        "Wifi": ("dagu_wifi_phase_a_init", "dagu_wifi_handle_command"),
+    }.get(name, ())
+    return Module(output, required)
 
-    missing = [path for path in paths if not Path(path).is_file()]
+
+def archive_plan(board: dict, config: dict[str, str], modules: dict[str, Module]) -> dict[str, Module]:
+    """Cross-check make targets, force_load, UFS and GopFramebuffer, even without Xcode."""
+    selected = modules.copy()
+    macos = board["board"]["os_profile"].startswith("macos-")
+    if macos and (config.get(SWPAC_KEY) != "y" or "SwPac" not in selected):
+        raise Failure(f"{SWPAC_KEY}=y is required for macOS on dagu")
+    if config.get(SWPAC_KEY) != "y":
+        selected.pop("SwPac", None)
+    if config.get("CONFIG_XNU_NATIVE_UFS") != "y":
+        raise Failure("dagu requires CONFIG_XNU_NATIVE_UFS=y")
+    if "UfsDisk" not in selected or config.get(UFS_KEY) != selected["UfsDisk"].archive:
+        raise Failure(f"{UFS_KEY} must match the UfsDisk archive in dagu.mk")
+
+    if config.get(DISPLAY_KEY) not in ("y", "n"):
+        raise Failure(f"{DISPLAY_KEY} must be explicitly set to y or n")
+    display = config[DISPLAY_KEY] == "y"
+    kernel = board["kernel"]
+    for group in (board["components"]["include"], kernel.get("embedded_components", {})):
+        if ("GopFramebuffer" in group) != display:
+            raise Failure(f"GopFramebuffer selection disagrees with {DISPLAY_KEY}")
+    gop = "dagu/dagu-gop-display.py --with-presenter"
+    if kernel["archives"].count(gop) != int(display) or (
+        display and kernel["embedded_components"]["GopFramebuffer"] != gop
+    ):
+        raise Failure(f"GopFramebuffer recipe disagrees with {DISPLAY_KEY}")
+    if display:
+        if "Display" not in selected or selected["Display"].archive != DISPLAY_ARCHIVE:
+            raise Failure(f"Display must build {DISPLAY_ARCHIVE}")
+        for name, symbols in DISPLAY_PROVIDERS.items():
+            if name not in selected:
+                raise Failure(f"{name} missing from dagu.mk with Display enabled")
+            module = selected[name]
+            selected[name] = Module(module.archive, tuple(dict.fromkeys(module.exports + symbols)))
+    else:
+        if not macos:
+            raise Failure("the display-free bootstrap only applies to macOS")
+        for name in DISPLAY_PROVIDERS:
+            selected.pop(name, None)
+        swpac = selected["SwPac"]
+        stubs = tuple(symbol for names in DISPLAY_PROVIDERS.values() for symbol in names)
+        selected["SwPac"] = Module(swpac.archive, swpac.exports + stubs)
+
+    commands = [row.split()[1:] for row in kernel["archives"] if row.startswith("dagu/dagu-make.py ")]
+    if len(commands) != 1:
+        raise Failure("expected exactly one dagu/dagu-make.py command in kernel.archives")
+    targets = set(commands[0]) - {"patches"}
+    if targets == {"all"}:
+        targets = set(modules)
+    if not selected.keys() <= targets or targets - modules.keys():
+        raise Failure(f"dagu-make.py target mismatch: missing {sorted(selected.keys() - targets)}, "
+                      f"unknown {sorted(targets - modules.keys())}")
+    if not display and targets.intersection(DISPLAY_PROVIDERS):
+        raise Failure("display-free bootstrap must omit Display, Touch and Sensors make targets")
+
+    words = config.get(ARCHIVES_KEY, "").split()
+    if not words or not all(word.startswith(FORCE_LOAD_PREFIX) for word in words):
+        raise Failure(f"{ARCHIVES_KEY} must contain {FORCE_LOAD_PREFIX}<archive> entries")
+    paths = [word.removeprefix(FORCE_LOAD_PREFIX) for word in words]
+    if len(set(paths)) != len(paths):
+        raise Failure(f"{ARCHIVES_KEY} contains duplicate archives")
+    expected = {module.archive for name, module in selected.items() if name not in {"Display", "UfsDisk"}}
+    if set(paths) != expected:
+        raise Failure(f"{ARCHIVES_KEY} differs from selected modules: missing {sorted(expected - set(paths))}, "
+                      f"unexpected {sorted(set(paths) - expected)}")
+    if len({entry.archive for entry in selected.values()}) != len(selected):
+        raise Failure("multiple dagu modules produce the same archive")
+    ok(f"{len(selected)} selected board modules, {len(paths)} force-load entries, "
+       f"UfsDisk, Display {'enabled' if display else 'disabled (bootstrap)'}")
+    return selected
+
+
+def check_archives(device: Path, tree: Path, plan: dict[str, Module]) -> None:
+    """Explicit archive checks are mandatory, including UFS and the sibling Display output."""
+    paths = {name: Path(info.archive.replace("{tree}", str(tree))) for name, info in plan.items()}
+    missing = [str(path) for path in paths.values() if not path.is_file() or not path.stat().st_size]
     if missing:
-        pretty = [str(Path(path).relative_to(tree)) if Path(path).is_relative_to(tree)
-                  else path for path in missing]
-        raise Failure(
-            f"{len(missing)}/{len(paths)} force-loaded archive(s) do not exist under the "
-            f"build tree {tree} (profile {resolved!r}):\n      " + "\n      ".join(pretty)
-            + "\n      kernel.py's archive preflight never looks at _ARCHIVES, so a missing "
-              "row here is only caught by the link")
-
-    # Duplicate strong definitions: -force_load expands every member, so two archives
-    # defining the same name is a multiple-definition error at link time.
+        raise Failure(f"{len(missing)}/{len(paths)} missing or empty board archive(s):\n      "
+                      + "\n      ".join(missing))
+    gate = load_gate(device)
     owners: dict[str, list[str]] = {}
-    for path in paths:
-        archive = Path(path)
-        for symbol in gate.strong_defined_symbols(archive):
+    for name, archive in paths.items():
+        try:
+            if not gate.archive_members(archive):
+                raise Failure(f"{archive}: no archive members")
+            gate.assert_required_symbols(archive, list(plan[name].exports))
+            symbols = gate.strong_defined_symbols(archive)
+        except (gate.GateError, OSError) as error:
+            raise Failure(f"{archive}: {error}") from error
+        if not symbols:
+            raise Failure(f"{archive}: no strong external definitions")
+        required = DISPLAY_PROVIDERS.get(name, ())
+        if name == "SwPac" and "Display" not in plan:
+            required = tuple(symbol for names in DISPLAY_PROVIDERS.values() for symbol in names)
+        for provider in required:
+            if provider not in symbols and f"_{provider}" not in symbols:
+                raise Failure(f"{archive}: missing strong provider {provider}")
+        for symbol in symbols:
             owners.setdefault(symbol, []).append(archive.name)
     duplicates = {symbol: names for symbol, names in owners.items() if len(names) > 1}
     if duplicates:
         detail = [f"{symbol}: {', '.join(names)}"
                   for symbol, names in sorted(duplicates.items())[:12]]
-        raise Failure(f"{len(duplicates)} symbol(s) are strongly defined by more than one "
-                      "force-loaded archive (the link would fail with multiple "
-                      "definitions):\n      " + "\n      ".join(detail))
-
-    total = sum(1 for symbol in owners)
-    ok(f"{len(paths)} force-loaded archive(s) exist under {tree}")
-    ok(f"{total} strong symbol(s) across them, {len(duplicates)} duplicate definition(s)")
-    return {"count": len(paths), "symbols": total}
+        raise Failure(f"{len(duplicates)} duplicate strong definition(s):\n      " + "\n      ".join(detail))
+    ok(f"{len(paths)} nonempty board archives under {tree}, required exports present")
+    ok(f"{len(owners)} strong symbol(s), no duplicate definitions")
 
 
 # --------------------------------------------------------------------------------------
@@ -332,7 +457,7 @@ def check_unixnu_clean(device: Path) -> None:
 # main
 # --------------------------------------------------------------------------------------
 
-def check_dagu_mk(device: Path, board: dict) -> None:
+def check_dagu_mk(device: Path, board: dict) -> dict[str, Module]:
     """Check dagu.mk explicit includes, package/<layer>/<Mod>/build.mk coverage, embedded_components.
 
     `package/` is a two-level tree: the only directories directly under it are the three layer
@@ -345,7 +470,7 @@ def check_dagu_mk(device: Path, board: dict) -> None:
         raise Failure(f"{mk} is missing")
     prefix = "include $(DEVICE)/package/"
     included: list[str] = []
-    for raw in mk.read_text().splitlines():
+    for raw in mk.read_text(encoding="utf-8").splitlines():
         line = raw.strip()
         if line.startswith(prefix) and line.endswith("/build.mk"):
             parts = line.removeprefix(prefix).removesuffix("/build.mk").split("/")
@@ -394,12 +519,14 @@ def check_dagu_mk(device: Path, board: dict) -> None:
             raise Failure(f"[kernel.embedded_components].{comp} = {row!r} matched {hits} row(s) in [kernel].archives (expected 1)")
     ok(f"[kernel.embedded_components]: {len(embedded)} value(s), one archive row each")
 
-    ufs_arch = defconfig_value(device, "CONFIG_XNU_NATIVE_UFS_ARCHIVE")
-    if ufs_arch:
-        patch = device / "patches" / "scripts" / "dagu-ufs-archive-path.patch"
-        if not patch.is_file():
-            raise Failure(f"CONFIG_XNU_NATIVE_UFS_ARCHIVE is set, but {patch} is missing")
-        ok(f"CONFIG_XNU_NATIVE_UFS_ARCHIVE wired with {patch.relative_to(device)}")
+    patch = device / "patches" / "scripts" / "dagu-ufs-archive-path.patch"
+    if not patch.is_file():
+        raise Failure(f"{UFS_KEY} needs {patch}")
+    ok(f"{UFS_KEY} wired with {patch.relative_to(device)}")
+    modules = {Path(m).name: module_output(device, m) for m in included}
+    if len(modules) != len(included):
+        raise Failure("dagu.mk declares the same module name in multiple package layers")
+    return modules
 
 
 def run(args) -> int:
@@ -408,30 +535,26 @@ def run(args) -> int:
         raise Failure(f"{device}/board.toml not found; pass --device <board repo>")
     print(f"check-modules: device {device}")
 
-    board = read_board(device)
-
+    board, defconfig = select_profile(device, args.defconfig)
+    profile = board["board"]["os_profile"]
+    print(f"check-modules: {defconfig.name} -> {profile}")
     section("a. board.toml -> scripts/dagu")
     check_board_scripts(device, board)
 
     section("b. dagu.mk & package/*/build.mk")
-    check_dagu_mk(device, board)
+    modules = check_dagu_mk(device, board)
 
     section("c. board script syntax")
     check_script_syntax(device)
 
-    section("d. force-loaded archives")
-    value = defconfig_value(device, ARCHIVES_KEY)
-    if value is None:
-        raise Failure(f"{ARCHIVES_KEY} is not set in configs/dagu_defconfig")
-    os_profile = board.get("board", {}).get("os_profile", "")
-    tree, how = find_tree(device, os_profile, args.tree)
-    paths = force_load_paths(value, tree)
+    section("d. selected board archives")
+    plan = archive_plan(board, read_config(defconfig), modules)
+    tree = find_tree(device, profile, defconfig, args)
     if tree is None:
-        note(f"build tree not found (looked for out/dagu/{os_profile}/dagu/tree); "
-             f"{len(paths)} force-loaded archive(s) not verified -- pass --tree to check")
+        note("static checks only, archive files not verified. "
+             "Pass --archives-dir <tree>/build/dagu to require all outputs")
     else:
-        note(f"build tree: {tree} [{how}]")
-        check_force_load_archives(device, board, tree, value)
+        check_archives(device, tree, plan)
 
     section("e. official framework checkout")
     if args.check_unixnu_clean:
@@ -451,14 +574,21 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--device", type=Path,
                         help="device repository root (default: this script's repo, "
                              "i.e. the parent of scripts/)")
-    parser.add_argument("--tree", type=Path,
-                        help="build tree root that {tree} expands to (default: auto-detect "
-                             "out/dagu/<os_profile>/dagu/tree)")
+    parser.add_argument("--defconfig", type=Path,
+                        help="board defconfig relative to --device, or an absolute path "
+                             "(default: configs/dagu_defconfig)")
+    outputs = parser.add_mutually_exclusive_group()
+    outputs.add_argument("--tree", type=Path,
+                         help="require all archives under this build tree (default: detect "
+                              "out/dagu/<os_profile>/<defconfig variant>/tree/build/dagu)")
+    outputs.add_argument("--archives-dir", type=Path,
+                         help="require all archives in <tree>/build/dagu and the sibling "
+                              "native-legacy-display directory when Display is enabled")
     parser.add_argument("--check-unixnu-clean", action="store_true",
                         help="also verify ../UniXNU/ has no tracked modifications")
     try:
         return run(parser.parse_args(argv))
-    except Failure as error:
+    except (Failure, OSError, ValueError, KeyError) as error:
         fail(str(error))
         print("\ncheck-modules: FAIL")
         return 1

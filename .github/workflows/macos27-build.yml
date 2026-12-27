@@ -39,6 +39,10 @@ jobs:
         run: |
           python3 porting/macos27/check_macos_static.py
           python3 scripts/dagu/check-modules.py
+          python3 scripts/dagu/check-modules.py --defconfig configs/dagu_macos_defconfig --check-unixnu-clean
+          python3 porting/macos27/test_modules.py
+          python3 porting/macos27/test_wifi_build.py
+          python3 porting/macos27/test_macos_image.py
           python3 porting/macos27/test_storage_abi.py
           python3 porting/macos27/test_providers.py
       - name: Defconfig and fetch
@@ -122,6 +126,8 @@ jobs:
           shasum -a 256 "$candidate"
           python3 ../device/scripts/dagu/dagu-gop-display.py --macos27 --audit --candidate "$candidate"
           python3 ../device/scripts/dagu/test_macos27_hid.py --candidate "$candidate"
+          python3 ../device/porting/macos27/test_display_abi.py --candidate "$candidate"
+          python3 ../device/scripts/dagu/macos27_accelerator.py --plan scripts/data/ioaccelerator-base-abi-26C5035r.json --candidate "$candidate"
       - name: Restore legacy display and final build (Stage B)
         if: success()
         working-directory: UniXNU
@@ -135,6 +141,36 @@ jobs:
           shasum -a 256 "$candidate"
           python3 ../device/scripts/dagu/dagu-gop-display.py --macos27 --audit --candidate "$candidate"
           python3 ../device/porting/macos27/test_storage_abi.py --candidate "$candidate"
+          python3 ../device/porting/macos27/check_final_kernel.py "$candidate"
+          python3 ../device/scripts/dagu/macos27_accelerator.py --plan scripts/data/ioaccelerator-base-abi-26C5035r.json --candidate "$candidate"
+          python3 ../device/scripts/dagu/check-modules.py --device ../device --defconfig configs/dagu_macos_defconfig \
+            --archives-dir "$(dirname "$candidate")/../tree/build/dagu"
+      - name: Assemble test payload and verify boot container locally on runner
+        working-directory: UniXNU
+        run: |
+          set -euo pipefail
+          export HOMEBREW_NO_AUTO_UPDATE=1
+          brew install mtools nasm acpica
+          if ! command -v lld-link; then brew install llvm lld; fi
+          export PATH="$(brew --prefix llvm)/bin:$(brew --prefix lld)/bin:$PATH"
+          opts=(-D ../device --config ../device/unixnu.gha.toml --os macos-27)
+          # Each hosted runner is disposable. No real device ID, seed, firmware
+          # or Apple binaries are uploaded. Bind a fresh volume to its own kernel.
+          export UNIXNU_UNIQUE_CHIP_ID="$(python3 -c 'import secrets; print(secrets.token_hex(8))')"
+          python3 ./unixnu build firmware "${opts[@]}"
+          python3 ./unixnu build kernel payload --init-data "${opts[@]}"
+          work=../device/out/dagu/macos-27.3-26C5035r/dagu_macos
+          python3 ../device/porting/macos27/check_final_kernel.py "$work/kernel/kernel.macho"
+          python3 ../device/porting/macos27/test_storage_abi.py --candidate "$work/kernel/kernel.macho"
+          python3 ./unixnu bootimg "${opts[@]}" --output "$RUNNER_TEMP/boot.img"
+          python3 - "$RUNNER_TEMP/boot.json" <<'PY'
+          import json, sys
+          from pathlib import Path
+          r = json.loads(Path(sys.argv[1]).read_text())
+          assert 0 < r['ramdisk_bytes'] < r['image_bytes'] <= 201326592
+          assert r['ramdisk_encoding'] == 'uefi-chunks' and r['ramdisk_decoded_bytes'] == 224*1024**2
+          print('Experimental boot assembly, not hardware tested:', r['image_bytes'], r['image_sha256'])
+          PY
       - name: Upload build diagnostics
         if: always()
         uses: actions/upload-artifact@v4

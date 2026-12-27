@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Host-only static gate for the dagu macOS 27.3 port (no compiler needed)."""
 from __future__ import annotations
-import hashlib, sys, tomllib
+import tomllib
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
@@ -11,13 +11,6 @@ PROFILE = "macos-27.3-26C5035r"
 
 def fail(msg: str) -> None:
     print("FAIL:", msg); raise SystemExit(1)
-
-def get(d: dict, path: str):
-    cur = d
-    for key in path.split('.'):
-        if key not in cur: fail(f'missing {path} in board.toml')
-        cur = cur[key]
-    return cur
 
 def read_series(path: Path):
     entries = []
@@ -39,18 +32,33 @@ def main() -> None:
         'device:patches/xnu-12377/storage-series',
     ]
     if series != expected: fail(f'patch_series order mismatch: {series!r}')
-    arch = UNIXNU / 'profiles/arch/arm64e/patches/xnu/series'
-    osx = UNIXNU / 'profiles/os/macos-27.3-26C5035r/patches/xnu/series'
-    local = [REPO / 'patches/xnu-12377' / n for n in ('soc-series','series','swpac-series','storage-series')]
-    for p in [arch, osx, *local]:
-        if not p.is_file(): fail(f'missing series {p}')
-    counts = [len(read_series(arch)), 2, len(read_series(osx)), 1, 14, 2]
-    if counts[0] != 98: fail(f'arch series count is {counts[0]}, expected 98')
-    if counts[2] != 77: fail(f'macos os series count is {counts[2]}, expected 77')
-    for p in local:
-        for e in read_series(p):
-            if ':' not in e and not (p.parent / e).is_file(): fail(f'local patch missing: {e}')
-    total = sum(counts)
+    roots = {'device': REPO, 'arch': UNIXNU / 'profiles/arch/arm64e',
+             'os': UNIXNU / 'profiles/os' / PROFILE}
+
+    def resolve(reference, relative_to):
+        scope, sep, rel = reference.partition(':')
+        if sep and scope not in roots:
+            fail(f'unrecognised patch scope: {reference}')
+        p = ((roots[scope] / rel) if sep else relative_to / reference).resolve()
+        if not (p.is_relative_to(REPO.resolve()) or p.is_relative_to(UNIXNU.resolve())):
+            fail(f'patch outside checkout: {reference}')
+        if not p.is_file() or not p.stat().st_size:
+            fail(f'empty or missing patch file: {p}')
+        return p
+
+    counts, seen = [], set()
+    for reference, expected_count in zip(series, [98, 2, 77, 1, 14, 2], strict=True):
+        manifest = resolve(reference, REPO)
+        entries = read_series(manifest)
+        counts.append(len(entries))
+        if len(entries) != expected_count:
+            fail(f'{reference} contains {len(entries)} entries, expected {expected_count}')
+        for entry in entries:
+            p = resolve(entry, manifest.parent)
+            if p in seen:
+                fail(f'duplicate patch: {p}')
+            seen.add(p)
+    total = len(seen)
     if total != 194: fail(f'patch total is {total}, expected 194')
     df = (REPO / 'configs/dagu_macos_defconfig').read_text(encoding='utf-8')
     for key in ('CONFIG_XNU_SW_PAC=y','CONFIG_XNU_BUILD_ARCHIVES=y','CONFIG_XNU_KERNEL_CHAINED_FIXUPS=y'):
@@ -64,9 +72,7 @@ def main() -> None:
     if not (REPO / 'package/drivers/SwPac/DaguSwPacBootstrap.cpp').is_file(): fail('SwPac bootstrap missing')
     bi = (REPO / 'package/core/Board/DaguBoardInit.cpp').read_text(encoding='utf-8')
     if 'dagu_swpac_probe_and_init' not in bi: fail('DaguBoardInit missing SwPac weak call')
-    files = [arch, osx, *local]
-    for p in files: p.read_bytes().decode('utf-8')
     print(f'PASS macOS static gate: {total} patches; config flags, SwPac wiring, series order and UTF-8 checked')
-    print(f'  arch={counts[0]} soc=2 os={counts[2]} device=1 swpac=14 storage=2')
+    print(f'  arch={counts[0]} soc={counts[1]} os={counts[2]} device={counts[3]} swpac={counts[4]} storage={counts[5]}')
 
 if __name__ == '__main__': main()

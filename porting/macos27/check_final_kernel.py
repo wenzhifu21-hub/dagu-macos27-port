@@ -1,0 +1,57 @@
+"""Verify the linked Stage B kernel, including dagu providers absent in Stage A."""
+import argparse
+import hashlib
+from pathlib import Path
+import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'scripts/dagu'))
+from macos27_fileset import Fileset, require
+import macos27_display as display
+import macos27_hid as hid
+
+
+def check(image):
+    k = image.symbols('com.apple.kernel')
+    pure = k['___cxa_pure_virtual']
+    # Probe symbols also exist in Stage A. Require the concrete C++ providers.
+    legacy = '__ZTV19NativeLegacyDisplay'
+    require(legacy in k, 'no NativeLegacyDisplay in this kernel (Stage A?)')
+    providers = {
+        legacy: (display.SLOTS, [int(slot[1], 16) for slot in display.ABI['slots']]),
+        '__ZTV14AGXAccelerator': (display.BASE, [int(slot[1], 16) for slot in display.ABI['slots'][:display.BASE]]),
+    }
+    handset = hid.verify(image)
+    for name in ('__ZTV12DaguHidInput', '__ZTV13DaguSensorHid'):
+        providers[name] = (hid.HID_SLOTS, handset['diversities'])
+    for name, (count, diversity) in providers.items():
+        require(name in k, f'missing provider {name}')
+        table = k[name]
+        targets = image.slots(table, count)
+        require(pure not in targets, f'abstract provider: {name}')
+        for i, expected in enumerate(diversity):
+            require(image.word(table + 16 + i*8) >> 32 & 65535 == expected,
+                    f'{name} slot {i} changed ABI')
+        if name == legacy:
+            owned = {v for s, v in k.items() if s.startswith(('__ZN19NativeLegacyDisplay', '__ZNK19NativeLegacyDisplay'))}
+            for i in display.PURE:
+                require(targets[i] in owned, f'unimplemented Legacy slot {i}')
+        if name.endswith(('DaguHidInput', 'DaguSensorHid')):
+            desc = '__ZNK' + name[5:] + '19newReportDescriptorEPP18IOMemoryDescriptor'
+            require(targets[hid.DESCRIPTOR] == k.get(desc), f'missing report descriptor {desc}')
+        print(f'PASS {name}: {count} concrete slots')
+    for name in ('_dagu_touch_probe', '_dagu_hid_button_send', '_dagu_sensors_probe',
+                 '_dagu_sensors_handle_command', '_native_legacy_direct_snapshot',
+                 '_native_ufs_store_open', '_dagu_accelerator_allocate'):
+        require(name in k and image.executable(k[name]), f'missing routine {name}')
+    if '_nw_wifi_stats' in k:
+        require(not image.executable(k['_nw_wifi_stats']), 'Wi-Fi statistics bound to code')
+    print('PASS final providers, SHA-256', hashlib.sha256(image.blob).hexdigest())
+
+
+if __name__ == '__main__':
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('candidate', type=Path)
+    try:
+        check(Fileset(parser.parse_args().candidate))
+    except (ValueError, KeyError) as exc:
+        raise SystemExit(f'Stage B check failed: {exc}')
