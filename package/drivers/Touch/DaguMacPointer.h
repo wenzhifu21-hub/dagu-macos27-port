@@ -52,8 +52,16 @@ static inline bool dagu_mac_scroll(const DaguMacPointerState &prev, const HxTouc
         if (!first) first = &p;
         sumY += p.y;
     }
-    if (!prev.scrolling && count < 2u) return false;
-    step.next.scrolling = count > 0u;
+    if (!prev.scrolling && count < 2u) {
+        // A replacement slot or an advertised contact with no usable coordinates is not a tap.
+        // Discard the deferred press and wait for a clean lift before starting a new gesture.
+        if (prev.pending && ((first && first->id != prev.mouse.id[0]) || (!first && frame.count))) {
+            step.next.scrolling = true;
+            return true;
+        }
+        return false;
+    }
+    step.next.scrolling = count > 0u || frame.count > 0u;
     if (prev.mouse.count && !prev.pending) {
         dagu_mac_mouse_report(step, prev.mouse.x[0], prev.mouse.y[0], false, flipY);
     }

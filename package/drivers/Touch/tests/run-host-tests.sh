@@ -12,7 +12,8 @@
 #      F2 write phases, the 4-byte little-endian address latch, the read-control write, the 71-byte
 #      event fetch), the probe's accept / safe-mode / retry / NODEV logic, the packet decode and
 #      every guard (all-zero packet, checksum, release frame, out-of-range coordinate, count nibble
-#      wider than the point slots), plus the timeout recovery when the bus stops answering;
+#      wider than the point slots), plus the timeout recovery when the bus stops answering.
+#      mac_pointer_test.cpp exercises the pointer, optional wheel and poll-thread lift retry logic.
 #   2. no object carries a static constructor -- Hx83121.c and the GENI units are called from probe
 #      threads that run before any IOKit class is registered, so a __mod_init_func slot would be a
 #      boot-order bug. Both spellings are gated (the local __GLOBAL__sub_I_* symbol and the section
@@ -85,6 +86,16 @@ if [ -z "$CHECKS" ]; then
     echo "touch: touch_test printed no check count" >&2
     exit 1
 fi
+
+echo "== touch: macOS pointer and HID release recovery"
+# shellcheck disable=SC2086
+$CXX $SYSROOT_FLAG $CXX_FLAGS $CODESIGN_FLAG $INCLUDES \
+    -fsanitize=address,undefined -fno-omit-frame-pointer \
+    "$HERE/mac_pointer_test.cpp" -o "$OUT/mac-pointer-test"
+"$OUT/mac-pointer-test"
+# shellcheck disable=SC2086
+$CXX $SYSROOT_FLAG $CXX_FLAGS $INCLUDES -ffreestanding -nostdlibinc \
+    -fsyntax-only "$HERE/mac_pointer_test.cpp"
 
 echo "== touch: no translation unit carries a static constructor"
 TOOLCHAIN_PREFIX=""

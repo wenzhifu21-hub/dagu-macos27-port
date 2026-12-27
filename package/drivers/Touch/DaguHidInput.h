@@ -1,8 +1,8 @@
 /* SPDX-License-Identifier: BSD-2-Clause-Patent */
-/* Board glue for the dagu (Xiaomi Pad 6, SM8250 "kona", iPadOS 17.7.11) touch screen, as three pieces that only meet
+/* Board glue for the dagu (Xiaomi Pad 5 Pro 12.4, SM8250 "kona") touch screen, as three pieces that only meet
  * through this header:
  *
- *   DaguHidInput.cpp      the owned IOHIDDevice (digitizer-only, Report ID 3, ten fingers) and dagu_hid_touch_send();
+ *   DaguHidInput.cpp      the owned IOHIDDevice (macOS pointer or iPadOS digitizer) and dagu_hid_touch_send();
  *   DaguTouchRuntime.cpp  the kernel thread that maps GCC/TLMM/QUP/SE4, probes the HX83121A and polls it when the
  *                         interrupt line is low, calling dagu_hid_touch_send() with each decoded frame;
  *   DaguTouchProbe.cpp    the boot-arg gate (`dagu-touch=1`): registers the HID classes between preModLoad and

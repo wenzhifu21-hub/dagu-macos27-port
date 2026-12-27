@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
-// The dagu touch screen's runtime (Xiaomi Pad 6, SM8250-AC): one kernel thread owns the QUPv3 wrap-0 serial
+// The dagu touch screen's runtime (Xiaomi Pad 5 Pro 12.4, SM8250-AC): one kernel thread owns the QUPv3 wrap-0 serial
 // engine 4 (SPI, spi@990000), the HX83121A controller behind it and the interrupt line, and hands every
 // decoded frame to the owned digitizer (DaguHidInput.cpp) through dagu_hid_touch_send().
 //
@@ -43,6 +43,7 @@
 #include "DaguTouchBoard.h"
 #include "Hx83121.h"
 #include "DaguHidInput.h"
+#include "DaguTouchRelease.h"
 
 namespace {
 
@@ -200,6 +201,7 @@ struct Session {
     Window engine;
     QcomGeniSpi spi;
     UINT32 idValue;
+    DaguTouchRelease release;
 };
 
 UINT32 ioRead(VOID *context, UINT32 reg)
@@ -340,15 +342,27 @@ INT32 readFrameWithRetry(Session &session, HxTouchFrame &frame)
     return result;
 }
 
+/* Keep servicing a failed lift even when the bus is dead and re-probes are backing off. */
+VOID recoverSleep(Session &session, UINT32 ms)
+{
+    while (session.release.pending() && ms > DaguTouchRelease::retryMs) {
+        IOSleep(DaguTouchRelease::retryMs);
+        ms -= DaguTouchRelease::retryMs;
+        session.release.service(touchNowMs(), dagu_hid_touch_release_all);
+    }
+    IOSleep(ms);
+}
+
 /* Lift every finger, reset the controller and re-probe until it answers. Never returns the thread: a failed
  * probe backs off (growing, capped) and retries, so a dead bus cannot spin a core or flood the log. */
 VOID recover(Session &session, UINT32 &resets, UINT32 &failedRecoveries)
 {
-    (void)dagu_hid_touch_release_all();
+    session.release.fault(touchNowMs(), true);
     for (;;) {
+        session.release.service(touchNowMs(), dagu_hid_touch_release_all);
         resets++;
         pulseReset(0);
-        IOSleep(200u);
+        recoverSleep(session, 200u);
         const INT32 result = probe(session);
         if (result == 0) {
             if (failedRecoveries != 0u || resets <= kLoggedRecoveries || (resets % 10u) == 0u) {
@@ -366,7 +380,7 @@ VOID recover(Session &session, UINT32 &resets, UINT32 &failedRecoveries)
             LOG_WARN(TAG_TOUCH, TOUCH_RT, "reset #%u re-probe failed rc=%d (consecutive=%u); backing off %u ms\n",
                      resets, result, failedRecoveries, backoff);
         }
-        IOSleep(backoff);
+        recoverSleep(session, backoff);
     }
 }
 
@@ -382,6 +396,9 @@ VOID poll(Session &session)
     UINT32 failedRecoveries = 0;
     for (;;) {
         IOSleep(kPollMs);
+        // An all-up packet may be the last interrupt of the session.
+        if (session.release.armed())
+            session.release.service(touchNowMs(), dagu_hid_touch_release_all);
         if (!attention()) continue;
         /* One assertion drains at most kMaxFramesPerWake frames; a line that stays low is bounded by that
          * cap and by the 2 ms poll floor above, so it can never starve the CPU. */
@@ -396,7 +413,7 @@ VOID poll(Session &session)
                               errors, session.spi.snapIrq, session.spi.snapStatus);
                 }
                 /* After a few consecutive faults, lift what the event driver still believes is down. */
-                if (consecutiveErrors >= kReleaseAfterFaults) (void)dagu_hid_touch_release_all();
+                session.release.fault(touchNowMs(), consecutiveErrors >= kReleaseAfterFaults);
                 if (consecutiveErrors >= kMaxReadErrors) {
                     if (resets < kLoggedRecoveries || (resets % 10u) == 0u) {
                         LOG_ERROR(TAG_TOUCH, TOUCH_RT, "bus dead after %u consecutive errors; resetting\n",
@@ -415,7 +432,7 @@ VOID poll(Session &session)
                 /* Checksum mismatch or an all-zero packet: the controller has not finished writing it. */
                 invalid++;
                 consecutiveInvalid++;
-                if (consecutiveInvalid >= kReleaseAfterFaults) (void)dagu_hid_touch_release_all();
+                session.release.fault(touchNowMs(), consecutiveInvalid >= kReleaseAfterFaults);
                 if (consecutiveInvalid > kMaxInvalidFrames) {
                     if (resets < kLoggedRecoveries || (resets % 10u) == 0u) {
                         LOG_ERROR(TAG_TOUCH, TOUCH_RT, "%u consecutive invalid frames; resetting controller\n",
@@ -431,7 +448,12 @@ VOID poll(Session &session)
             frames++;
             if (frame.count > 0u) publishTouchActive();
             if (frame.overEdge != 0u) gTouchOverEdge += frame.overEdge;
-            const INT32 sent = dagu_hid_touch_send(&frame);
+            // Drain the controller while a lift is pending, without replaying old gestures later.
+            INT32 sent = (INT32)kIOReturnBusy;
+            if (!session.release.pending()) {
+                sent = dagu_hid_touch_send(&frame);
+                session.release.submitted(frame, sent == 0, sent == 0 ? 0u : touchNowMs());
+            }
             if (frames <= kLoggedFrames) {
                 UINT32 x = 0, y = 0;
                 for (UINT32 index = 0; index < HX83121_MAX_POINTS; index++) {
