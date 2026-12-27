@@ -11,6 +11,11 @@ FLAGS := -Wno-c99-designator -Wno-reorder-init-list -Wno-deprecated-declarations
          -fno-sanitize=signed-integer-overflow -mgeneral-regs-only
 
 STRIP_SRCS := DaguUsbCdc.cpp DaguUsbMux.cpp
+ifeq ($(UNIXNU_XNU_TARGET),macosx)
+# IOUSBDeviceFamily and AppleUSBDeviceMux own their metaclasses on 26C5035r.
+DEFINES += DAGU_MACOS_USB_CDC=1
+else
 CTOR_SRCS  := DaguUsbHostMarker.cpp
+endif
 EXPORTS    := dagu_usb_debug_probe
 include $(BUILD_MODULE)

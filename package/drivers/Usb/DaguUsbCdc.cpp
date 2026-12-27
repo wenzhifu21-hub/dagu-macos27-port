@@ -52,7 +52,9 @@
 // machine are both pinned byte for byte by package/UsbDagu/tests, which is why this file only
 // decides *when* to feed them and *what* to do with the action they report.
 #include "DaguUsbMux.h"
+#if !defined(DAGU_MACOS_USB_CDC)
 #include "DaguUsbHostMarker.h"
+#endif
 #include "DaguUsbWire.h"
 
 // DebugUtil v2: the module's log masks default to all-zero, so this driver opens its own
@@ -2905,7 +2907,9 @@ static VOID daguMuxResetAll(VOID)
 static VOID daguResetVendorState(VOID)
 {
     gVendorConfigured = 0;
+#if !defined(DAGU_MACOS_USB_CDC)
     dagu_usb_host_marker_withdraw(); /* v44: an unconfigured interface has no host */
+#endif
     gVendorOutArmed = false;
     gVendorOutRsc = 0;
     gVendorInBusy = false;
@@ -2986,11 +2990,13 @@ static VOID daguEnableDataEndpoints(DaguUsbHw &hw)
         hw.wr(DWC3_DALEPENA, hw.rd(DWC3_DALEPENA) | DWC3_DALEPENA_EP(DAGU_USB_DEP_VENDOR_OUT) |
                                   DWC3_DALEPENA_EP(DAGU_USB_DEP_VENDOR_IN));
         gVendorConfigured = 1u;
+#if !defined(DAGU_MACOS_USB_CDC)
     /* v44: the host can only pair while lockdownd's detect_connected_usb_host() finds a
      * service it recognises, and it only looks after our gadget has been configured -- so the
      * marker is published here, next to the interface announcement, rather than at probe
      * time. */
     (VOID)dagu_usb_host_marker_publish();
+#endif
     }
     daguArmBulkOut(hw);
     daguArmVendorOut(hw);
@@ -5528,6 +5534,11 @@ static VOID daguHandleCommand(CHAR8 *raw)
                 s.reply.writeStr(buf);
             }
         }
+#if defined(DAGU_MACOS_USB_CDC)
+    } else if (daguStrEq(raw, "usb.hostmarker") || daguStrEq(raw, "usb.muxhost") ||
+               daguStrStarts(raw, "usb.muxhost ")) {
+        s.reply.writeStr("[usb] iPadOS host markers unavailable on macOS\r\n");
+#else
     } else if (daguStrEq(raw, "usb.muxhost")) {
         s.reply.writeStr("[usb] usb.muxhost: usage: usb.muxhost resync\r\n");
     } else if (daguStrStarts(raw, "usb.muxhost ")) {
@@ -5584,6 +5595,7 @@ static VOID daguHandleCommand(CHAR8 *raw)
         } else {
             s.reply.writeStr("[usb] HOSTMARKER: matching failed (no dictionary)\r\n");
         }
+#endif
     } else if (daguStrEq(raw, "usb.procs") || daguStrStarts(raw, "usb.procs ")) {
         // pid -> ppid/status/name through proc_name + the procdiag helper, 64 lines at most;
         // `[filter]` is a case-insensitive substring match. Nothing here is called from the USB
@@ -5944,7 +5956,9 @@ static VOID daguPollUsbEventsInner(DaguSession &s)
                     // to lockdownd past a reset would keep a slot and a peer alive for nobody.
                     daguMuxResetAll();
                     gVendorConfigured = 0;
+#if !defined(DAGU_MACOS_USB_CDC)
                     dagu_usb_host_marker_withdraw(); /* v44: the host is gone */
+#endif
                     hw.configured = 0;
                     hw.hostReady = false;
                     hw.wr(DWC3_DCFG, hw.rd(DWC3_DCFG) & ~DWC3_DCFG_DEVADDR_MASK);
@@ -5962,7 +5976,9 @@ static VOID daguPollUsbEventsInner(DaguSession &s)
                     daguEndDepTransfer(hw, DAGU_USB_DEP_VENDOR_IN, gVendorInRsc, gVendorInBusy);
                     daguMuxResetAll();
                     gVendorConfigured = 0;
+#if !defined(DAGU_MACOS_USB_CDC)
                     dagu_usb_host_marker_withdraw(); /* v44: the host is gone */
+#endif
                     hw.configured = 0;
                     hw.hostReady = false;
                 }
