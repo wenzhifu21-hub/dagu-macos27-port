@@ -63,6 +63,14 @@ def stage(tree):
     for name in ('kits', 'patches', 'profiles'):
         (tree / name).symlink_to(UPSTREAM / name, target_is_directory=True)
     shutil.copytree(UPSTREAM / 'scripts', tree / 'scripts', ignore=shutil.ignore_patterns('__pycache__'))
+    # addon-add-dir preserves POSIX execution bits. copyfile does not, and the
+    # embedded Turnip image must be executable on the target before sealing.
+    recipe = tree / 'scripts/build-adreno-metal-plugin.py'
+    content = recipe.read_text()
+    copy = 'shutil.copyfile(TURNIP, turnip_lib)'
+    if content.count(copy) != 1:
+        raise ValueError('unexpected Turnip staging recipe')
+    recipe.write_text(content.replace(copy, copy + '\nturnip_lib.chmod(0o755)'))
     bridge = tree / 'scripts/build-adreno-metal-bridge.py'
     recipe = bridge.read_text()
     marker = "    '0096-consumer-worker-start.patch',\n]]"
