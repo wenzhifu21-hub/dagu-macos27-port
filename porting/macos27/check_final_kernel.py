@@ -50,6 +50,9 @@ def check(image, wifi=False, read_only=False):
             owned = {v for s, v in k.items() if s.startswith(('__ZN19NativeLegacyDisplay', '__ZNK19NativeLegacyDisplay'))}
             for i in display.PURE:
                 require(targets[i] in owned, f'unimplemented Legacy slot {i}')
+            for i, method in ((470, '__ZNK19NativeLegacyDisplay19are_timings_enabledEv'),
+                              (471, '__ZN19NativeLegacyDisplay25clear_up_swap_queue_gatedEv')):
+                require(targets[i] == k.get(method), f'wrong display queue method at slot {i}: {method}')
         if name.endswith(('DaguHidInput', 'DaguSensorHid')):
             desc = '__ZNK' + name[5:] + '19newReportDescriptorEPP18IOMemoryDescriptor'
             require(targets[hid.DESCRIPTOR] == k.get(desc), f'missing report descriptor {desc}')

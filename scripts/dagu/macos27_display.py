@@ -106,6 +106,9 @@ def verify(image):
         require(mg[name] == slots[index], f'unexpected base method {name}')
         bindings[name] = slots[index]
     refresh = '__ZNK25IOMobileFramebufferLegacy27get_timing_attributes_gatedEPN5IOMFB23RefreshTimingAttributesEb'
+    clear = '__ZN25IOMobileFramebufferLegacy25clear_up_swap_queue_gatedEv'
+    require(mg[clear] == slots[471], 'wrong swap queue cleanup method')
+    bindings[clear] = slots[471]
     require(mg[refresh] == slots[423], 'wrong refresh super method')
     name, suffix = ABI['names']['getRefreshAttributes']
     bindings[f'__ZN{LEGACY}{len(name)}{name}{suffix}'] = slots[423]
@@ -118,8 +121,8 @@ def roster_header():
     abi = ABI
     D, R, N = abi['display'], abi['request'], abi['notify']
     by_slot = {slot: name for name, slot in abi['methods'].items()}
-    renames = [f'#define {base} {name}\n' for base, (name, _) in abi['names'].items()]
-    require(len(renames) == SLOTS - BASE, 'incomplete display declarations')
+    renames = [f'#define {base} {name}\n' for base, (name, _) in abi['names'].items() if name != base]
+    require(len(abi['names']) == SLOTS - BASE, 'incomplete display declarations')
     header = f'''// SPDX-License-Identifier: BSD-2-Clause-Patent
 // dagu macOS 27.3 (26C5035r), layout from UniXNU-sheng.
 #pragma once
@@ -132,7 +135,7 @@ static constexpr unsigned kLegacyVsyncClients={D['vsync_clients']};
 static constexpr unsigned kRequestRect0={R['rect0']},kRequestRect1={R['rect1']},kRequestMasks={R['masks']},kRequestOptions={R['options']},kRequestDims={R['dims']},kRequestSurfaces={R['surfaces']},kRequestNext={R['next']};
 #define NATIVE_LEGACY_LEAVES(LEAF)
 #define NATIVE_LEGACY_DEFAULT_SURFACE 1
-#define NATIVE_LEGACY_CANCEL_SWAPS 1
+#define NATIVE_LEGACY_CLEAR_SWAP_QUEUE 1
 #define NATIVE_LEGACY_MACOS 1
 #define NATIVE_LEGACY_PROTECTION_BITS 1
 static constexpr unsigned kLegacyCurrentSwap={D['current']};

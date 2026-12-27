@@ -66,7 +66,7 @@ class IOService { public: virtual ~IOService(); char storage[128];
             (root / 'OriginalLegacyFramebufferABI.h').write_text(display.roster_header())
             overrides = []
             for name, i in display.ABI['methods'].items():
-                if i in display.PURE:
+                if i in display.PURE or i == 471:
                     proto = display.ABI['prototypes'][name].removesuffix('=0')
                     overrides.append(proto + ' override;')
             src.write_text('#include "OriginalLegacyFramebufferABI.h"\n'
@@ -78,10 +78,23 @@ class IOService { public: virtual ~IOService(); char storage[128];
             names = obj.vtable_names(vt, display.SLOTS)
             for i in range(display.BASE, display.SLOTS):
                 with self.subTest(slot=i):
-                    self.assertEqual('12DisplayProbe' in names[i], i in display.PURE)
+                    self.assertEqual('12DisplayProbe' in names[i], i in display.PURE or i == 471)
                     word = obj.word(vt + 16 + 8*i)
                     self.assertEqual(word >> 48, 0x8001)
                     self.assertEqual((word >> 32) & 65535, int(display.ABI['slots'][i][1], 16))
+            self.assertEqual(names[470], '__ZNK12DisplayProbe19are_timings_enabledEv')
+            self.assertEqual(names[471], '__ZN12DisplayProbe25clear_up_swap_queue_gatedEv')
+
+    def test_timing_query_is_not_cancellation(self):
+        header = display.roster_header()
+        self.assertIn('#define NATIVE_LEGACY_CLEAR_SWAP_QUEUE 1', header)
+        self.assertNotIn('NATIVE_LEGACY_CANCEL_SWAPS', header)
+        backend = ROOT.parent / 'UniXNU/drivers/GopFramebuffer/NativeLegacyDisplay.cpp'
+        source = backend.read_text(encoding='utf-8')
+        query = source.split('bool are_timings_enabled() const override {', 1)[1].split('}', 1)[0]
+        self.assertEqual(query.strip(), 'return false;')
+        self.assertIn('void clear_up_swap_queue_gated() override {', source)
+        self.assertIn('IOMobileFramebufferLegacy::clear_up_swap_queue_gated();', source)
 
     def test_function_and_data_bindings(self):
         with tempfile.TemporaryDirectory() as td:
@@ -121,7 +134,7 @@ class CandidateTests(unittest.TestCase):
         self.assertEqual(len(check['slots']), 483)
         self.assertEqual(check['instance_bytes'], 0x23a0)
         self.assertEqual(check['abstract'], [318, 320, 361, 362, 428, 429, 462, 463, 470])
-        for i in (22, 100, 190, 191, 245, 259, 423):
+        for i in (22, 100, 190, 191, 245, 259, 423, 471):
             self.assertIn(check['slots'][i], check['bindings'].values())
         accel.verify(self.image, PLAN)
 
