@@ -1,2 +1,3 @@
 # Keep upstream verified SystemOS/App/Data paths. No single-APFS mount patch.
 dagu-macos27-stack-shift.patch
+dagu-usb-root-recovery.patch

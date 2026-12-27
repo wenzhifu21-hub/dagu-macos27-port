@@ -16,8 +16,59 @@ static void fresh()
     wire.feed(reinterpret_cast<const UINT8 *>("I01"), 3);
 }
 
+struct FakeController {
+    UINT32 dctl = DWC3_DCTL_RUN_STOP | 0x10F00000u;
+    UINT32 dsts = 0, writes = 0, badAccess = 0;
+    UINT32 rd(UINT32 offset) {
+        if (offset == DWC3_DCTL) return dctl;
+        if (offset == DWC3_DSTS) return dsts;
+        ++badAccess;
+        return 0;
+    }
+    void wr(UINT32 offset, UINT32 value) {
+        if (offset != DWC3_DCTL) ++badAccess;
+        ++writes;
+        dctl = value;
+    }
+};
+
 int main()
 {
+    FakeController hw;
+    UINT32 elapsed = 0;
+    hw.dctl = DWC3_DCTL_CSFTRST;
+    CHECK(!waitForCoreReset(hw, [&](UINT32 us) { elapsed += us; }));
+    CHECK(elapsed == 500000u && hw.writes == 0u);
+    elapsed = 0;
+    CHECK(waitForCoreReset(hw, [&](UINT32 us) {
+        elapsed += us;
+        if (elapsed >= 15u) hw.dctl &= ~DWC3_DCTL_CSFTRST;
+    }));
+    CHECK(elapsed == 15u && !hw.badAccess);
+    hw = {};
+    elapsed = 0;
+    CHECK(disconnectRoot(hw, [&](UINT32 us) {
+        elapsed += us;
+        if (elapsed >= 150u && !(hw.dctl & DWC3_DCTL_RUN_STOP))
+            hw.dsts = DWC3_DSTS_DEVCTRLHLT;
+    }));
+    CHECK(elapsed == 150u && hw.dctl == 0x10F00000u && hw.writes == 1u && !hw.badAccess);
+    hw = {};
+    elapsed = 0;
+    CHECK(!disconnectRoot(hw, [&](UINT32 us) { elapsed += us; }));
+    CHECK(elapsed == 5000u && hw.dctl == 0x10F00000u && hw.writes == 1u && !hw.badAccess);
+
+    // The mount path can cancel before enumeration, between successful
+    // reads, or while an OUT completion is pending. Never reconnect.
+    for (auto phase : {RootWire::Waiting, RootWire::Idle, RootWire::Pending,
+                       RootWire::Receiving, RootWire::Done, RootWire::Failed}) {
+        wire.phase = phase;
+        wire.abort();
+        wire.resetBus();
+        wire.feed(reinterpret_cast<const UINT8 *>("DAGUHI01"), 8);
+        CHECK(wire.state() == RootWire::Failed && !wire.begin(0, 1));
+    }
+    memset(&wire, 0, sizeof(wire));
     const UINT64 end = rootBytes / 4096;
     CHECK(validCompletion(2, bulkBytes-8, 0, bulkBytes));
     CHECK(validCompletion(0, 0, 0, 0));

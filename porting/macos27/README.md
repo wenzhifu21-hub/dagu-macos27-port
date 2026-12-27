@@ -20,7 +20,7 @@
 
 ## 代码入口和默认行为
 
-- [机型配置](../../board.toml) 与 [defconfig](../../configs/dagu_macos_defconfig) 选择 arm64e 和 macOS ABI。补丁顺序为 98 个架构补丁、2 个 SoC 补丁、77 个系统补丁、1 个板级补丁、14 个 SW-PAC 补丁和 1 个存储栈补丁。旧的单卷补丁不参与构建。
+- [机型配置](../../board.toml) 与 [defconfig](../../configs/dagu_macos_defconfig) 选择 arm64e 和 macOS ABI。当前共 194 个补丁，顺序为 98 个架构补丁、2 个 SoC 补丁、77 个系统补丁、1 个板级补丁、14 个 SW-PAC 补丁和 2 个存储系列补丁。新增的第 194 个补丁处理临时 USB 根盘失败后的恢复路径。旧的单卷补丁不参与构建。
 - 固件先保留 6 GiB 的内核窗口，声明 7 GiB 连续内存。首测需要确认固件实测范围。8 核按 4E + 4P 描述。计时器物理频率为 19.2 MHz，面向系统的时间基准为 24 MHz。
 - [显示适配](../../scripts/dagu/dagu-gop-display.py) 先按目标系统的实际类表校验，再生成实现。首测走 GOP 和 CPU 拷贝，固定 60 Hz。诊断版不带 Metal，桌面实验版额外带 A650 Metal 插件。两者都未启用 DPU 直接扫描或 120 Hz。1600×2560 模式按 12.4 英寸估算为 243 PPI。Adreno 库入链不表示 GPU 加速可用。
 - [触摸](../../package/drivers/Touch/DaguMacPointer.h) 将手指移动转成绝对指针报告，支持可选的双指滚轮和抬手失败重试。多点触控、触控笔和实际坐标映射仍需验证。同时按住两个音量键再松开会发送 Option-Command-F5，尝试打开可选择屏幕键盘的辅助功能面板。可用 `dagu-a11y-keys=0` 关闭。USB 设备模式可选[只读控制台](../../package/drivers/Usb/README.md)或独占的 Windows 供盘。[主机模式的硬件与 ABI 差异](USB_HOST.md) 另有记录。

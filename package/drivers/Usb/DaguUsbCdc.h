@@ -19,6 +19,11 @@ extern "C" {
 // probe). Gated by "dagu-usb=1"; idempotent; returns after the thread is started, never
 // blocks the caller.
 VOID dagu_usb_debug_probe(void);
+#if defined(DAGU_MACOS_USB_CDC)
+// Permanently cancel this boot's dedicated remote root. Safe to repeat.
+// The USB pump owns MMIO and performs the actual disconnect asynchronously.
+VOID dagu_usb_root_abort(void);
+#endif
 
 #ifdef __cplusplus
 }

@@ -2,6 +2,15 @@ name: macOS 27 kernel build
 
 on:
   workflow_dispatch:
+    inputs:
+      desktop:
+        description: Build the A650 desktop runtime on Apple Silicon
+        type: boolean
+        default: true
+      usb_root:
+        description: Use the RAM-only firmware and PC-backed USB root
+        type: boolean
+        default: true
   push:
     branches: ['codex/dagu-26c5035r']
     paths-ignore: ['**/*.md', '.github/workflows/dagu-firmware.yml', '.github/workflows/dagu-media.yml', '.github/workflows/dagu-validation.yml', '.github/workflows/dagu-metal.yml', 'scripts/dagu/macos27_metal.py', 'patches/dagu-macos27-shared-memory.patch']
@@ -12,7 +21,7 @@ permissions:
 jobs:
   probes:
     if: "!contains(github.event.head_commit.message, '[media only]')"
-    runs-on: ${{ contains(github.event.head_commit.message, '[desktop]') && 'macos-26' || 'macos-26-intel' }}
+    runs-on: ${{ (inputs.desktop || contains(github.event.head_commit.message, '[desktop]')) && 'macos-26' || 'macos-26-intel' }}
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
@@ -37,6 +46,7 @@ jobs:
             -Ipackage/soc/Qcom -Ipackage/soc/Qcom/geni package/drivers/Touch/tests/mac_pointer_test.cpp -o "$RUNNER_TEMP/dagu-pointer"
           "$RUNNER_TEMP/dagu-pointer"
           python3 porting/macos27/test_macos_image.py
+          python3 porting/macos27/test_darwinboot_parser.py
           python3 porting/macos27/test_macos_root.py
           python3 porting/macos27/test_macos_hooks.py
           python3 porting/macos27/test_trust.py
@@ -55,11 +65,11 @@ jobs:
   kernel:
     needs: probes
     if: "!contains(github.event.head_commit.message, '[host only]') && !contains(github.event.head_commit.message, '[firmware only]') && !contains(github.event.head_commit.message, '[media only]')"
-    runs-on: ${{ contains(github.event.head_commit.message, '[desktop]') && 'macos-26' || 'macos-26-intel' }}
+    runs-on: ${{ (inputs.desktop || contains(github.event.head_commit.message, '[desktop]')) && 'macos-26' || 'macos-26-intel' }}
     timeout-minutes: 210
     env:
       DAGU_UFS_READ_ONLY: "1"
-      DAGU_REQUIRE_USB_ROOT: ${{ contains(github.event.head_commit.message, '[usb root]') && '1' || '0' }}
+      DAGU_REQUIRE_USB_ROOT: ${{ (inputs.usb_root || contains(github.event.head_commit.message, '[usb root]')) && '1' || '0' }}
     steps:
       - name: Checkout dagu device repo
         uses: actions/checkout@v4
@@ -285,7 +295,7 @@ jobs:
           fi
           echo "DAGU_EDK_BIN=$linker:$brew_bin" >> "$GITHUB_ENV"
       - name: Build the desktop A650 bundle and verify its runtime on the same runner
-        if: contains(github.event.head_commit.message, '[desktop]')
+        if: inputs.desktop || contains(github.event.head_commit.message, '[desktop]')
         shell: bash
         run: |
           set -euo pipefail

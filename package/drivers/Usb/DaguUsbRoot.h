@@ -3,6 +3,7 @@
 // addresses or lengths, no storage writes.  VerifiedRoot authenticates the data.
 #pragma once
 #include "types.h"
+#include "DaguUsbHw.h"
 #include <string.h>
 
 namespace dagu_cdc {
@@ -11,6 +12,30 @@ constexpr UINT32 bulkBytes = 32768u;
 constexpr UINT32 requestBytes = 24u;
 constexpr UINT32 maxPages = 32u;
 static_assert(rootBytes % 4096 == 0);
+
+// Only the USB pump may touch the controller. A caller on the mount path
+// cancels via RootWire::abort(), including when the first reads succeeded
+// but the root could not be verified or published.
+template<class Controller, class Delay>
+bool waitForCoreReset(Controller &hw, Delay delay)
+{
+    for (UINT32 i = 0; i < 100000u; ++i) {
+        if (!(hw.rd(DWC3_DCTL) & DWC3_DCTL_CSFTRST)) return true;
+        delay(5u);
+    }
+    return !(hw.rd(DWC3_DCTL) & DWC3_DCTL_CSFTRST);
+}
+
+template<class Controller, class Delay>
+bool disconnectRoot(Controller &hw, Delay delay)
+{
+    hw.wr(DWC3_DCTL, hw.rd(DWC3_DCTL) & ~DWC3_DCTL_RUN_STOP);
+    for (UINT32 i = 0; i < 100u; ++i) {
+        if (hw.rd(DWC3_DSTS) & DWC3_DSTS_DEVCTRLHLT) return true;
+        delay(50u);
+    }
+    return (hw.rd(DWC3_DSTS) & DWC3_DSTS_DEVCTRLHLT) != 0u;
+}
 
 // DWC3 normal XFERCOMPLETE. BUSERR is event status bit 0. A short
 // OUT is normal. The device's fixed 24-byte IN request must fully complete.

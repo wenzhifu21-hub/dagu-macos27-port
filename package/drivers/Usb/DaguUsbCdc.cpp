@@ -6263,10 +6263,17 @@ static bool daguBringUpController(DaguSession &s)
 
     // Core soft reset, then poll for the controller to clear the bit.
     hw.wr(DWC3_DCTL, (hw.rd(DWC3_DCTL) & ~DWC3_DCTL_RUN_STOP) | DWC3_DCTL_CSFTRST);
+#if defined(DAGU_MACOS_USB_CDC)
+    if (!dagu_cdc::waitForCoreReset(hw, [](UINT32 us) { IODelay(us); }) && gUsbRoot) {
+        LOG_ERROR(TAG_USB, USB_CORE, "USB root controller soft reset timed out\n");
+        return false;
+    }
+#else
     for (UINT32 i = 0; i < 100000; ++i) {
         if ((hw.rd(DWC3_DCTL) & DWC3_DCTL_CSFTRST) == 0u) break;
         IODelay(5);
     }
+#endif
 
     hw.wr(DWC3_DCTL, (hw.rd(DWC3_DCTL) & ~(0x1F000000u | DWC3_DCTL_RUN_STOP)) | 0x10F00000u);
     hw.wr(DWC3_GSBUSCFG0, hw.rd(DWC3_GSBUSCFG0) | 0x0Eu);
@@ -6323,6 +6330,9 @@ static bool daguBringUpController(DaguSession &s)
     daguProgramEp0(hw);
 
     IOSleep(30);
+#if defined(DAGU_MACOS_USB_CDC)
+    if (gUsbRoot && gWire.state() == dagu_cdc::RootWire::Failed) return false;
+#endif
     hw.wr(DWC3_DCTL, hw.rd(DWC3_DCTL) | DWC3_DCTL_RUN_STOP);
     s.lastEnumTick = nowMs();
     LOG_INFO(TAG_USB, USB_CORE,
@@ -6695,14 +6705,20 @@ static VOID daguUsbThreadBody(VOID *arg, wait_result_t waitResult)
     gSession = s;
 
 #if defined(DAGU_MACOS_USB_CDC)
-    const UINT32 kReplyBytes = 16u * 1024u;
-    s->replyMem = IOBufferMemoryDescriptor::inTaskWithOptions(kernel_task, kIODirectionInOut,
-                                                             kReplyBytes, 4096);
-    if (!s->replyMem || s->replyMem->prepare() != kIOReturnSuccess) return;
-    s->reply.buf = static_cast<UINT8 *>(s->replyMem->getBytesNoCopy());
-    if (!s->reply.buf) return;
-    s->reply.cap = kReplyBytes;
-    s->clearConsole();
+    // The root uses gWire.request directly. It needs neither a text reply
+    // ring nor a scratch allocation that could fail after USB is online.
+    UINT8 *txScratch = nullptr;
+    if (!gUsbRoot) {
+        const UINT32 kReplyBytes = 16u * 1024u;
+        s->replyMem = IOBufferMemoryDescriptor::inTaskWithOptions(kernel_task, kIODirectionInOut,
+                                                                 kReplyBytes, 4096);
+        if (!s->replyMem || s->replyMem->prepare() != kIOReturnSuccess) return;
+        s->reply.buf = static_cast<UINT8 *>(s->replyMem->getBytesNoCopy());
+        if (!s->reply.buf) return;
+        s->reply.cap = kReplyBytes;
+        txScratch = static_cast<UINT8 *>(IOMalloc(DAGU_USB_TX_CHUNK));
+        if (!txScratch) return;
+    }
 #else
     // Two heap buffers: the reply ring (text waiting for the wire, plus a whole GSC1 frame) and
     // the RGB scratch the encoder writes into. Both are ordinary kernel memory, not DMA.
@@ -6736,8 +6752,10 @@ static VOID daguUsbThreadBody(VOID *arg, wait_result_t waitResult)
 #endif
     if (!daguBringUpController(*s)) return;
 
+#if !defined(DAGU_MACOS_USB_CDC)
     UINT8 *txScratch = static_cast<UINT8 *>(IOMalloc(DAGU_USB_TX_CHUNK));
     if (!txScratch) return;
+#endif
 
     const UINT64 bootTick = nowMs();
     UINT32 replugs = 0;
@@ -6796,6 +6814,20 @@ static VOID daguUsbThreadBody(VOID *arg, wait_result_t waitResult)
 #endif
             daguEndDepTransfer(s->hw, 3, s->hw.ep3RscIdx, s->hw.ep3Busy);
         }
+
+#if defined(DAGU_MACOS_USB_CDC)
+        if (gUsbRoot && gWire.state() == dagu_cdc::RootWire::Failed) {
+            // The Windows peer may be blocked reading the next request.
+            // Drop the pull-up on a terminal failure. Keep DMA and SMMU
+            // ownership even on a halt timeout, as the core may still be active.
+            DaguUsbHw &hw = s->hw;
+            daguEndDepTransfer(hw, 2, hw.ep2RscIdx, hw.ep2Armed);
+            daguEndDepTransfer(hw, 3, hw.ep3RscIdx, hw.ep3Busy);
+            const bool halted = dagu_cdc::disconnectRoot(hw, [](UINT32 us) { IODelay(us); });
+            LOG_ERROR(TAG_USB, USB_CORE, "USB root aborted, controller halted=%u\n", halted ? 1u : 0u);
+            return;
+        }
+#endif
 
         // Fallback at t+4s: if the host never touched the PHY state UEFI left behind, redo the
         // full Femto v2 init and the glitch-free UTMI mux once. This is what recovers a port
@@ -6978,6 +7010,11 @@ extern "C" VOID dagu_usb_debug_probe(void)
 }
 
 #if defined(DAGU_MACOS_USB_CDC)
+extern "C" VOID dagu_usb_root_abort(void)
+{
+    if (gUsbRoot) gWire.abort();
+}
+
 // UfsMacVerified serializes all callers. The first request gives Windows
 // time to enumerate the port. Later transfers have a shorter deadline.
 extern "C" bool dagu_usb_root_read_pages(UINT64 first, UINT32 count, VOID *dst)

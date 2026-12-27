@@ -16,6 +16,8 @@
 
 ## Windows 还原与复验
 
+手动运行工作流时可通过 `desktop` 和 `usb_root` 分别选择桌面组件和内存固件。两项默认开启。手动运行只用于验证，不生成加密附件。
+
 以下为设备仓根目录中的命令模板。要求 Python 3.11 以上、cryptography、OpenSSL 3、固定的相邻 UniXNU 及子模块。保持校验启用，工作目录使用本地普通目录。预留至少 60 GiB 临时空间。下载和解包使用苹果官方系统源及 [blacktop/ipsw 3.1.763](https://github.com/blacktop/ipsw/releases/tag/v3.1.763) 的 Windows x64 程序。压缩卷可能需要 PATH 中有 LZFSE 工具。脚本检查 ipsw.exe 摘要、ZIP 长度及 CRC、原盘大小、APFS 卷身份和 SHA-256。
 
 ```powershell
@@ -45,6 +47,7 @@ python porting/macos27/serve_usb_root.py --boot <boot.img> --boot-sha256 <启动
 - [协议](../../package/drivers/Usb/DaguUsbRoot.h) 在 CDC-ACM 上独占连接。Windows 发一次 8 字节 `DAGUHI01`，平板按小端 `<8sIIQ>` 请求 `DAGURD01`、从 1 递增的序号、1 至 32 页、相对根盘的首个 4 KiB 页号。返回原 24 字节请求及完整数据。只允许单个未完成请求，没有任意路径、写入、控制台或重启命令。传输异常、掉线或错误帧会使会话失效。
 - **真实服务须事先确认。** 仅在受信的直接 USB 连接上使用。Windows 需 pyserial 3.5。显式追加 `--serve --wait-device` 才会等待唯一的 `05ac:8600`，或用 `--serve --port COMn` 明确指定。USB 标识不认证对方。串口对端可以读取整份签名系统盘，数据传输本身不加密，服务不提供其他文件。
 - 必须先让主机完成验盘并显示等待串口，再考虑经确认的临时引导。内核等首次握手最多 120 秒，单次读超时 15 秒。传输受 DWC3、SMMU、Windows 驱动和单请求时延影响。电脑休眠或拔线会失去根盘。不要同时用串口终端发送文本命令。
+- 若 USB 根盘无法认证或发布，存储入口会通知串口线程停止。临时模式下没有本机 macOS 恢复卷。进入 XNU 的 `IOSetRecoveryBoot` 时会报告故障，要求重启的分支触发内核 panic，不会在该函数里写恢复变量或无限等待 Apple NVRAM。此处理不保证自动回到 Android。
 - 记录实际控制台、USB 枚举、第一条读请求、累计数据量、APFS 启动、WindowServer 和桌面证据。读到数据不能证明系统挂载成功。未经验证，勿将会话用于保存个人资料或登录账号。
 
 外接 USB 磁盘是另一条尚未连通的路径，见[独立实验](../../package/drivers/UfsDisk/experimental/UsbStorage/README.md)。它要求平板切为 USB 主机，与本页电脑供盘的设备模式互斥。

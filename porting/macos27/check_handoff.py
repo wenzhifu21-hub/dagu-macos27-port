@@ -173,6 +173,9 @@ def check_boot(ctx, boot, scratch, transport_only, root_dir):
         require(sha256_file(scratch / name) == report[key + '_sha256'], 'FAT mismatch: ' + name)
     require((scratch / 'kernel.macho').stat().st_size <= 256*MIB and
             (scratch / 'kernel.macho.trustcache').stat().st_size <= 16*MIB, 'DarwinBoot input limit exceeded')
+    # Exercise the loader's own segment, fileset, entry point and VM span checks.
+    subprocess.run([sys.executable, Path(__file__).with_name('test_darwinboot_parser.py'),
+                    '--candidate', scratch / 'kernel.macho'], check=True)
     subprocess.run(['mcopy', '-i', raw, '::/EFI/UniXNU/unixnu.toml', scratch / 'menu.toml'], check=True)
     menu = tomllib.loads((scratch / 'menu.toml').read_text())
     entry = menu['entry'][0]

@@ -6,7 +6,7 @@ FAT/DiskIo stack. Exclude physical storage, GPT repair, logging to FAT, and
 the mass-storage and FFU provisioning applications from the firmware volume.
 """
 import argparse
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 import hashlib
 import lzma
 import os
@@ -21,6 +21,9 @@ import zlib
 PKG = 'Platforms/Xiaomi/daguPkg/'
 SIL = 'Silicon/Silicium/SiliciumPkg/'
 CONFIG = PKG + 'Library/ConfigurationMapLib/ConfigurationMapLib.c'
+RAM_DRIVER = 'Driver/UniXNURamDiskDxe/'
+RAM_INF = RAM_DRIVER + 'UniXNURamDiskDxe.inf'
+RAM_C = RAM_DRIVER + 'UniXNURamDiskDxe.c'
 DISK = {'SdccDxe', 'UFSDxe', 'UsbMsdDxe', 'UsbMassStorageDxe', 'PartitionDxe'}
 FILTERS = {
     PKG + 'Include/APRIORI.inc': DISK,
@@ -57,8 +60,28 @@ def require(condition, message):
         raise ValueError(message)
 
 
+def fix_chunk_cache(data):
+    # A failed decoder may already have overwritten part of the previous chunk.
+    # Only publish a new cache key after the entire decompression succeeds.
+    start = b'  Status = mDecompress->Decompress (mDecompress, mRamBase + Offset, Length,'
+    newline = b'\r\n' if b'\r\n' in data else b'\n'
+    success = b'  if (!EFI_ERROR (Status)) {' + newline + b'    mCachedChunk = Index;'
+    require(data.count(start) == 1 and data.count(success) == 1
+            and data.count(b'mCachedChunk = MAX_UINT32;') == 1
+            and data.index(start) < data.index(success),
+            'unexpected UniXNURamDiskDxe chunk decoder')
+    return data.replace(start, b'  mCachedChunk = MAX_UINT32;' + newline + start)
+
+
 def update(name, data):
     source = data.decode('utf-8')
+    if name in (PKG + 'dagu.dsc', PKG + 'Include/DXE.inc'):
+        # Use the same package root as DaguLogDxe, in both DSC and FDF.
+        old = 'UniXNUPkg/' + RAM_INF
+        require(source.count(old) == 1, 'unexpected RAM driver reference in ' + name)
+        source = source.replace(old, 'daguPkg/' + RAM_INF)
+        if name == PKG + 'dagu.dsc':
+            return source.encode()
     if name == CONFIG:
         pattern = r'("EnableLogFsSyncInRetail",\s*)0x1(?=\s*})'
         result, n = re.subn(pattern, r'\g<1>0x0', source)
@@ -87,21 +110,34 @@ def staged(root):
     require(re.findall(r'^\s*\w+\.PcdEmuVariableNvModeEnable\s*\|\s*(\w+)', dsc, re.M) == ['TRUE'],
             'expected emulated EFI variables')
     plan = {}
-    for name in (*FILTERS, CONFIG):
+    for name in (*FILTERS, CONFIG, PKG + 'dagu.dsc'):
         path = root / name
         require(path.resolve(strict=True) == path and path.is_file() and path.stat().st_nlink == 1,
                 'expected a regular firmware source file')
         old = path.read_bytes()
         plan[path] = old, update(name, old)
-    changed = []
-    try:
-        for path, (_, new) in plan.items():
-            changed.append(path)
+    # UniXNU's assembled tree/package is a symlink to the upstream checkout.
+    # Copy this standalone module into the disposable platform instead.
+    package = root.parent / 'UniXNU/package/UniXNUPkg'
+    inf = (package / RAM_INF).read_bytes()
+    require(re.findall(rb'^\s*([^;\s]+\.c)\s*$', inf, re.M) == [b'UniXNURamDiskDxe.c']
+            and NEEDED['UniXNURamDiskDxe'].encode() in inf, 'unexpected RAM driver INF')
+    driver = fix_chunk_cache((package / RAM_C).read_bytes())
+    target = root / (PKG + RAM_DRIVER)
+    require(target.parent.resolve(strict=True) == target.parent and not target.exists(),
+            'expected a new RAM driver directory')
+    with ExitStack() as restore:
+        target.mkdir()
+        restore.callback(target.rmdir)
+        for name, data in ((RAM_INF, inf), (RAM_C, driver)):
+            path = root / (PKG + name)
+            with path.open('xb') as stream:
+                restore.callback(path.unlink, missing_ok=True)
+                stream.write(data)
+        for path, (old, new) in plan.items():
+            restore.callback(path.write_bytes, old)
             path.write_bytes(new)
         yield
-    finally:
-        for path in reversed(changed):
-            path.write_bytes(plan[path][0])
 
 
 def check_volume(data):

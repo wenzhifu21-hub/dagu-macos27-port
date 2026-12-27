@@ -60,6 +60,8 @@ def check(image, wifi=False, read_only=False):
                  '_dagu_sensor_motion_set_orient', '_dagu_sensor_motion_set_ts_mode',
                  '_dagu_sensors_handle_command', '_native_legacy_direct_snapshot',
                  '_native_ufs_store_open', '_native_ufs_store_readv', '_dagu_accelerator_allocate', '_vr_open', '_vr_verify_block',
+                 '_native_ram_block_gpu_addon', '_dagu_gpu_late_start',
+                 '_dagu_accelerator_set_new_user_client', '_dagu_accelerator_create',
                  '_native_verified_block_root_authorized', '_native_verified_block_volume_device',
                  '_native_verified_block_manifest_sha384'):
         require(name in k and image.executable(k[name]), f'missing routine {name}')

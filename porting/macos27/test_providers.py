@@ -147,6 +147,32 @@ extern "C" BOOL dagu_sensor_motion_get_status(DaguMotionStatus*) { return false;
         ]), encoding='utf-8')
         self.assertEqual(compile_object(probe, self.work / 'optional.o'), {'_has_planes'})
 
+    def test_usb_recovery_policy(self):
+        # Evaluate the guard from the shipping patch. Apple NVRAM calls would
+        # follow at result 1. Model panic as a distinct terminal return (2).
+        series = DEVICE / 'patches/xnu-12377'
+        patch = 'dagu-usb-root-recovery.patch'
+        self.assertIn(patch, (series / 'storage-series').read_text().splitlines())
+        lines = (series / patch).read_text().splitlines()
+        guard = '\n'.join(s[1:] for s in lines if s.startswith('+') and not s.startswith('+++'))
+        source = self.work / 'usb-recovery.cpp'
+        source.write_text("""
+#define PE_parse_boot_argn(name,dest,size) (present && ((*(dest) = value), true))
+#define panic(...) return 2
+#define IOLog(...) (void)0
+static constexpr int recovery(bool present, int value, bool reboot) {
+""" + guard + """
+    return 1;
+}
+static_assert(recovery(false, 1, true) == 1);
+static_assert(recovery(true, 0, true) == 1);
+static_assert(recovery(true, 1, false) == 0);
+static_assert(recovery(true, 1, true) == 2);
+static_assert(recovery(true, 2, true) == 2);
+extern "C" int check_recovery(int value) { return recovery(true, value, true); }
+""", encoding='utf8')
+        self.assertEqual(compile_object(source, self.work / 'recovery.o'), {'_check_recovery'})
+
 
 if __name__ == '__main__':
     unittest.main()

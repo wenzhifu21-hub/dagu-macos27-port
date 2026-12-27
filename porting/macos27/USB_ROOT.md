@@ -57,5 +57,5 @@ python package/drivers/UfsDisk/experimental/test_usb_bot.py
 - 原始 dagu UEFI 包含 FAT、xHCI 和 USB 大容量存储模块。UniXNU 可以在 EFI 文件系统上查找启动配置，DarwinBoot 在 `ExitBootServices` 前加载引导文件。此后 EFI Block I/O 不可供 XNU 使用。固件能否实际枚举特定外接盘也待验证。
 - 先依据 [USB 主机审计](USB_HOST.md)解决 Type-C 数据角色、VBUS、PHY、时钟、复位和 SMMU 隔离。选择单一的控制器所有者。轮询 xHCI、AppleUSBXHCI 和当前的 CDC 调试驱动不能同时接管 USB0。若用轮询方案，不能同时承诺 USB 键鼠或 Hub 支持。
 - 还需实现 xHCI 枚举、批量端点传输、介质身份核对、DMA 隔离与一致性、复位恢复、超时与断连处理。硬件层要验证实际容量与读回数据、长时间稳定性和零介质写入。不得套用其他板的寄存器、电源参数或假定固件保留了 DMA 域。
-- [DaguBoardInit.cpp](../../package/core/Board/DaguBoardInit.cpp) 在 L2 启动存储，L4 才进入 USB 调试。外接方案必须在选择根卷前独占主机控制器，并禁止后续 CDC 再次接管。[UfsBootstrap.cpp](../../package/drivers/UfsDisk/iokit/UfsBootstrap.cpp) 目前要求物理 UFS 初始化与内置 GPT，还关联显示扫描输出初始化。需拆分这些依赖，确保外接模式不会访问内置盘。
-- [UfsMacVerified.cpp](../../package/drivers/UfsDisk/iokit/UfsMacVerified.cpp) 的策略读取和已验证块读取都直接引用 `halRead4k`。接入时要在两处绑定同一个外接读取器，保留现有三卷校验与最后发布 OS 卷的顺序，并单独核对启动参数、APFS 挂载、Data 和显示。当前尚无相应外接启动镜像或实机结果。
+- [DaguBoardInit.cpp](../../package/core/Board/DaguBoardInit.cpp) 在 L2 启动存储，L4 进入常规 USB 调试。[UfsBootstrap.cpp](../../package/drivers/UfsDisk/iokit/UfsBootstrap.cpp) 已在 UFS 初始化前提供专用 CDC 供盘分支。外接盘仍需在这个阶段独占主机控制器，避免后续 CDC 再次接管和回退到内置 UFS。
+- [UfsMacVerified.cpp](../../package/drivers/UfsDisk/iokit/UfsMacVerified.cpp) 通过同一个 `gReader` 读取三份策略和已验证块。现有后端为 `halRead4k` 和 `readUsb`（电脑供盘）。外接盘接入时要增加独立后端，保留原来的逐卷校验和最后发布 OS 卷的顺序，另行验证 APFS、Data 和显示。

@@ -1,0 +1,20 @@
+--- a/iokit/bsddev/IOKitBSDInit.cpp
++++ b/iokit/bsddev/IOKitBSDInit.cpp
+@@ -646,6 +646,17 @@
+ boolean_t
+ IOSetRecoveryBoot(bsd_bootfail_mode_t mode, uuid_t volume_uuid, boolean_t reboot)
+ {
++	/* An ephemeral PC-backed root has no local macOS Recovery or Apple
++	 * NVRAM service. Fail the boot without waiting for either or changing
++	 * the next boot target. Keep all root authentication failures fatal. */
++	int dagu_usb_root = 0;
++	if (PE_parse_boot_argn("dagu-usb-root", &dagu_usb_root, sizeof(dagu_usb_root)) && dagu_usb_root) {
++		if (reboot) {
++			panic("dagu USB root unavailable (recovery reason %d)", (int)mode);
++		}
++		IOLog("dagu USB root: Recovery unavailable (reason %d)\n", (int)mode);
++		return false;
++	}
+ 	IODTNVRAM *nvram = NULL;
+ 	const OSSymbol *boot_command_sym = NULL;
+ 	OSString *boot_command_recover = NULL;

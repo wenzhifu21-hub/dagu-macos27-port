@@ -33,6 +33,9 @@
 #include "UfsWholeDiskDevice.h"
 #if DAGU_MACOS_VERIFIED_ROOT
 #include "UfsPartitionTable.h"
+#if DAGU_UFS_READ_ONLY
+extern "C" void dagu_usb_root_abort(void);
+#endif
 #endif
 
 #include "debug/DebugUtil.h"
@@ -335,12 +338,15 @@ extern "C" VOID native_source_storage_start(VOID)
         dagu_ufsdisk::MacLayout layout{};
         if (usbRoot != 1 || !dagu_ufsdisk::macPrepareUsbRoot(layout)) {
             setLastError("USB root connection or authentication failed");
+            dagu_usb_root_abort();
             LOG_ERROR(TAG_UFS, UFS_CORE, "USB root unavailable, stopping before internal UFS\n");
             return;
         }
         __atomic_store_n(&gGeometryValid, 1u, __ATOMIC_RELEASE);
         if (!publishRootWindows(layout)) {
             setLastError("USB root publication failed");
+            dagu_usb_root_abort();
+            LOG_ERROR(TAG_UFS, UFS_CORE, "USB root publication failed, disconnecting\n");
             return;
         }
         loadApfs();
