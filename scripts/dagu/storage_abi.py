@@ -5,8 +5,8 @@ import shutil
 import subprocess
 
 
-def target_flags(out: Path, arguments: list[str]) -> list[str]:
-    """Use one ABI for IOBlockStorageDevice, its UFS subclass and NativeRamBlock."""
+def storage_target(arguments: list[str]) -> str:
+    """Check the target before selecting either ABI or source files."""
     target = os.environ.get("UNIXNU_XNU_TARGET")
     if target is not None and target not in ("ios", "macosx"):
         raise SystemExit(f"Unsupported storage target: {target!r}")
@@ -17,7 +17,12 @@ def target_flags(out: Path, arguments: list[str]) -> list[str]:
                 raise SystemExit(f"IOStorageFamily: {flag} conflicts with target {target}")
             target = platform
 
-    if target == "macosx":
+    return target or "ios"
+
+
+def target_flags(out: Path, arguments: list[str]) -> list[str]:
+    """Use one ABI for IOBlockStorageDevice, its UFS subclass and NativeRamBlock."""
+    if storage_target(arguments) == "macosx":
         # Like UniXNU's build-sheng-source-storage.py, keep the iOS target triple.
         # IOStorageFamily alone needs the four TARGET_OS_OSX virtual methods.
         header = out / "macos-target.h"

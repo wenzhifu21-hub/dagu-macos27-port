@@ -68,6 +68,11 @@ if args.negative_aes_kat:
     source.write_text(text.replace(marker, '0x77,0x49,0xab,0xac'))
 destination = out / (component + '.o')
 arguments = record['arguments']
+if component == 'NativeRamBlock':
+    from dagu.storage_abi import storage_target
+    if storage_target(arguments) == 'macosx':
+        from dagu.ramblock_cow import stage_ramblock
+        source = stage_ramblock(source, out)
 command = []
 index = 0
 while index < len(arguments):

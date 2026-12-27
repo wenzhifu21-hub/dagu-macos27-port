@@ -131,6 +131,7 @@ outputs = ["build/ram-block/libRamBlock.a"]
         with patch.dict(os.environ, UNIXNU_XNU_TARGET="macosx"), \
                 patch.dict(sys.modules, kernel_target=target), \
                 patch.object(sys, "path", [str(SCRIPTS.parent), *sys.path]), \
+                patch("dagu.ramblock_cow.stage_ramblock", return_value=Path("macos-cow/NativeRamBlock.cpp")) as stage, \
                 patch.object(sys, "argv", [str(recipe), "RamBlock"]), \
                 patch.object(Path, "read_text", side_effect=[catalog, json.dumps(record)]), \
                 patch.object(Path, "write_text"), patch.object(Path, "mkdir"), \
@@ -139,7 +140,8 @@ outputs = ["build/ram-block/libRamBlock.a"]
                 runpy.run_path(str(recipe), run_name="__main__")
         command = run.call_args.args[0]
         self.assertEqual(Path(command[command.index("-include") + 1]).name, "macos-target.h")
-        self.assertTrue(any(arg.endswith("NativeRamBlock.cpp") for arg in command))
+        stage.assert_called_once()
+        self.assertIn(str(Path("macos-cow/NativeRamBlock.cpp")), command)
 
     def test_conflicting_target_stops(self):
         with patch.dict(os.environ, UNIXNU_XNU_TARGET="macosx"), self.assertRaisesRegex(SystemExit, "conflicts"):
