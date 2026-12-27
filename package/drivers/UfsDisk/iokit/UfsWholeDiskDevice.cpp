@@ -9,7 +9,7 @@
  *   1. Never panic on an I/O error. A bad block has to surface as kIOReturnIOError through the
  *      request's completion action, exactly like a real SSD does, so APFS can retry or fail the
  *      single request instead of taking the machine down.
- *   2. Never lie about the medium. Writable, non-removable, non-ejectable, cache enabled, and a
+ *   2. Report write protection in diagnostics. Non-removable, non-ejectable, with a
  *      stable 512-byte logical sector, because the inner GPT and every APFS 4 KiB block were laid
  *      out for that (include/UfsGptLayout.h, include/UfsBlockPlan.h).
  *   3. Report the two characteristic dictionaries SpaceAttribution and libMobileGestalt need:
@@ -72,6 +72,7 @@ IOReturn returnFromStatus(INT32 status)
     case dagu_ufsdisk::kUfsStatusBadArgument: return kIOReturnBadArgument;
     case dagu_ufsdisk::kUfsStatusNotReady:    return kIOReturnNotReady;
     case dagu_ufsdisk::kUfsStatusIoError:     return kIOReturnIOError;
+    case dagu_ufsdisk::kUfsStatusReadOnly:    return kIOReturnNotWritable;
     default:                                  return kIOReturnError;
     }
 }
@@ -247,7 +248,7 @@ IOReturn UfsWholeDiskDevice::reportWriteProtection(bool *isWriteProtected)
     if (!isWriteProtected) {
         return kIOReturnBadArgument;
     }
-    *isWriteProtected = false;
+    *isWriteProtected = DAGU_UFS_READ_ONLY != 0;
     return kIOReturnSuccess;
 }
 
@@ -271,12 +272,13 @@ IOReturn UfsWholeDiskDevice::getWriteCacheState(bool *enabled)
     /* Honest report: the UFS device has a write cache and the engine relies on SYNCHRONIZE CACHE
      * (doSynchronizeCache / doSynchronize) to make APFS checkpoints durable. Claiming otherwise
      * would make the filesystem skip the barriers it needs. */
-    *enabled = true;
+    *enabled = DAGU_UFS_READ_ONLY == 0;
     return kIOReturnSuccess;
 }
 
 IOReturn UfsWholeDiskDevice::setWriteCacheState(bool enabled)
 {
+    if (DAGU_UFS_READ_ONLY) return kIOReturnNotWritable;
     /* The cache stays on: there is no non-flushing write path to fall back to, and the hardware
      * cache is what makes 4 KiB random writes acceptable. Report success, like a fixed disk that
      * cannot change the setting. */
@@ -308,6 +310,7 @@ UInt32 UfsWholeDiskDevice::doGetFormatCapacities(UInt64 *capacities, UInt32 capa
 
 IOReturn UfsWholeDiskDevice::doSynchronizeCache()
 {
+    if (DAGU_UFS_READ_ONLY) return kIOReturnNotWritable;
     if (!fOnline) {
         return kIOReturnNotReady;
     }
@@ -362,6 +365,9 @@ IOReturn UfsWholeDiskDevice::doAsyncReadWrite(IOMemoryDescriptor *buffer, UInt64
     }
 
     const IODirection direction = buffer->getDirection();
+    /* Reject OUT and ambiguous IN|OUT before accepting the request. No completion
+     * is issued on a synchronous submission error. */
+    if (DAGU_UFS_READ_ONLY && (direction & kIODirectionOut)) return kIOReturnNotWritable;
     const bool isRead = (direction & kIODirectionIn) != 0;
     const bool isWrite = !isRead && (direction & kIODirectionOut) != 0;
     if (!isRead && !isWrite) {

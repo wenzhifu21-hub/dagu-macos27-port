@@ -23,12 +23,19 @@
  */
 #include "types.h"
 
+#if defined(UFSDISK_HOST_TEST)
+#include <stdio.h>
+#include <string.h>
+#define LOG_INFO(...) ((void)0)
+#define LOG_ERROR(...) ((void)0)
+#else
 #include <libkern/libkern.h> /* memcpy / snprintf in the kernel C library */
+#include "debug/DebugUtil.h"
+#endif
 
 #include "UfsWriteFence.h"
 #include "UfsScsi.h"
 #include "UfsController.h"
-#include "debug/DebugUtil.h"
 
 namespace dagu_ufsdisk {
 namespace {
@@ -233,6 +240,10 @@ INT32 read4k(UINT8 lun, UINT64 lba4k, UINT32 blocks4k, VOID *dstKernelVa)
  * two registered windows is a programming error and is reported as one. */
 INT32 write4k(UINT8 lun, UINT64 lba4k, UINT32 blocks4k, const VOID *srcKernelVa, BOOL fua)
 {
+    if (DAGU_UFS_READ_ONLY) {
+        bump(gFenceRejects);
+        return kUfsStatusReadOnly;
+    }
     if (!gWriteFence.allows(lun, lba4k, blocks4k)) {
         bump(gFenceRejects);
         LOG_ERROR(TAG_UFS, UFS_IO, "write outside the fence: lun=%u lba=%llx blocks=%u\n", lun,
@@ -280,6 +291,7 @@ INT32 write4k(UINT8 lun, UINT64 lba4k, UINT32 blocks4k, const VOID *srcKernelVa,
  * old code refused, which would have broken every APFS checkpoint barrier in the new stack). */
 INT32 syncCache(VOID)
 {
+    if (DAGU_UFS_READ_ONLY) return kUfsStatusReadOnly;
     if (!hal::controllerReady()) return kUfsStatusNotReady;
     if (!gWriteFence.hasAnyOpenWindow()) return kUfsStatusOk;
     UINT8 cdb[10] = {kScsiSynchronizeCache10, 0, 0, 0, 0, 0, 0, 0, 0, 0};

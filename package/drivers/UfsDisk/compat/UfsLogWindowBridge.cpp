@@ -24,11 +24,29 @@
  * No global here needs a dynamic initializer.
  */
 #include "types.h"
+#include "UfsDiskAbi.h"
+
+#if DAGU_UFS_READ_ONLY
+/* All legacy log/export calls use 0 for refusal. Keep even panic handling
+ * independent of the controller. No boot argument can activate this path. */
+extern "C" INT32 native_ufs_log_open(UINT64 *firstLba, UINT64 *blocks, const CHAR8 **why)
+{
+    if (firstLba) *firstLba = 0;
+    if (blocks) *blocks = 0;
+    if (why) *why = "diagnostic UFS read-only";
+    return 0;
+}
+extern "C" INT32 native_ufs_log_write(UINT64, UINT32, const VOID *) { return 0; }
+extern "C" INT32 native_ufs_log_read(UINT64, UINT32, VOID *) { return 0; }
+extern "C" INT32 native_ufs_log_sync(VOID) { return 0; }
+extern "C" INT32 native_ufs_log_panic(VOID) { return 0; }
+extern "C" UINT64 native_ufs_export_blocks(VOID) { return 0; }
+extern "C" INT32 native_ufs_export_write(UINT64, UINT32, const VOID *) { return 0; }
+#else
 
 #include <libkern/libkern.h>
 #include <pexpert/pexpert.h>
 
-#include "UfsDiskAbi.h"
 #include "UfsEngineContract.h"
 #include "UfsRegs.h"
 #include "debug/DebugUtil.h"
@@ -198,3 +216,4 @@ extern "C" INT32 native_ufs_export_write(UINT64 rel, UINT32 blocks, const VOID *
                ? 1
                : 0;
 }
+#endif /* DAGU_UFS_READ_ONLY */

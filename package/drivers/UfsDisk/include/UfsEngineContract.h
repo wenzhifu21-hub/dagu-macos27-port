@@ -21,6 +21,7 @@ inline constexpr INT32 kUfsStatusError       = -1;
 inline constexpr INT32 kUfsStatusBadArgument = -2;
 inline constexpr INT32 kUfsStatusNotReady    = -3;
 inline constexpr INT32 kUfsStatusIoError     = -5;
+inline constexpr INT32 kUfsStatusReadOnly    = -30;
 
 /* Caller buffer copy callbacks (bridges XNU IOMemoryDescriptor::readBytes/writeBytes or host RAM) */
 struct UfsUserBufferOps {

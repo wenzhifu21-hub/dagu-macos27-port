@@ -36,6 +36,7 @@ public:
     }
 
     BOOL openLog(UINT64 first4k, UINT64 blocks4k) {
+        if (DAGU_UFS_READ_ONLY) return FALSE;
         if (log_.open || !valid32BitSpan(first4k, blocks4k)) return FALSE;
         if (disk_.open && overlaps(first4k, blocks4k, disk_.first4k, disk_.blocks4k)) return FALSE;
         log_ = {TRUE, first4k, blocks4k};
@@ -43,6 +44,7 @@ public:
     }
 
     BOOL openDisk(UINT64 first4k, UINT64 blocks4k) {
+        if (DAGU_UFS_READ_ONLY) return FALSE;
         if (disk_.open || !valid32BitSpan(first4k, blocks4k)) return FALSE;
         if (log_.open && overlaps(first4k, blocks4k, log_.first4k, log_.blocks4k)) return FALSE;
         disk_ = {TRUE, first4k, blocks4k};
@@ -50,6 +52,7 @@ public:
     }
 
     BOOL allows(UINT8 lun, UINT64 lba4k, UINT32 blocks4k) const {
+        if (DAGU_UFS_READ_ONLY) return FALSE;
         if (lun != 0U || blocks4k == 0U) return FALSE;
         if (!valid32BitSpan(lba4k, blocks4k)) return FALSE;
         return contains(disk_, lba4k, blocks4k) || contains(log_, lba4k, blocks4k);

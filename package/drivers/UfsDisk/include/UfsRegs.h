@@ -231,6 +231,20 @@ inline constexpr UINT8 kUfsQueryReadFlag        = 0x05U;
 /* Well-known logical units */
 inline constexpr UINT8 kUfsWellKnownUfsDevice = 0xD0U;
 
+/* The diagnostic controller only needs READ(10), readiness polling and
+ * waking the controller's well-known LUN. Reject unknown/no-data SCSI
+ * commands as well: an erase need not have a host-to-device payload. */
+inline BOOL diagnosticScsiAllowed(UINT8 lun, const UINT8 *cdb, UINT32 length, UINT32 direction)
+{
+    if (!cdb || !length) return FALSE;
+    if (cdb[0] == kScsiRead10) return length == 10 && direction == kUfsDirFromDevice;
+    if (length != 6 || direction != kUfsDirNone || cdb[1] || cdb[2] || cdb[3] || cdb[5])
+        return FALSE;
+    if (cdb[0] == kScsiTestUnitReady) return lun == 0 && cdb[4] == 0;
+    return cdb[0] == kScsiStartStopUnit && lun == kUfsWellKnownUfsDevice &&
+           cdb[4] == kScsiStartStopActive;
+}
+
 /* ============================================================================================
  * 7. Transfer limits and timeouts
  * ============================================================================================ */

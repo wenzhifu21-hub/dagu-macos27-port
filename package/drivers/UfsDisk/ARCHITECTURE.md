@@ -198,7 +198,39 @@ data symbols (`native_ufs_dpu_{state,check,smmu}`) and the 6 store-telemetry sym
 `__ZTV18UfsWholeDiskDevice` span 0x608, host suite 67,573 checks PASS under ASan/UBSan
 (3 suites: 347 / 53,504 / 13,722).
 
-## 8. Rollback
+## 8. Optional read-only macOS diagnostics
+
+Use a separate, fresh macOS build tree. Export both settings in the environment of the
+**entire** kernel build, including its archive and prelink steps.
+
+```sh
+export UNIXNU_XNU_TARGET=macosx
+export DAGU_UFS_READ_ONLY=1
+```
+
+Unset or `0` keeps normal read/write behaviour. The diagnostic mode rejects writes and cache
+flushes before they reach the block backend. Both physical write windows stay closed even
+with `log=1`. BootLog, export and panic writes fail. The controller accepts only READ(10),
+TEST UNIT READY and the wake command used during bring-up. The UFS disk reports write
+protection to IOKit. Normal macOS startup requires a writable Data volume and can stop at
+that mount. This mode covers only the dagu UfsDisk driver. Firmware, other drivers and other
+boot stages have separate behaviour. It gives no assurance that booting a device is safe.
+
+The make rule always rebuilds the UFS archive from the selected mode, using separate
+`obj/UfsDisk/ro` and `obj/UfsDisk/rw` directories by default. The archive path remains
+`build/dagu/libUfsDisk.a`. Never share a build tree between concurrent modes. The top-level
+build may still reuse a kernel, so inspect the actual linked files before relying on a mode.
+For diagnostics, `llvm-nm --defined-only` on the archive and unstripped kernel must show
+`dagu_ufs_read_only_marker` and no `dagu_ufs_writable_marker`. The unpacked kernel must contain
+the NUL-terminated ASCII string `DAGU_UFS_READ_ONLY=1` and no `DAGU_UFS_READ_ONLY=0`.
+Missing or mixed markers mean the build is unverified.
+
+Run `python3 package/drivers/UfsDisk/tests/test_build_mode.py` for configuration tests.
+The fourth suite in `package/drivers/UfsDisk/tests/run-host-tests.sh` exercises the production
+engine, HAL block layer, log bridge and SCSI policy using a simulated controller. It does
+not exercise real IOKit publication, a physical device or the firmware.
+
+## 9. Rollback
 
 `package/_NO_USE/NativeUfs/` is untouched and outside the build. Switching back is three steps:
 `git mv package/_NO_USE/NativeUfs package/drivers/NativeUfs`, restore the

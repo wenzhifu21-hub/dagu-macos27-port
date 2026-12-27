@@ -10,7 +10,11 @@
 # file's registration macro, strip the class initializers from __DATA,__mod_init_func and globalize
 # the ones UfsBootstrap.cpp calls by name. See package/UfsDisk/ARCHITECTURE.md section 7.
 ARCHIVE      := $(TREE)/build/dagu/libUfsDisk.a
-EXTRA_DEPS   := $(wildcard $(TREE)/build/ram-block/NativeRamBlock.o) \
+# Changing environment flags alone does not change mtimes. Always rerun the
+# custom builder, including the transition from diagnostics back to normal.
+.PHONY: dagu-ufs-force-rebuild
+dagu-ufs-force-rebuild:
+EXTRA_DEPS   := dagu-ufs-force-rebuild $(wildcard $(TREE)/build/ram-block/NativeRamBlock.o) \
                 $(DEVICE)/scripts/dagu/dagu-ufs-disk.py $(DEVICE)/scripts/dagu/storage_abi.py
 CUSTOM_BUILD := $(PYTHON) $(DEVICE)/scripts/dagu/dagu-ufs-disk.py
 include $(BUILD_MODULE)

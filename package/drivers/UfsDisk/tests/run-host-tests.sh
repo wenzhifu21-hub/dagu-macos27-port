@@ -1,7 +1,8 @@
 #!/bin/sh
 # Host unit tests for package/UfsDisk (no device, no kernel, no XNU private headers).
 #
-# What is checked here, in three binaries built from the REAL production sources:
+# What is checked here, in four binaries built from the REAL production sources:
+#   tests/test_read_only          -- diagnostic HAL, engine, log/export and SCSI policy
 #   tests/test_gpt_and_fence      -- inner 512 B GPT at LBA 40, header/entry CRC32 rejection,
 #                                    legacy SHNGROOT rejection, LUN 0..7 outer GPT scan +
 #                                    unixnu 47 GiB/1 GiB split + native_ufs_part_* ABI, and the
@@ -117,10 +118,25 @@ $CXX $COMMON_FLAGS "$OUT/test_engine_concurrency.o" "$OUT/UfsStripeLock.o" "$OUT
     fail "link failed: test_engine_concurrency"
 N3=$(sign_and_run test_engine_concurrency "$OUT/test_engine_concurrency")
 
-TOTAL=$((N1 + N2 + N3))
+echo "== ufsdisk: read-only diagnostic mode (mock transport)"
+HOST="$HOST -DDAGU_UFS_READ_ONLY=1"
+INCS="$INCS -I$UFSDISK/hal"
+compile "$TESTS/test_read_only.cpp" "$OUT/test_read_only.o"
+compile "$ENGINE/UfsStripeLock.cpp" "$OUT/UfsStripeLock-ro.o"
+compile "$ENGINE/UfsDmaPool.cpp" "$OUT/UfsDmaPool-ro.o"
+compile "$ENGINE/UfsBlockEngine.cpp" "$OUT/UfsBlockEngine-ro.o"
+compile "$UFSDISK/hal/UfsScsi.cpp" "$OUT/UfsScsi-ro.o"
+compile "$UFSDISK/compat/UfsLogWindowBridge.cpp" "$OUT/UfsLogWindowBridge-ro.o"
+# shellcheck disable=SC2086
+$CXX $COMMON_FLAGS "$OUT/test_read_only.o" "$OUT/UfsStripeLock-ro.o" "$OUT/UfsDmaPool-ro.o" \
+    "$OUT/UfsBlockEngine-ro.o" "$OUT/UfsScsi-ro.o" "$OUT/UfsLogWindowBridge-ro.o" $LINKFLAGS \
+    -o "$OUT/test_read_only" || fail "link failed: test_read_only"
+N4=$(sign_and_run test_read_only "$OUT/test_read_only")
+
+TOTAL=$((N1 + N2 + N3 + N4))
 if [ "$TOTAL" -lt 3000 ]; then
     fail "suspiciously few checks in total (got $TOTAL; expected >= 3000)"
 fi
 
-echo "== ufsdisk: PASS: $TOTAL checks (3 suites: gpt+fence $N1, plan $N2, engine $N3; ASan/UBSan clean)"
+echo "== ufsdisk: PASS: $TOTAL checks (4 suites: gpt+fence $N1, plan $N2, engine $N3, read-only $N4; ASan/UBSan clean)"
 exit 0

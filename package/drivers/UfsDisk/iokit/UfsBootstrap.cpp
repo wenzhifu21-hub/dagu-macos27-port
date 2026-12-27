@@ -2,7 +2,7 @@
 /* package/UfsDisk/iokit/UfsBootstrap.cpp
  *
  * `native_source_storage_start()`: the single entry point that turns the `unixnu` partition into one
- * writable `disk0` during early kernel init (called from bsd/kern/bsd_init.c right after vfsinit()
+ * `disk0` during early kernel init (called from bsd/kern/bsd_init.c right after vfsinit()
  * by patches/xnu/dagu-single-apfs-mount.patch, the same hook the legacy driver used).
  *
  * Why by hand instead of a matching personality: the C++ class initializers that register our
@@ -49,6 +49,13 @@
 /* The kernel's own kmod record: its name is what OSMetaClass::preModLoad() wants as the module
  * identifier for the classes we are about to register. */
 extern kmod_info_t g_kernel_kmod_info;
+
+/* Inspect the linked kernel as well as the archive before identifying a diagnostic build. */
+#if DAGU_UFS_READ_ONLY
+extern "C" __attribute__((used)) const char dagu_ufs_read_only_marker[] = "DAGU_UFS_READ_ONLY=1";
+#else
+extern "C" __attribute__((used)) const char dagu_ufs_writable_marker[] = "DAGU_UFS_READ_ONLY=0";
+#endif
 
 extern "C" void native_ufs_base_classes_init(void) __asm__("__GLOBAL__sub_I_IOBlockStorageDevice.cpp");
 extern "C" void native_ufs_device_classes_init(void) __asm__("__GLOBAL__sub_I_UfsWholeDiskDevice.cpp");
@@ -179,6 +186,7 @@ VOID loadApfs(VOID)
     LOG_INFO(TAG_UFS, UFS_CORE, "APFS loaded\n");
 }
 
+#if !DAGU_UFS_READ_ONLY
 VOID refreshStoreTelemetry(VOID)
 {
     if (__atomic_load_n(&gEngineReady, __ATOMIC_ACQUIRE) == 0) {
@@ -207,6 +215,7 @@ VOID startStoreTelemetry(VOID)
         thread_deallocate(thread);
     }
 }
+#endif
 
 } /* namespace */
 
@@ -241,6 +250,9 @@ extern "C" VOID native_source_storage_start(VOID)
      *    dagu-log-ufs-{v,d,i,w,e} widen them. */
     DebugUtil::SetMasks(TAG_UFS, MASK_I | MASK_W | MASK_E, MASK_SUB_ALL);
     DebugUtil::ApplyBootArgs(TAG_UFS, MASK_ALL);
+#if DAGU_UFS_READ_ONLY
+    LOG_INFO(TAG_UFS, UFS_CORE, "%s disk and log writes disabled\n", dagu_ufs_read_only_marker);
+#endif
 
     /* 2. IOStorageFamily first, then the class initializers that were stripped from
      *    __DATA,__mod_init_func, bracketed exactly like a kext load. */
@@ -296,6 +308,7 @@ extern "C" VOID native_source_storage_start(VOID)
              static_cast<unsigned long long>(gGeometry.disk0Blocks4k),
              static_cast<unsigned long long>(gGeometry.disk0First4k));
 
+#if !DAGU_UFS_READ_ONLY
     /* 4. Write fences and the log hook. Order is mandatory: the tail log window is opened first,
      *    then the 47 GiB data window, so the data fence never has to be relaxed to let the log out.
      *
@@ -322,6 +335,7 @@ extern "C" VOID native_source_storage_start(VOID)
         LOG_ERROR(TAG_UFS, UFS_CORE, "disk write fence rejected; nothing published\n");
         return;
     }
+#endif
 
     /* 5. Engine, then the one and only disk0. */
     if (!dagu_ufsdisk::engineInit(gGeometry.disk0First4k, gGeometry.disk0Blocks4k)) {

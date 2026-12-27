@@ -14,6 +14,14 @@
 
 #include "types.h"
 
+/* Compile-time policy. There is deliberately no kernel-argument override. */
+#ifndef DAGU_UFS_READ_ONLY
+#define DAGU_UFS_READ_ONLY 0
+#endif
+#ifdef __cplusplus
+static_assert(DAGU_UFS_READ_ONLY == 0 || DAGU_UFS_READ_ONLY == 1, "invalid UFS write policy");
+#endif
+
 #ifndef TRUE
 #define TRUE ((BOOL)1)
 #endif

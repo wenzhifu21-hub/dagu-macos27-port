@@ -602,6 +602,7 @@ INT32 issueCommand(const CommandSlot &slot, UINT32 direction, UINT32 dataBytes, 
                    const VOID *buffer)
 {
     *ocs = kUfsUtrdDword2OcsInvalid;
+    if (DAGU_UFS_READ_ONLY && direction == kUfsDirToDevice) return kUfsStatusReadOnly;
     if (prds > kUfsMaxPrds || (prds != 0U && buffer == nullptr)) return kUfsStatusBadArgument;
     if (timeoutUs == 0U || dataBytes > (prds ? kUfsXferMax : kUfsDataMax) ||
         (dataBytes & 3U) != 0U) {
@@ -1326,6 +1327,8 @@ INT32 scsiCommand(const CommandSlot &slot, UINT8 lun, const UINT8 *cdb, UINT32 c
                   const PrdEntry *prd, unsigned prds, const VOID *buffer)
 {
     if (scsiStatus) *scsiStatus = 0xFFFFU;
+    if (DAGU_UFS_READ_ONLY && !diagnosticScsiAllowed(lun, cdb, cdbLength, direction))
+        return kUfsStatusReadOnly;
     if (!scsiStatus || !cdb || cdbLength == 0U || cdbLength > 16U ||
         dataBytes > (prds != 0U ? kUfsXferMax : kUfsDataMax) || direction > kUfsDirFromDevice ||
         (dataBytes & 3U) != 0U || (dataBytes == 0U) != (direction == kUfsDirNone)) {

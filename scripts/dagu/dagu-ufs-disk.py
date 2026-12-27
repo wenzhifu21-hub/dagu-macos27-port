@@ -36,6 +36,9 @@ dagu-cc.py module rule:
 
 Usage (from the build tree, as the module rule does):
     python3 scripts/dagu/dagu-ufs-disk.py [--directory OBJDIR] [--checkout CHECKOUT]
+
+Set DAGU_UFS_READ_ONLY=1 for a macOS diagnostic build. This affects only
+the dagu UFS driver. Use a separate build tree and verify the linked marker.
 """
 import argparse
 import json
@@ -76,6 +79,23 @@ REQUIRED_SYMBOLS = (
     "native_ufs_dme_get",
     "native_ufs_slot_stats",
 )
+
+
+def read_only_mode(arguments):
+    requested = os.environ.get("DAGU_UFS_READ_ONLY", "0")
+    if requested not in ("0", "1"):
+        raise SystemExit("UfsDisk: DAGU_UFS_READ_ONLY must be exactly 0 or 1")
+    if any("DAGU_UFS_READ_ONLY" in arg for arg in arguments):
+        raise SystemExit("UfsDisk: set DAGU_UFS_READ_ONLY via the environment only")
+    if requested == "1" and os.environ.get("UNIXNU_XNU_TARGET") != "macosx":
+        raise SystemExit("UfsDisk: diagnostic mode requires UNIXNU_XNU_TARGET=macosx")
+    return requested == "1"
+
+
+def check_mode_marker(defined, read_only):
+    expected = "dagu_ufs_read_only_marker" if read_only else "dagu_ufs_writable_marker"
+    if defined.intersection({"dagu_ufs_read_only_marker", "dagu_ufs_writable_marker"}) != {expected}:
+        raise SystemExit(f"UfsDisk: archive must contain only the selected mode marker {expected}")
 
 
 def find_feed(tree, checkout):
@@ -226,14 +246,18 @@ def main():
 
     feed = find_feed(tree, args.checkout)
 
-    out = (args.directory or tree / "build/dagu/obj/UfsDisk").resolve()
+    record = compile_record(tree)
+    read_only = read_only_mode(record["arguments"])
+    if read_only and args.allow_incomplete:
+        raise SystemExit("UfsDisk: diagnostic mode forbids incomplete archives")
+    out = (args.directory or tree / "build/dagu/obj/UfsDisk" / ("ro" if read_only else "rw")).resolve()
     archive = (args.archive or tree / "build/dagu/libUfsDisk.a").resolve()
     out.mkdir(parents=True, exist_ok=True)
     archive.parent.mkdir(parents=True, exist_ok=True)
 
-    record = compile_record(tree)
     record["_osfmk"] = tree / ".cache/xnu-work/osfmk"
     record["_storage_flags"] = target_flags(out, record["arguments"])
+    record["_storage_flags"].append(f"-DDAGU_UFS_READ_ONLY={int(read_only)}")
     record["_storage_abi"] = tree / "build/storage-abi/include"
     record["_device"] = device
     record["_tree"] = tree
@@ -313,7 +337,7 @@ def main():
     duplicates = []
     member = "?"
     for line in subprocess.run([nm, "--defined-only", str(archive)],
-                               capture_output=True, text=True).stdout.splitlines():
+                               capture_output=True, text=True, check=True).stdout.splitlines():
         if line.endswith(":") and "(" in line:
             member = line.rstrip(":")
             continue
@@ -327,6 +351,7 @@ def main():
                 duplicates.append(f"{symbol} ({strong_owner[symbol]} + {member})")
             else:
                 strong_owner[symbol] = member
+    check_mode_marker(defined, read_only)
     absent = [symbol for symbol in REQUIRED_SYMBOLS if symbol not in defined]
 
     if missing:
@@ -341,7 +366,7 @@ def main():
             raise SystemExit("UfsDisk: archive incomplete; fix the layers above or pass "
                              "--allow-incomplete for a partial tree")
 
-    print(f"UfsDisk: {archive} ({len(objects)} objects)")
+    print(f"UfsDisk: {archive} ({len(objects)} objects, DAGU_UFS_READ_ONLY={int(read_only)})")
 
 
 if __name__ == "__main__":

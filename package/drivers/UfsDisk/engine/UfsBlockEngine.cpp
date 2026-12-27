@@ -275,6 +275,7 @@ INT32 UfsBlockEngine::write(UINT64 sector512, UINT64 count512, BOOL fua,
     if (bytesDoneOut != nullptr) {
         *bytesDoneOut = 0ULL;
     }
+    if (DAGU_UFS_READ_ONLY) return kUfsStatusReadOnly;
     if (!initialized_) {
         return kUfsStatusNotReady;
     }
@@ -352,6 +353,7 @@ INT32 UfsBlockEngine::read(UINT64 sector512, UINT64 count512, const UfsUserBuffe
 
 INT32 UfsBlockEngine::syncCache()
 {
+    if (DAGU_UFS_READ_ONLY) return kUfsStatusReadOnly;
     if (!initialized_) {
         return kUfsStatusNotReady;
     }
