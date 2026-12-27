@@ -1,0 +1,18 @@
+From DevEslam1/UniXNU-pipa-macos27, patches/metal/0015-runtime-a650-floor-compat.patch
+Copyright (c) 2026, UniXNU contributors. BSD-2-Clause-Patent (see porting/macos27/LICENSE-UniXNU).
+Keep host coherence mandatory. Permit an uncached shared heap on the A650.
+--- a/crates/metal2vulkan-runtime/src/floor.rs
++++ b/crates/metal2vulkan-runtime/src/floor.rs
+@@ -1549,9 +1550,11 @@ pub(crate) fn choose(
+             .find(|(index, kind)| usable & (1 << index) != 0 && kind.property_flags.contains(flags))
+             .map(|(index, _)| index)
+     };
++    let shared_fallback =
++        vk::MemoryPropertyFlags::HOST_VISIBLE | vk::MemoryPropertyFlags::HOST_COHERENT;
+     match (
+         first(PRIVATE_MEMORY),
+-        first(SHARED_MEMORY),
++        first(SHARED_MEMORY).or_else(|| first(shared_fallback)),
+         first(RING_MEMORY),
+     ) {
+         (Some(private), Some(shared), Some(ring)) => Ok(MemoryTypes {

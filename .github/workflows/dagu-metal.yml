@@ -1,0 +1,49 @@
+name: dagu macOS A650 userspace
+on:
+  workflow_dispatch:
+  push:
+    branches: ['codex/dagu-26c5035r']
+    paths:
+      - '.github/workflows/dagu-metal.yml'
+      - 'scripts/dagu/macos27_metal.py'
+      - 'patches/dagu-macos27-shared-memory.patch'
+
+permissions:
+  contents: read
+
+jobs:
+  metal:
+    runs-on: macos-26-intel
+    timeout-minutes: 100
+    env:
+      HOMEBREW_NO_AUTO_UPDATE: 1
+      HOMEBREW_NO_INSTALL_CLEANUP: 1
+      UNIXNU_PAGE_SIZE: "4096"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: device
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: UniXNU/UniXNU
+          ref: ccd2dc1b4e25d518e007812f39ce375164c8cebe
+          path: UniXNU
+          submodules: recursive
+          persist-credentials: false
+      - name: Install Mesa and Rust tools
+        run: |
+          set -euo pipefail
+          brew install ninja cmake bison flex glslang shaderc llvm python@3.13
+          echo "$(brew --prefix llvm)/bin" >> "$GITHUB_PATH"
+          echo "$(brew --prefix bison)/bin" >> "$GITHUB_PATH"
+          echo "$(brew --prefix flex)/bin" >> "$GITHUB_PATH"
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          rustup toolchain install 1.98.0 --profile minimal --component rust-src
+          df -h .
+      - name: Build and verify macOS arm64e Turnip and AdrenoMetal
+        run: |
+          set -euo pipefail
+          "$(brew --prefix python@3.13)/bin/python3.13" -u device/scripts/dagu/macos27_metal.py --tree "$RUNNER_TEMP/dagu-metal"
+          git -C UniXNU diff --quiet HEAD
+          echo "Signed macOS A650 build only. No GPU execution or files published." >> "$GITHUB_STEP_SUMMARY"
