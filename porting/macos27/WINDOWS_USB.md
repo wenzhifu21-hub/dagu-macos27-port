@@ -40,6 +40,14 @@ python porting/macos27/serve_usb_root.py --boot <boot.img> --boot-sha256 <启动
 
 最后一条默认只在 Windows 校验文件，不打开串口。用 `python porting/macos27/check_usb_roundtrip.py --root-dir <根盘目录> --root-sha256 <已验证根盘摘要> --zig <zig.exe>` 将正式 Python 供盘逻辑与 C++ 内核收包逻辑通过本机管道连接。该测试抽查六个区间及三份签名头，不能替代全盘验签或实机 USB 实验。配对检查还会解码 224 个 UNXNFAT1 块、解析 FAT 和启动菜单、检查内核入口、设备树、GPU 包、信任缓存、Data UUID、三卷公钥锚、签名、块摘要与整个根盘。对应的 `unixnu-root.img` 长 17,603,493,888 字节。它只包含系统和签名策略，没有 Android 分区表。切勿向 Android 整盘或其现有分区写入此文件。
 
+### 通过 C 和 C++ 路径独立读完整盘
+
+Windows x64 还可用 [verify_native_windows.py](verify_native_windows.py) 编译固定的 VerifiedRoot C 和设备的 C++ 存储读取器。需要 Zig、MSVC、Windows SDK、cffi、cryptography 和从同一份 FAT 取出的 `kernel.macho`。内核 SHA-256 以同一作业最后一条 `PASS final providers` 为准，整盘 SHA-256 取同一作业的 `root_sha256`。程序用模拟 GPT 和本机只读映射，通过生产代码逐块校验三份签名策略所覆盖的 4,263,936 个数据块，分别比对三卷摘要。此过程不装载系统卷，也不测试物理 UFS 或 USB。
+
+```powershell
+python porting/macos27/verify_native_windows.py --kernel <kernel.macho> --kernel-sha256 <内核摘要> --root-dir <根盘目录> --root-sha256 <整盘摘要>
+```
+
 ## USB 工作方式和限制
 
 加上 `--full-policies` 运行 `check_usb_roundtrip.py` 时，首次读取目录之后按内核顺序完整传输三份签名块表。26C5035r 的三份表占 33,315 个页面，分 1,042 次读取。连同六段边界与抽样测试共 1,072 次请求。该模式要求指定已经认证的真实根盘目录和摘要。

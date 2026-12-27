@@ -1,0 +1,167 @@
+--- a/NativeLegacyDisplay.cpp
++++ b/NativeLegacyDisplay.cpp
+@@ -5,6 +5,18 @@
+ // Reuse the unchanged original generic framebuffer implementation. Unknown
+ // backend leaves stop; this class is not yet a published system display.
+ #include "OriginalLegacyFramebufferABI.h"
++// Experimental only. Never repurpose macOS slot 470 (are_timings_enabled)
++// as a mutating timeout hook. Require the audited queue cleanup override.
++#ifndef DAGU_MACOS27_CPU_FENCE
++#define DAGU_MACOS27_CPU_FENCE 0
++#endif
++#if DAGU_MACOS27_CPU_FENCE
++#if !defined(DAGU_LEGACY_META) || !defined(NATIVE_LEGACY_MACOS) || !NATIVE_LEGACY_MACOS || \
++    !defined(NATIVE_LEGACY_CLEAR_SWAP_QUEUE) || !NATIVE_LEGACY_CLEAR_SWAP_QUEUE || \
++    (defined(NATIVE_LEGACY_CANCEL_SWAPS) && NATIVE_LEGACY_CANCEL_SWAPS)
++#error "dagu CPU fences require macOS 26C5035r and verified queue cleanup at slot 471"
++#endif
++#endif
+ #include "NativeGOPWire.h"
+ #include "NativeHalfCodes.h"
+ #include "NativeLatchSchedule.h"
+@@ -1216,6 +1228,20 @@
+         }
+     }
+     void startDirect() {
++#if DAGU_MACOS27_CPU_FENCE
++        // The firmware GOP remains the sole scanout. Never start the foreign
++        // DPU, install IRQ callbacks or reserve a direct slot in this mode.
++        publishOneLayer();removeProperty("IOMFBDisableFlip");
++        unsigned mode=2;
++        if(!primary || !PE_parse_boot_argn("dpu-scanout",&mode,sizeof(mode)) || mode!=0 ||
++           !&native_adreno_fences_detail || fenceTimer)return;
++        IOWorkLoop *loop=getWorkLoop();
++        if(!loop)return;
++        auto *timer=IOTimerEventSource::timerEventSource(this,&NativeLegacyDisplay::fenceFired);
++        if(!timer)return;
++        if(loop->addEventSource(timer)!=kIOReturnSuccess){timer->release();return;}
++        fenceTimer=timer;
++#else
+         unsigned mode=2;PE_parse_boot_argn("dpu-scanout",&mode,sizeof(mode));
+         if(mode<2 || !&native_ufs_dpu_map || !&native_ufs_dpu_state || !(native_ufs_dpu_state>>31) || !primary) {
+             publishOneLayer();removeProperty("IOMFBDisableFlip");return;
+@@ -1321,6 +1347,7 @@
+         native_legacy_e1_stats[0]=gopSurfaceFence?1ull:0ull;
+         directOn=true;
+         __atomic_store_n(&gDirectDisplay,this,__ATOMIC_RELEASE);
++#endif
+     }
+     // The diagnostic screenshot reads the boot memory, which the display no longer scans: draw the surface on screen into it (rows of the
+     // visible width) so the picture shows what the panel shows.
+@@ -1790,6 +1817,31 @@
+     // A provider's failed query is not completion. Poll without blocking the display work loop;
+     // a slow GPU leaves the previous frame on screen until completion or family cancellation.
+     bool traceGpuComplete=false;
++#if DAGU_MACOS27_CPU_FENCE
++    void resetDaguFence() {
++        disarmFenceWatch();
++        if(fenceTimer)fenceTimer->cancelTimeout();
++        fenceFor=nullptr;fenceTarget=0;fenceTarget1=0;fenceSince=0;
++        fenceCaptured=false;fenceSlow=false;traceGpuComplete=false;pendingE1={};
++    }
++    void failDaguFence(const OriginalLegacySwapRequest *request,IOReturn error) {
++        resetDaguFence();
++        // Never signal a completed swap or release a surface still owned by
++        // the producer. Stop polling and let the family cancel its own queue
++        // via clear_up_swap_queue_gated(). Keep the last GOP frame intact.
++        transferred=true;
++        native_legacy_transfer_observed(error,request,0);
++    }
++    bool daguProducerReady(const OriginalLegacySwapRequest *request) {
++        if(!fenceTimer || !&native_adreno_fences_detail) {
++            failDaguFence(request,kIOReturnNotReady);return false;
++        }
++        // A650 has one ring. gpuWrote latches the first known issued value
++        // for this head. Later submissions must not advance that target.
++        if(!gpuWrote(request,nullptr,&pendingE1)){transferred=true;return false;}
++        return true;
++    }
++#endif
+     bool gpuWrote(const OriginalLegacySwapRequest *request,const DirectSlot *slot=nullptr,E1Snapshot *outE1=nullptr) {
+         traceGpuComplete=false;
+         if(!outE1)outE1=&pendingE1;
+@@ -1960,12 +2012,32 @@
+             native_adreno_arm_display_watch(e1SurfTarget[0],e1SurfTarget[1],fenceTarget,useSurf);
+             fenceTimer->setTimeoutUS(12000);
+         } else {
++#if DAGU_MACOS27_CPU_FENCE
++            const IOReturn status=fenceTimer->setTimeoutUS(200);
++            if(status!=kIOReturnSuccess)failDaguFence(request,status);
++#else
+             fenceTimer->setTimeoutUS(200);
++#endif
+         }
+         return false;
+     }
+     static void fenceFired(OSObject *owner,IOTimerEventSource *) {static_cast<NativeLegacyDisplay *>(owner)->fenceTick(false);}
+     void fenceTick(bool fromIrq=false) {
++#if DAGU_MACOS27_CPU_FENCE
++        (void)fromIrq;
++        const auto *request=fenceFor;
++        if(!request || !transferred)return;
++        if(request!=pendingSwapRequest() || !isValidated(request)) {
++            // Obsolete wake. Do not dereference or complete the old head.
++            resetDaguFence();
++        } else {
++            uint64_t ns=0;
++            absolutetime_to_nanoseconds(mach_absolute_time()-fenceSince,&ns);
++            if(ns>=250000000ull){failDaguFence(request,kIOReturnTimeout);return;}
++        }
++        transferred=false;
++        kickSwapQueue();
++#else
+         if(!fenceFor && !stagedRequest && !transferred)return;
+         if(fromIrq) {
+             if(fenceTimer)fenceTimer->cancelTimeout();
+@@ -1984,6 +2056,7 @@
+             transferred=false;
+             kickSwapQueue();
+         }
++#endif
+     }
+     void flipStagedNow() {
+         if(!stagedRequest || stagedSlot<0)return;
+@@ -2440,6 +2513,9 @@
+         // The timer and cancellation must take ownership of a request on the same work loop.
+         auto revoke=[](OSObject *owner,void *,void *,void *,void *)->IOReturn {
+             auto *d=static_cast<NativeLegacyDisplay *>(owner);
++#if DAGU_MACOS27_CPU_FENCE
++            d->resetDaguFence();
++#endif
+             d->disarmFenceWatch();
+             d->directToBoot();
+             if(d->latchRequest && d->phase1){Phase1Write update;obsInc(4);}
+@@ -2947,7 +3023,11 @@
+         }
+         const OriginalLegacySwapRequest *request=pendingSwapRequest();
+         if(!request || !isValidated(request)){stat(4);return;}
++#if DAGU_MACOS27_CPU_FENCE
++        if(fenceFor!=request && presentNotDue(request))return;
++#else
+         if(presentNotDue(request))return;
++#endif
+         if(ml && kickOnceMultiLayer(request))return;
+         // This bounded first-frame transfer preserves the original queue's
+         // resource ownership. Separately gated retirement follows the copy;
+@@ -2988,6 +3068,11 @@
+             return;
+         }
+         if(!surface->metaCast("IOSurface"))return;
++#if DAGU_MACOS27_CPU_FENCE
++        // Before any descriptor preparation, FP16 sampling, cache maintenance
++        // or CPU blit. Blank swaps have no producer and return above.
++        if(!daguProducerReady(request))return;
++#endif
+         IOMemoryDescriptor *memory=native_legacy_surface_descriptor(surface);
+         PE_Video video={};
+         uint32_t width=0,height=0;getDisplayDimensions(&width,&height);
+@@ -3670,6 +3755,9 @@
+                 }
+             }
+         }
++#if DAGU_MACOS27_CPU_FENCE
++        if(accepted && surface && !fenceTimer){accepted=false;reason=6;}
++#endif
+         if(!accepted && reason==2 && !surface && enabled==1) {
+             // No surface in any slot and every updated layer disabled over black: present a blank screen.
+             OSObject *none[4]={};memcpy(none,bytes+kRequestSurfaces,sizeof(none));

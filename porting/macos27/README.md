@@ -61,6 +61,10 @@ python porting/macos27/verify_root.py <根盘文件> --public <owner-public.pem>
 
 ## 桌面图形验证
 
+在 26C5035r 中，Legacy 的 470 槽为只读的 `are_timings_enabled() const`，471 槽为 `clear_up_swap_queue_gated()`。两者必须分别覆写。早期移植把查询当作取消，会在查询时清掉有效帧。新检查同时确认原始 471 槽、编译生成的两个签名及成品中的两个实现。旧版即使曾通过整盘校验也不作为首启候选。
+
+[CPU 读取前等待 A650 的实验](experiments/test_cpu_fence.py) 只在临时副本中运行，可用 `python porting/macos27/experiments/test_cpu_fence.py --zig <zig.exe>` 测试。它在单环上等待第一次观测到的提交序号，250 ms 后停止轮询并保留上一帧，等待系统清理队列。前提是 GPU 提交先于交换帧。尚无实机证据，未将这个实验编入默认镜像。
+
 [sheng 的 macOS 实测](https://github.com/UniXNU/UniXNU/blob/ccd2dc1b4e25d518e007812f39ce375164c8cebe/docs/devices/sheng.md) 记录过没有可用 Metal 设备时 WindowServer 反复退出的现象。对本机，亮屏、内核控制台、WindowServer 首帧、Dock 与 Finder 可操作需要分别验收。
 
 固定版本的 NativeMetal 只接受 A740 和 A750。dagu 保留 A650 的 20 个已知接口，不宣告未经本机证明的缓存一致性。单独的 [A650 工作流](../../.github/workflows/dagu-metal.yml) 选择 Mesa Turnip、metal2vulkan 和 AdrenoMetal，在新目录中应用 A6xx 缓冲区及共享内存协商补丁。共享内存仍要求 HOST_VISIBLE 和 HOST_COHERENT。即便编译通过，也需验证驱动内存属性、设备发现和实际队列提交。
@@ -71,5 +75,6 @@ python porting/macos27/verify_root.py <根盘文件> --public <owner-public.pem>
 
 - [UniXNU 主框架 ccd2dc1](https://github.com/UniXNU/UniXNU/tree/ccd2dc1b4e25d518e007812f39ce375164c8cebe) 提供 OS profile、调度构建、VerifiedRoot、DarwinBoot 及驱动。板级修改只在本设备仓生效。
 - [hysonli1/UniXNU-dagu](https://github.com/hysonli1/UniXNU-dagu) 和 [dagu UEFI dbfb86c](https://github.com/hysonli1/UniXNU-uefi-dagu/tree/dbfb86c09ec253a61535ea4096abe8b4f164b510) 提供本机板级底座。
+- [Moechan-X 的同机型记录](https://github.com/UniXNU/UniXNU/blob/ccd2dc1b4e25d518e007812f39ce375164c8cebe/docs/devices/dagu-moechan-x.md#L112-L138)、[Winmannp 的 iPadOS 启动记录](https://github.com/Winmannp/dagu-unixnu-ipados-preview) 和 [mx755816191 的移植记录](https://github.com/mx755816191/dagu-unixnu-guide) 用于核对临时引导、菜单与 USB 枚举。不同内存与固件版本的记录无法代替 12+512 GB 目标机实测。
 - [DevEslam1/UniXNU-pipa-macos27](https://github.com/DevEslam1/UniXNU-pipa-macos27) 提供 SM8250 macOS 参考，特别是 SW-PAC、显示和输入。两机面板、设备树和电源配置需分别核对。
 - [UniXNU-sheng](https://github.com/UniXNU/UniXNU-sheng) 用于核对 26C5035r 的类表和签名存储设计。[Ath12kWifi](https://github.com/UniXNU/Ath12kWifi/tree/61c3fac122ccfdc54c4adc70eae93c545918928c) 用于核对网络接口。[RamBlock](https://github.com/UniXNU/RamBlock/tree/847e7207056bd9d2b93543b43cc272fdf6ebf57d) 使用固定源码，在构建目录中生成本机变体。
