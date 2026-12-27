@@ -12,8 +12,9 @@ Windows/macOS and produce a fresh file.
 import argparse
 import hashlib
 import json
+import ntpath
 import os
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 import runpy
 import shutil
 import struct
@@ -211,7 +212,9 @@ def windows_private(path, *, create=False):
 def new_local(path):
     """Constrain the new leaf before asking Windows about its existence."""
     parent = directory(path.parent)
-    reserved = getattr(os.path, 'isreserved', lambda name: Path(name).is_reserved())
+    # Python 3.15 removed Path.is_reserved. posixpath has no isreserved,
+    # but the resulting directory must be usable on Windows on either host.
+    reserved = getattr(ntpath, 'isreserved', lambda name: PureWindowsPath(name).is_reserved())
     require(path.name not in ('', '.', '..') and ':' not in path.name and not reserved(path.name),
             'invalid local directory name')
     dest = parent / path.name

@@ -125,6 +125,9 @@ class RecoveryTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'preserving existing'):
                 recovery.recover(self.source, self.digest, self.images, self.output)
         self.assertTrue(self.output.is_dir())
+        for name in ('NUL', 'COM1.txt', 'root:ads'):
+            with self.subTest(output=name), self.assertRaisesRegex(ValueError, 'invalid local'):
+                root.new_local(self.work / name)
         for source in (r'\\.\PhysicalDrive0', r'\\server\folder\boot.img', 'NUL', 'boot.img:ads'):
             with self.subTest(path=source), self.assertRaises(ValueError):
                 recovery.recover(Path(source), self.digest, self.images, self.output)

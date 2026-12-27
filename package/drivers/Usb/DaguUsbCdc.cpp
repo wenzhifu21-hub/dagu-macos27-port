@@ -6077,6 +6077,9 @@ static VOID daguPollUsbEventsInner(DaguSession &s)
         const UINT32 count = hw.rd(DWC3_GEVNTCOUNT(0)) & 0xFFFCu;
         if (!count) break;
         if (count > DAGU_USB_DMA_EVT_BYTES) {
+#if defined(DAGU_MACOS_USB_CDC)
+            if (gUsbRoot) gWire.abort();
+#endif
             // A count larger than the ring means the controller advanced past what we drained;
             // skip forward rather than reading uninitialized entries.
             hw.evtOff = (hw.evtOff + count) % DAGU_USB_DMA_EVT_BYTES;
