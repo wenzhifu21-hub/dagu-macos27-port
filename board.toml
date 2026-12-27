@@ -203,6 +203,8 @@ kernel_args = [
   # Compress in memory. Never back swap with the volatile Data overlay.
   # Retain the Data seed's link to the system copy of /Library/Apple.
   "vm_compressor=2", "materialize-library-apple=0",
+  # Observe the battery and charger without programming PM8150B current limits.
+  "dagu-battery=1", "dagu-chg=0", "dagu-rtc=1",
   "syshook=0", "vc-text=1", "timebase-hz=24000000", "timebase-user=1", "apfs-boot-shim=1",
   "offline-mobile-graphics-load=1", "offline-legacy-register=1", "offline-legacy-phase=4",
   "offline-legacy-gop=1", "offline-legacy-unit-scale=2", "offline-legacy-pm=1",

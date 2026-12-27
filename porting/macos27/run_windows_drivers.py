@@ -99,6 +99,19 @@ static inline int clock_gettime(int clock, struct timespec *ts) {
     concurrency = compile_unit(monitor / 'tests/test_hwmonitor_mt.cpp', 'c++20', [COMMON, out],
                                '-DHW_MONITOR_HOST_TEST', '-Wdeprecated-enum-compare-conditional')
     suite('hwmonitor_mt', registry, concurrency)
+    power = PKG / 'drivers/Power'
+    charger = power / 'charging'
+    suite('power_dispatch', compile_unit(power / 'tests/power_host_test.cpp', 'c++17',
+                                        [COMMON, power / 'platform'], '-DDAGU_POWER_HOSTED'))
+    suite('charging', registry, compile_unit(charger / 'tests/charging_host_tests.cpp', 'c++20',
+                                            [PKG, COMMON, charger], '-DHW_MONITOR_HOST_TEST',
+                                            '-Wdeprecated-enum-compare-conditional'))
+    battery = power / 'battery'
+    suite('fuel_and_pmic', compile_unit(battery / 'tests/battery_hw_test.cpp', 'c++17', [PKG, COMMON, battery]))
+    suite('battery_hub', registry, compile_unit(battery / 'tests/battery_hub_test.cpp', 'c++20',
+                                               [PKG, COMMON, battery], '-DHW_MONITOR_HOST_TEST',
+                                               '-Wdeprecated-enum-compare-conditional'))
+    suite('rtc', compile_unit(power / 'rtc/tests/rtc_host_tests.cpp', 'c++17', [COMMON, power / 'rtc']))
     syshook = PKG / 'core/SysHook'
 
     def hook_unit(relative):
@@ -165,7 +178,7 @@ int fps(DaguDispFpsTracker *tracker, UINT64 now) {
                           encoding='ascii')
         suite(source.stem, compile_unit(source, 'c++17', includes, *opts), registry, *debug)
     print('PASS: Windows logic tests (HWMonitor concurrency, SysHook including both OS profiles, '
-          'Audio ABI and stream, Display, macOS pointer, Touch, 11 Sensors suites). No sanitizers or IOKit runtime.')
+          'Power, Charging, Battery, RTC, Audio ABI and stream, Display, macOS pointer, Touch, 11 Sensors suites). No sanitizers or IOKit runtime.')
 
 
 if __name__ == '__main__':

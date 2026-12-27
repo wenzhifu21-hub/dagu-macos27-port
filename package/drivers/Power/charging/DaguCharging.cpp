@@ -40,6 +40,14 @@
 
 #include "DaguCharging.h"
 
+#ifndef DAGU_CHARGER_OBSERVER
+#define DAGU_CHARGER_OBSERVER 0
+#endif
+
+#if DAGU_CHARGER_OBSERVER
+extern "C" __attribute__((used)) const UINT32 dagu_charger_observer = 1u;
+#endif
+
 #include "DaguChargingCore.h"
 #include "debug/DebugUtil.h"
 // package/_Qcom/spmi: the one shared SPMI v5 arbiter bus (window layout, mapping, transaction lock,
@@ -110,7 +118,7 @@ constexpr UINTN kPeriphCount = ARRAY_SIZE(gPeriph);
 volatile INT32 gStage = 0;
 UINT32 gVersion;
 UINT32 gApids;
-BOOL gEnableFromBoot = true;  // dagu-chg: 0 = probe only, never write
+BOOL gEnableFromBoot = !DAGU_CHARGER_OBSERVER;  // dagu-chg: 0 = probe only, never write
 BOOL gWriteArmed;             // chnls mapped and every write-capable peripheral owned by EE0
 IOLock *gLock;
 UINT32 gTicks;
@@ -174,6 +182,10 @@ INT32 transportRead(VOID *ctx, UINT16 addr, UINT8 *value)
     return readPeriph(periphFor(addr), (UINT8)(addr & 0x00FFu), value);
 }
 
+#if DAGU_CHARGER_OBSERVER
+constexpr DaguChargingTransport kTransport = {transportRead, nullptr, nullptr};
+static_assert(kTransport.write == nullptr, "macOS must never program the charger");
+#else
 INT32 transportWrite(VOID *ctx, UINT16 addr, UINT8 value)
 {
     (void)ctx;
@@ -199,6 +211,7 @@ INT32 transportWrite(VOID *ctx, UINT16 addr, UINT8 value)
 }
 
 const DaguChargingTransport kTransport = {transportRead, transportWrite, NULL};
+#endif
 
 // ---------------------------------------------------------------------------------------------
 // Log masks. Only TAG_CORE::CORE_POWER's bit, read back first, so the sibling CORE_* sub-modules
@@ -647,6 +660,9 @@ extern "C" VOID dagu_charging_init(VOID)
 
     openLogMasks();
 
+#if DAGU_CHARGER_OBSERVER
+    gEnableFromBoot = false;
+#else
     // `dagu-chg=0` = probe only. Absent or unparsed keeps the default 1, so a boot that does not know
     // the argument still gets the charger raised -- which is the point of the module.
     UINT32 enable = 1u;
@@ -654,6 +670,7 @@ extern "C" VOID dagu_charging_init(VOID)
         enable = 1u;
     }
     gEnableFromBoot = enable != 0u;
+#endif
     gConfig.enabled = true;
     gConfig.userCapMa = 0u;
     gConfig.tempValid = false;
@@ -710,7 +727,7 @@ extern "C" VOID dagu_charging_init(VOID)
     // header's write gate repeats the ownership test on every byte, so an APID that changed owner
     // (or a PPID that resolved to another EE's copy) can never get a byte into the FIFO. This is the
     // outer of the three refusals the module keeps; DaguChargingCore.h still owns the other two.
-    BOOL armed = true;
+    BOOL armed = !DAGU_CHARGER_OBSERVER;
     if (bus->chnls == (ADDRESS)0) {
         armed = false;
         LOG_WARN(TAG_CORE, CORE_POWER, "chg: write window unavailable; driver stays read-only\n");

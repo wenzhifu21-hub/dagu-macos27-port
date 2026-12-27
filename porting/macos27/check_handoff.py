@@ -86,7 +86,7 @@ def check_adt(blob, args):
                 cpu['timebase-frequency'] == struct.pack('<I', 19200000), f'bad CPU {i}')
     keys = [arg.partition('=')[0] for arg in args]
     require(len(set(keys)) == len(keys), 'duplicate kernel arguments')
-    for value in ('vm_compressor=2', 'materialize-library-apple=0',
+    for value in ('dagu-chg=0', 'dagu-battery=1', 'dagu-rtc=1', 'vm_compressor=2', 'materialize-library-apple=0',
                   'window-auto=0', 'memory-outside=0', 'arm64_maxoffset=0x7ffe000000',
                   'timebase-hz=24000000', 'timebase-user=1', 'apfs-boot-shim=1'):
         require(value in args, 'missing ' + value)

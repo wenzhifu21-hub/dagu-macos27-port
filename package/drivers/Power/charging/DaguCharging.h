@@ -4,6 +4,10 @@
 // executor are in DaguChargingCore.h -- this header is only what the board glue and the console have
 // to agree on, so including it can never drag IOKit into a caller that does not want it.
 //
+// The macOS profile builds with DAGU_CHARGER_OBSERVER. Its SPMI transport has
+// no write callback, and a boot or console argument cannot enable it. The
+// writable defaults below apply only to builds without that flag.
+//
 // Three exports, all plain C so the archive links without C++ mangling:
 //
 //   dagu_charging_init()          reads `dagu-chg` (absent = 1 = on, `dagu-chg=0` = probe only), maps

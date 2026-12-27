@@ -17,4 +17,9 @@ FORBID_DEFINED := dagu_epss_init dagu_epss_handle_command
 FORBID_IMPORTS := OSMetaClass::preModLoad OSMetaClass::postModLoad \
                   dagu_sensor_get_battery_temp_dc dagu_sensors_probe dagu_sensors_handle_command
 STRINGS        := power.battery.temp_deci_c
+ifeq ($(UNIXNU_XNU_TARGET),macosx)
+# Omit the charging write transport even if a boot argument is missing or overridden.
+DEFINES += DAGU_CHARGER_OBSERVER=1
+EXPORTS += dagu_charger_observer
+endif
 include $(BUILD_MODULE)

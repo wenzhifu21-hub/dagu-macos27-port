@@ -68,6 +68,28 @@ class ProviderTests(unittest.TestCase):
             self.assertNotIn('IOAccelerator', exported)
             self.assertFalse(exported.startswith('_nw_wifi_'), exported)
 
+    def test_charger_observer(self):
+        import tomllib
+        power = DEVICE / 'package/drivers/Power'
+        charger = power / 'charging'
+        profile = tomllib.loads((DEVICE / 'board.toml').read_text(encoding='utf8'))
+        args = profile['os_overrides']['macos-27.3-26C5035r']['payload']['kernel_args']
+        self.assertEqual([a for a in args if a.startswith('dagu-chg=')], ['dagu-chg=0'])
+        for observer in (False, True):
+            obj = self.work / 'charger.o'
+            flags = ['-Wno-unused-parameter', '-Wno-c99-designator', '-Wno-reorder-init-list',
+                     '-D__printflike(a,b)=__attribute__((format(printf,a,b)))',
+                     '-I', charger / 'tests/stubs', '-I', DEVICE / 'package', '-I', charger]
+            if observer:
+                flags.append('-DDAGU_CHARGER_OBSERVER=1')
+            exported = compile_object(charger / 'DaguCharging.cpp', obj, *flags)
+            self.assertIn('_dagu_charging_init', exported)
+            self.assertEqual('_dagu_charger_observer' in exported, observer)
+            all_names = [name for name, _, _ in MachO(obj).table()]
+            for symbol in ('transportWrite', 'daguSpmiV5WriteByte'):
+                self.assertEqual(any(symbol in n for n in all_names), not observer, symbol)
+            self.assertTrue(any('daguSpmiV5ReadByte' in n for n in all_names))
+
     def test_macos_motion_sink_is_strong(self):
         sensor = DEVICE / 'package/drivers/Sensors'
         src = self.work / 'motion.cpp'

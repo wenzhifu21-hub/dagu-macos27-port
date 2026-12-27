@@ -63,6 +63,8 @@ def check(image, wifi=False, read_only=False):
                  '_native_verified_block_manifest_sha384'):
         require(name in k and image.executable(k[name]), f'missing routine {name}')
     verify_classes(image)
+    monitor = k.get('_dagu_charger_observer')
+    require(monitor and image.read(monitor, 4) == b'\x01\0\0\0', 'charging observer missing')
     cow = k.get('_dagu_data_cow_limit_bytes')
     require(cow and image.word(cow) == (512 << 20), 'missing 512 MiB volatile Data overlay')
     for value, name in enumerate(('writable', 'read_only')):
