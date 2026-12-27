@@ -45,13 +45,15 @@ jobs:
           python3 -m venv "$RUNNER_TEMP/dagu-verifier"
           "$RUNNER_TEMP/dagu-verifier/bin/python" -m pip install cryptography
           "$RUNNER_TEMP/dagu-verifier/bin/python" package/drivers/UfsDisk/tests/test_mac_windows.py
+          "$RUNNER_TEMP/dagu-verifier/bin/python" package/drivers/UfsDisk/experimental/test_usb_root.py
+          "$RUNNER_TEMP/dagu-verifier/bin/python" package/drivers/UfsDisk/experimental/test_usb_bot.py
           python3 package/drivers/UfsDisk/tests/test_data_cow.py
           python3 porting/macos27/test_storage_abi.py
           python3 porting/macos27/test_providers.py
   kernel:
     if: "!contains(github.event.head_commit.message, '[host only]') && !contains(github.event.head_commit.message, '[firmware only]') && !contains(github.event.head_commit.message, '[media only]')"
     runs-on: macos-26-intel
-    timeout-minutes: 150
+    timeout-minutes: 180
     env:
       DAGU_UFS_READ_ONLY: "1"
     steps:
@@ -224,27 +226,45 @@ jobs:
             xcrun nm -um "$xnu"
             python3 porting/macos27/check_native_imports.py "$xnu"
           fi
-      - name: Assemble test payload and verify boot container locally on runner
+      - name: Build UEFI on the same Mac as the checked Stage B kernel
         working-directory: UniXNU
         run: |
           set -euo pipefail
-          export HOMEBREW_NO_AUTO_UPDATE=1
+          export HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_CLEANUP=1
           brew install mtools nasm acpica dtc blacktop/tap/ipsw openssl@3
           export PATH="$(brew --prefix openssl@3)/bin:$PATH"
-          brew install llvm lld
-          edk_path="$(brew --prefix llvm)/bin:$(brew --prefix lld)/bin:$PATH"
+          echo "$(brew --prefix openssl@3)/bin" >> "$GITHUB_PATH"
+          # The Intel runner provides LLVM 20 but not the COFF linker.
+          # Zig 0.15.2 distributes LLD 20.1.2 in its macOS x86_64 wheel.
+          brew_bin="$(brew --prefix llvm@20)/bin"
+          linker="$RUNNER_TEMP/edk2-lld"
+          python3 -m pip install --only-binary=:all: --no-deps --target "$linker" ziglang==0.15.2
+          printf '%s\n' '#!/bin/sh' 'exec "$RUNNER_TEMP/edk2-lld/ziglang/zig" lld-link "$@"' > "$linker/lld-link"
+          chmod +x "$linker/lld-link"
+          "$brew_bin/clang" --version
+          "$linker/lld-link" --version
+          edk_path="$linker:$brew_bin:$PATH"
           (export PATH="$edk_path"; clang --version; lld-link --version)
           opts=(-D ../device --config ../device/unixnu.gha.toml --os macos-27)
-          # Each hosted runner is disposable. No real device ID, seed, firmware
-          # or Apple binaries are uploaded. Bind a fresh volume to its own kernel.
-          export UNIXNU_UNIQUE_CHIP_ID="$(python3 -c 'import secrets; print(secrets.token_hex(8))')"
           PATH="$edk_path" python3 ./unixnu build firmware "${opts[@]}"
+          echo "DAGU_EDK_BIN=$linker:$brew_bin" >> "$GITHUB_ENV"
+      - name: Extract and authenticate all three system volumes
+        working-directory: UniXNU
+        run: |
+          set -euo pipefail
           # Make a fresh owner policy set, then replace the kernel-only public
           # key with the one paired with this signed root. Never upload either.
           df -h .
           python3 -u ../device/scripts/dagu/fetch-macos27-volumes.py --images "$RUNNER_TEMP/raw-volumes"
           python3 -u ../device/scripts/dagu/macos27_root.py --prepare --images "$RUNNER_TEMP/raw-volumes" \
             --workspace "$RUNNER_TEMP/installation" --output "$RUNNER_TEMP/root"
+      - name: Rebuild kernel and payload with the new Data identity and matching owner key
+        working-directory: UniXNU
+        run: |
+          set -euo pipefail
+          opts=(-D ../device --config ../device/unixnu.gha.toml --os macos-27)
+          # Temporary media only. Never use a device ID or upload images or installation keys.
+          export UNIXNU_UNIQUE_CHIP_ID="$(python3 -c 'import secrets; print(secrets.token_hex(8))')"
           export DAGU_ROOT_PUBLIC_PEM="$RUNNER_TEMP/installation/build/verified-root-host/keys/owner-public.pem"
           work=../device/out/dagu/macos-27.3-26C5035r/dagu_macos
           # Force dependencies to notice the owner-Data header even on incremental XNU builds.
@@ -253,9 +273,17 @@ jobs:
           python3 ./unixnu build kernel payload --init-data "${opts[@]}"
           python3 ../device/porting/macos27/check_final_kernel.py --wifi --read-only "$work/kernel/kernel.macho"
           python3 ../device/porting/macos27/test_storage_abi.py --candidate "$work/kernel/kernel.macho"
+          python3 ../device/porting/macos27/test_audio_abi.py --candidate "$work/kernel/kernel.macho" AudioTests.test_candidate
           python3 ../device/porting/macos27/test_macos_hooks.py --archive "$work/tree/build/dagu/libSysHook.a" --runtime-dir "$work/runtime"
-          PATH="$edk_path" python3 ./unixnu bootimg "${opts[@]}" --output "$RUNNER_TEMP/boot.img"
+      - name: Assemble boot v1 and read back the paired kernel, trust, Data and root disks
+        working-directory: UniXNU
+        run: |
+          set -euo pipefail
+          opts=(-D ../device --config ../device/unixnu.gha.toml --os macos-27)
+          work=../device/out/dagu/macos-27.3-26C5035r/dagu_macos
+          PATH="$DAGU_EDK_BIN:$PATH" python3 ./unixnu bootimg "${opts[@]}" --output "$RUNNER_TEMP/boot.img"
           python3 ../device/porting/macos27/check_handoff.py --boot "$RUNNER_TEMP/boot.img" --root-dir "$RUNNER_TEMP/root"
+          python3 ../device/porting/macos27/windows_boot.py --boot "$RUNNER_TEMP/boot.img" --report "$work/payload/payload.json" --fat "$work/payload/payload.img"
           python3 - "$RUNNER_TEMP/boot.json" <<'PY'
           import json, sys
           from pathlib import Path
