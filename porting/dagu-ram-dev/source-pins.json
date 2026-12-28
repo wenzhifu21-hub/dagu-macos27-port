@@ -1,0 +1,159 @@
+{
+  "schema": "dagu-public-source-pins-v1",
+  "board_repository": "hysonli1/UniXNU-uefi-dagu",
+  "board_commit": "dbfb86c09ec253a61535ea4096abe8b4f164b510",
+  "board_model": "dagu/22081281AC/SM8250-AC",
+  "board_files": [
+    {
+      "path": "Platforms/Xiaomi/daguPkg/dagu.fdf",
+      "git_blob": "f5344320cb8e296cb28fc39047466f9deb3453d3",
+      "size": 4523,
+      "sha256": "f4cfbf2e310a0e32c18a6ebe75cf78e4b57e8a9c5653988239f6bb1de3249f72"
+    },
+    {
+      "path": "Silicon/Silicium/SiliciumPkg/Drivers/RamManagerDxe/RamManagerDxe.inf",
+      "git_blob": "388969bbfedeb3ef619c107ab64cc012d1b53f33",
+      "size": 597,
+      "sha256": "bc93a87755b5e6ca200f7500bbbfe9ad7954cbfeb6472b6b6f1782d4c3944495"
+    },
+    {
+      "path": "Silicon/Silicium/SiliciumPkg/Drivers/RamManagerDxe/RamManager.c",
+      "git_blob": "f5d3d5254f01c2567830e0e8a5c183541bc968e3",
+      "size": 6902,
+      "sha256": "f21045e2ca73208d3dc55a1bcadae71bcf55cd2c60baafd68d6664a51398e527"
+    },
+    {
+      "path": "Silicon/Qualcomm/QcomPkg/Include/Protocol/EFIRamPartition.h",
+      "git_blob": "99e16c631bbf11006d9647cc5cc90a507089e009",
+      "size": 8123,
+      "sha256": "b2a65a39131c51f8867335fc8131a4a3c4ed6dcae96e808108bc670f6cfb3dae"
+    },
+    {
+      "path": "Silicon/Qualcomm/QcomPkg/Library/RamManagerLib/RamManager.c",
+      "git_blob": "5894c7987ccb093cb31870e39eb1c1117d72e5fe",
+      "size": 2416,
+      "sha256": "a857d76eb2e34dd0b7ebace3dd01bc63d3ccaaf4a3e3feb7d903a13fd3cce12f"
+    },
+    {
+      "path": "Silicon/Qualcomm/KonaPkg/KonaPkg.dsc.inc",
+      "git_blob": "867679cad5be8209031be7bc08c02bd4291a27f5",
+      "size": 2013,
+      "sha256": "99e80dd57212cb7262e55e2b595e28dc1c54d0d52526ba26539e4411d9896564"
+    },
+    {
+      "path": "LICENSE",
+      "git_blob": "df13dfe48db04be105e3f31219e9e53ff5ba5bcf",
+      "size": 1884,
+      "sha256": "2b031880c646006165194888f9814806719ab4c91c26d330c4eb71e1983f0187"
+    },
+    {
+      "path": "Silicon/Silicium/SiliciumPkg/Include/Library/MemoryAllocationHelperLib.h",
+      "git_blob": "16f9db8e3fa9492a9e2197c07ae733f9abfe5806",
+      "size": 715,
+      "sha256": "29f03a733a4df4b707a879e70dea70adb1a8dfac405df369dc9c9032df6813ed"
+    },
+    {
+      "path": "Silicon/Silicium/SiliciumPkg/Include/Library/EfiMemoryMapUtilsLib.h",
+      "git_blob": "44e548decc81b8b112ee13c7b921e63f0c9b6bd8",
+      "size": 396,
+      "sha256": "9b6f4e6c9d6ac71b06cad5a5340d3683313e66cc5a17b13476a0cab230e40332"
+    },
+    {
+      "path": "Silicon/Silicium/SiliciumPkg/Include/Library/RamManagerLib.h",
+      "git_blob": "3253d1106b85231953991ef984602b640f620810",
+      "size": 552,
+      "sha256": "8e89787c6a8ea7823131ab44bd38fe0493041ab470adb9cb318c6862fb0f5b1e"
+    },
+    {
+      "path": "Silicon/Qualcomm/QcomPkg/Library/RamManagerLib/RamManagerLib.inf",
+      "git_blob": "e10204bf06b40ea312520d37eb2a85d486ccf9eb",
+      "size": 606,
+      "sha256": "15144b9a138b55919c19826bacef0f8c303154085a51d381f0f0e7b642a6e361"
+    },
+    {
+      "path": "Silicon/Qualcomm/QcomPkg/QcomPkg.dsc.inc",
+      "git_blob": "5a213674bc125fb28708d75a7be8ba45d2f11ed8",
+      "size": 1872,
+      "sha256": "5f68deef53401b7b51b7a69d40f779a7bc514789e75f31a31abb9ad2fa110bb8"
+    },
+    {
+      "path": "Silicon/Silicium/SiliciumPkg/SiliciumPkg.dec",
+      "git_blob": "99cd697569d9b862a88c9c6934a3e604153a5006",
+      "size": 2515,
+      "sha256": "780722e7141d6ac0244bf1e394d2b4d3fe20f6b0deb11571de491dce01082676"
+    }
+  ],
+  "observer_repository": "wenzhifu21-hub/dagu-macos27-port",
+  "observer_commit": "0bc2b005d1483ae46b3eadbe2668b43231ef0aff",
+  "observer_run": "52314014455",
+  "observer_artifact_id": "18058042211",
+  "observer_artifact_sha256": "d812803956b709e9cc25c06ab4decb171ff7c469f316a467d3ca780625febe8e",
+  "observer_source_zip_sha256": "8fadec4b0d48fd028e2131824e0ecaa928a0a1b6bab0d2d8eed6f49241df7e55",
+  "observer_efi_sha256": "2ff1df06cb8c20ffb87fef03f164b782995d1eec47f993bb12d2945275dc4f84",
+  "observer_files": [
+    {
+      "path": "porting/observer-dev/README.md",
+      "size": 1025,
+      "sha256": "603e07db266e368924b012b6497433ed1f5f40bc47d67c9c5ea3455342b96f68",
+      "git_blob": "fa743c67ac43350ed12ee7673a364b1720c561e9"
+    },
+    {
+      "path": "porting/observer-dev/build.sh",
+      "size": 1735,
+      "sha256": "d6e2245528864f72c25c7742752141528eba233910d8352b308c3c3125cb1072",
+      "git_blob": "fa6d526e35efa05e898e14d366f6f2bd4573a5cd"
+    },
+    {
+      "path": "porting/observer-dev/map_observer_paged.c",
+      "size": 10227,
+      "sha256": "2b7b53f98f99da4e3b2e4b81f3ac0bc7ece0d7470e5d456e8f0624b40f2430c8",
+      "git_blob": "1bcd7b876743e7ff39e95f7cca4b22ed1a84f52b"
+    },
+    {
+      "path": "porting/observer-dev/mapobs_page_plan.h",
+      "size": 2699,
+      "sha256": "ae6249c07226a73fae85be84d70ab9b14b17fd24a9acd873407a88922e15b074",
+      "git_blob": "030c1704290162c6e18481ffae1f722dd3788b34"
+    },
+    {
+      "path": "porting/observer-dev/package.py",
+      "size": 6525,
+      "sha256": "33775665f8431058cec0c6b5e5d2b24696b03f731d2053811624d901194ac115",
+      "git_blob": "66b2389009b0f24774be825ad099eb99a6b70f46"
+    },
+    {
+      "path": "porting/observer-dev/parse_observation.py",
+      "size": 4600,
+      "sha256": "fcf043248c9b96b9880d01cafb9ab991427417bd8b831dc99143f09bfa8635da",
+      "git_blob": "d3fcc11c257d673c639469dd24824bf7d81cd1e3"
+    },
+    {
+      "path": "porting/observer-dev/parse_paged_capture.py",
+      "size": 4445,
+      "sha256": "eefd3ee534412583a27320f1346df2cf7d46f5c86bf691cedea8017d7528a2ec",
+      "git_blob": "385b21830ab87a9bd08ce5a356218d2575e4d02c"
+    },
+    {
+      "path": "porting/observer-dev/test_page_plan.c",
+      "size": 3014,
+      "sha256": "6b0d709557f6caa3bbae33a35d0f229e8a5a40eb6f84728dbbcd8af687e6cbbf",
+      "git_blob": "0cbf80c670d43d3115e9edc6b9b03ab504ee4ddc"
+    },
+    {
+      "path": "porting/observer-dev/test_paged_capture.py",
+      "size": 2351,
+      "sha256": "3ea91112a7858c839e757aec47fb5a67d98c2ed5888832256a02026010dbd340",
+      "git_blob": "bd9cfdc7c426af971bfd76159f3d759830f6caaf"
+    },
+    {
+      "path": ".github/workflows/observer-development.yml",
+      "size": 3131,
+      "sha256": "4a25f14177c57a8edc390b408f48fe47ea8b39d332765dcb28593a475fb314f0",
+      "git_blob": "2f1e14542fd28246c378fd568ea478a9a632819a"
+    }
+  ],
+  "headers_repository": "microsoft/mu_basecore",
+  "headers_commit": "cfb93724a06ff86ff5ba971413368a7809ee42a5",
+  "observer_profile_config_sha256": "f289d00d47506375ad4e9b97611b02868f802802cf2eaa0cfb02bbe2ca9a68db",
+  "observer_profile_config_size": 282
+}

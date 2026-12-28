@@ -1,0 +1,74 @@
+name: dagu public source development evidence
+on:
+  push:
+    branches: ['diagnosis/dagu-ram-development-20261228']
+    paths:
+      - '.github/workflows/dagu-ram-development.yml'
+      - 'porting/dagu-ram-dev/**'
+permissions:
+  contents: read
+jobs:
+  source-evidence:
+    if: github.repository == 'wenzhifu21-hub/dagu-macos27-port' && github.event_name == 'push' && github.ref == 'refs/heads/diagnosis/dagu-ram-development-20261228' && github.run_attempt == 1
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      PYTHONDONTWRITEBYTECODE: '1'
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          path: source
+          fetch-depth: 2
+          persist-credentials: false
+          submodules: false
+      - name: Verify exact public board source and prior ordinary observer
+        working-directory: source
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git rev-parse HEAD^)" = 0bc2b005d1483ae46b3eadbe2668b43231ef0aff
+          python3 -B porting/dagu-ram-dev/verify_sources.py audit . "$RUNNER_TEMP/dagu-public" "$RUNNER_TEMP/dagu-evidence"
+      - name: Install public compile-only toolchain
+        run: |
+          set -euo pipefail
+          sudo apt-get update -q
+          sudo apt-get install -y --no-install-recommends clang-18 llvm-18 gcc
+      - name: Checkout pinned public standard headers only
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          repository: microsoft/mu_basecore
+          ref: cfb93724a06ff86ff5ba971413368a7809ee42a5
+          path: public-headers
+          persist-credentials: false
+          submodules: false
+          sparse-checkout: |
+            MdePkg/Include
+            MdeModulePkg/Include
+      - name: Verify official headers identity
+        working-directory: public-headers
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = cfb93724a06ff86ff5ba971413368a7809ee42a5
+          test -f MdePkg/Include/Uefi.h
+      - name: Compile standard public translation units and run synthetic checks
+        working-directory: source
+        run: |
+          set -euo pipefail
+          bash porting/dagu-ram-dev/build_checks.sh "$RUNNER_TEMP/dagu-public" "$GITHUB_WORKSPACE/public-headers" "$RUNNER_TEMP/dagu-work" "$RUNNER_TEMP/dagu-evidence"
+          python3 -B porting/dagu-ram-dev/verify_sources.py package . "$RUNNER_TEMP/dagu-evidence" "$RUNNER_TEMP/dagu-work/status.json"
+      - name: Upload only five non-deployment text evidence files
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: dagu-development-source-evidence-${{ github.run_id }}
+          path: |
+            ${{ runner.temp }}/dagu-evidence/manifest.json
+            ${{ runner.temp }}/dagu-evidence/board-source-evidence.json
+            ${{ runner.temp }}/dagu-evidence/observer-source-evidence.json
+            ${{ runner.temp }}/dagu-evidence/compile-results.txt
+            ${{ runner.temp }}/dagu-evidence/synthetic-results.txt
+          if-no-files-found: error
+          retention-days: 7
+      - name: Report actual compile and synthetic status
+        run: |
+          set -euo pipefail
+          python3 -B -c 'import json,sys; s=json.load(open(sys.argv[1])); sys.exit(0 if s["board_module_compile"]=="PASS" and s["synthetic_checks"]=="PASS" else 1)' "$RUNNER_TEMP/dagu-work/status.json"
