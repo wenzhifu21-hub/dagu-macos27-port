@@ -11,6 +11,7 @@ import sys
 import zipfile
 
 BASE = "39538e4936ff7c8fd3225056607462a32abbfe72"
+FIRST = "04edbbc70fd5a8976ad1d6d124c4b1fa6e5deaec"
 REPO = "wenzhifu21-hub/dagu-macos27-port"
 REF = "refs/heads/diagnosis/observer-development-20261228"
 SOURCE = (
@@ -46,12 +47,12 @@ def git(root, *args):
                                    text=True).strip()
 
 def check_source(root):
-    if git(root, "rev-parse", "HEAD^") != BASE:
-        fail("unexpected parent")
-    names = git(root, "diff", "--name-only", "--diff-filter=AMDRCT", "HEAD^", "HEAD").splitlines()
+    if git(root, "rev-parse", "HEAD^") != FIRST or git(root, "rev-parse", "HEAD^^") != BASE:
+        fail("unexpected exact two-commit ancestry")
+    names = git(root, "diff", "--name-only", "--diff-filter=AMDRCT", BASE, "HEAD").splitlines()
     if sorted(names) != sorted(SOURCE):
         fail("new commit source list does not match allowlist")
-    status = git(root, "diff", "--name-status", "HEAD^", "HEAD").splitlines()
+    status = git(root, "diff", "--name-status", BASE, "HEAD").splitlines()
     if any(not line.startswith("A\t") for line in status):
         fail("existing tracked file was changed")
     if git(root, "status", "--porcelain"):

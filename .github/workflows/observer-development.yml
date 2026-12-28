@@ -16,6 +16,7 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           path: observer-source
+          fetch-depth: 3
           persist-credentials: false
           submodules: false
       - name: Verify independent source checkout
@@ -23,8 +24,9 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          test "$(git rev-parse HEAD^)" = 39538e4936ff7c8fd3225056607462a32abbfe72
-          git diff --check HEAD^ HEAD
+          test "$(git rev-parse HEAD^)" = 04edbbc70fd5a8976ad1d6d124c4b1fa6e5deaec
+          test "$(git rev-parse HEAD^^)" = 39538e4936ff7c8fd3225056607462a32abbfe72
+          git diff --check 39538e4936ff7c8fd3225056607462a32abbfe72 HEAD
           python3 porting/observer-dev/package.py --check-source .
       - name: Install standard public compiler
         run: |
