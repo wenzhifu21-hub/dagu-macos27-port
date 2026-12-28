@@ -24,6 +24,7 @@ jobs:
         os: ${{ fromJSON(contains(github.event.head_commit.message, '[trace boot]') && '["ubuntu-24.04"]' || '["ubuntu-24.04","macos-26-intel"]') }}
     env:
       TRACE: ${{ contains(github.event.head_commit.message, '[trace boot]') && '1' || '0' }}
+      LOADER_HANDOFF_TRACE: ${{ contains(github.event.head_commit.message, '[loader handoff trace]') && '1' || '0' }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 55
     steps:
@@ -74,6 +75,8 @@ jobs:
           set -euo pipefail
           python3 porting/macos27/test_ram_firmware.py
           python3 porting/macos27/test_receive_sealed_boot.py
+          DAGU_HANDOFF_REFERENCE="$GITHUB_WORKSPACE/UniXNU/drivers/DarwinBoot/DarwinBootPkg/Driver/Entry.S" python3 porting/macos27/experiments/test_loader_handoff_trace.py
+          python3 porting/macos27/experiments/test_verify_loader_handoff_trace.py
           for test in early_blockio stage_trace trace_shim pair_trace_boot trace_panel trace_ranges; do
             python3 "porting/macos27/experiments/test_${test}.py"
           done
@@ -95,7 +98,14 @@ jobs:
             DAGU_TEST_CORE="${cores[0]}" python3 ../device/porting/macos27/experiments/test_trace_dispatch.py
             flags+=(--trace --panel-core "${cores[0]}")
           fi
-          python3 ../device/porting/macos27/ram_firmware.py "${flags[@]}" --build ../uefi-dagu -- python3 ./unixnu build firmware "${opts[@]}"
+          loader=()
+          if [[ "$LOADER_HANDOFF_TRACE" == 1 ]]; then
+            test "$TRACE" = 1  # use the same numbered, RAM-only firmware configuration
+            loader=(python3 ../device/porting/macos27/experiments/loader_handoff_trace.py
+                    --framework "$PWD" --stage-build --confirm-disposable --)
+          fi
+          "${loader[@]}" python3 ../device/porting/macos27/ram_firmware.py "${flags[@]}" --build ../uefi-dagu -- python3 ./unixnu build firmware "${opts[@]}"
+          git diff --exit-code -- drivers/DarwinBoot/DarwinBootPkg/Driver/Entry.S
           if [[ "$TRACE" == 1 ]]; then git -C "${cores[0]}" diff --exit-code -- MdeModulePkg/Core/Dxe; fi
           git -C ../uefi-dagu diff --exit-code -- Platforms/Xiaomi/daguPkg Silicon
       - name: Verify the firmware-only boot container and restore the BootShim source
@@ -111,6 +121,9 @@ jobs:
           "${pack[@]}" python3 ./unixnu bootimg -D ../device --config ../device/unixnu.gha.toml --os macos-27 \
             --ramdisk none --output "$RUNNER_TEMP/boot.img"
           python3 ../device/porting/macos27/ram_firmware.py "${flags[@]}" --boot "$RUNNER_TEMP/boot.img"
+          if [[ "$LOADER_HANDOFF_TRACE" == 1 ]]; then
+            python3 ../device/porting/macos27/experiments/verify_loader_handoff_trace.py --boot "$RUNNER_TEMP/boot.img"
+          fi
           git -C ../uefi-dagu diff --exit-code -- BootShim Platforms/Xiaomi/daguPkg Silicon
           cat "$RUNNER_TEMP/boot.json"
           echo "UEFI packing only. No macOS payload or hardware test." >> "$GITHUB_STEP_SUMMARY"
