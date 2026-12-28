@@ -85,7 +85,7 @@ def framework_file(root: Path) -> Path:
     return p
 
 @contextmanager
-def staged(root: Path):
+def staged(root: Path, transform=overlay):
     """Only call on a disposable checkout. Refuse dirty/unexpected source."""
     root = root.resolve(strict=True)
     path = framework_file(root)
@@ -97,7 +97,7 @@ def staged(root: Path):
     if stat.strip():
         raise ValueError("Entry.S already has changes; leave them untouched")
     original = path.read_bytes()
-    modified = overlay(original)
+    modified = transform(original)
     backup = path.with_name("Entry.S.handoff-original")
     with backup.open("xb") as stream:
         stream.write(original)
@@ -118,7 +118,7 @@ def staged(root: Path):
         backup.unlink()
         print("PASS restored exact Entry.S source", flush=True)
 
-def main() -> None:
+def main(transform=overlay) -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--framework", required=True, type=Path)
     parser.add_argument("--emit", type=Path, help="write a new diagnostic Entry.S copy (never overwrite)")
@@ -127,7 +127,7 @@ def main() -> None:
     parser.add_argument("command", nargs=argparse.REMAINDER)
     args = parser.parse_args()
     original = framework_file(args.framework).read_bytes()
-    modified = overlay(original)
+    modified = transform(original)
     print(f"baseline LF SHA256 {sha(canonical(original))}")
     print(f"diagnostic LF SHA256 {sha(canonical(modified))}")
     if args.emit:
@@ -140,7 +140,7 @@ def main() -> None:
         cmd = args.command[1:] if args.command[:1] == ["--"] else args.command
         if not args.confirm_disposable or not cmd:
             parser.error("--stage-build requires --confirm-disposable and a build command")
-        with staged(args.framework):
+        with staged(args.framework, transform):
             subprocess.run(cmd, check=True, cwd=args.framework.resolve())
     elif args.command or args.confirm_disposable:
         parser.error("unexpected command without --stage-build")
