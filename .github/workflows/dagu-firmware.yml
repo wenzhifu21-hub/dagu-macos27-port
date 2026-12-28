@@ -24,6 +24,7 @@ jobs:
         os: ${{ fromJSON(contains(github.event.head_commit.message, '[trace boot]') && '["ubuntu-24.04"]' || '["ubuntu-24.04","macos-26-intel"]') }}
     env:
       TRACE: ${{ contains(github.event.head_commit.message, '[trace boot]') && '1' || '0' }}
+      LOADER_POC_FIX: ${{ contains(github.event.head_commit.message, '[loader poc fix]') && '1' || '0' }}
       LOADER_IC_TRACE: ${{ contains(github.event.head_commit.message, '[loader ic trace]') && '1' || '0' }}
       LOADER_HANDOFF_TRACE: ${{ contains(github.event.head_commit.message, '[loader handoff trace]') && '1' || '0' }}
     runs-on: ${{ matrix.os }}
@@ -79,6 +80,7 @@ jobs:
           DAGU_HANDOFF_REFERENCE="$GITHUB_WORKSPACE/UniXNU/drivers/DarwinBoot/DarwinBootPkg/Driver/Entry.S" python3 porting/macos27/experiments/test_loader_handoff_trace.py
           python3 porting/macos27/experiments/test_verify_loader_handoff_trace.py
           DAGU_HANDOFF_REFERENCE="$GITHUB_WORKSPACE/UniXNU/drivers/DarwinBoot/DarwinBootPkg/Driver/Entry.S" python3 porting/macos27/experiments/test_loader_ic_trace.py
+          DAGU_HANDOFF_REFERENCE="$GITHUB_WORKSPACE/UniXNU/drivers/DarwinBoot/DarwinBootPkg/Driver/Entry.S" python3 porting/macos27/experiments/test_loader_poc_fix_trace.py
           for test in early_blockio stage_trace trace_shim pair_trace_boot trace_panel trace_ranges; do
             python3 "porting/macos27/experiments/test_${test}.py"
           done
@@ -101,7 +103,13 @@ jobs:
             flags+=(--trace --panel-core "${cores[0]}")
           fi
           loader=()
-          if [[ "$LOADER_IC_TRACE" == 1 ]]; then
+          if [[ "$LOADER_POC_FIX" == 1 ]]; then
+            test "$TRACE" = 1
+            test "$LOADER_IC_TRACE" = 0
+            test "$LOADER_HANDOFF_TRACE" = 0
+            loader=(python3 ../device/porting/macos27/experiments/loader_poc_fix_trace.py
+                    --framework "$PWD" --stage-build --confirm-disposable --)
+          elif [[ "$LOADER_IC_TRACE" == 1 ]]; then
             test "$TRACE" = 1
             test "$LOADER_HANDOFF_TRACE" = 0
             loader=(python3 ../device/porting/macos27/experiments/loader_ic_trace.py
@@ -112,7 +120,7 @@ jobs:
                     --framework "$PWD" --stage-build --confirm-disposable --)
           fi
           "${loader[@]}" python3 ../device/porting/macos27/ram_firmware.py "${flags[@]}" --build ../uefi-dagu -- python3 ./unixnu build firmware "${opts[@]}"
-          git diff --exit-code -- drivers/DarwinBoot/DarwinBootPkg/Driver/Entry.S
+          git diff --exit-code -- drivers/DarwinBoot/DarwinBootPkg/Driver/Entry.S drivers/DarwinBoot/DarwinBootPkg/Driver/DarwinBoot.c
           if [[ "$TRACE" == 1 ]]; then git -C "${cores[0]}" diff --exit-code -- MdeModulePkg/Core/Dxe; fi
           git -C ../uefi-dagu diff --exit-code -- Platforms/Xiaomi/daguPkg Silicon
       - name: Verify the firmware-only boot container and restore the BootShim source
@@ -128,7 +136,9 @@ jobs:
           "${pack[@]}" python3 ./unixnu bootimg -D ../device --config ../device/unixnu.gha.toml --os macos-27 \
             --ramdisk none --output "$RUNNER_TEMP/boot.img"
           python3 ../device/porting/macos27/ram_firmware.py "${flags[@]}" --boot "$RUNNER_TEMP/boot.img"
-          if [[ "$LOADER_IC_TRACE" == 1 ]]; then
+          if [[ "$LOADER_POC_FIX" == 1 ]]; then
+            python3 ../device/porting/macos27/experiments/verify_loader_poc_fix_trace.py --boot "$RUNNER_TEMP/boot.img"
+          elif [[ "$LOADER_IC_TRACE" == 1 ]]; then
             python3 ../device/porting/macos27/experiments/verify_loader_ic_trace.py --boot "$RUNNER_TEMP/boot.img"
           elif [[ "$LOADER_HANDOFF_TRACE" == 1 ]]; then
             python3 ../device/porting/macos27/experiments/verify_loader_handoff_trace.py --boot "$RUNNER_TEMP/boot.img"
