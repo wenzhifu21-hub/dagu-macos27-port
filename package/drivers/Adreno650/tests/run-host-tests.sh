@@ -27,6 +27,12 @@ fail() {
 
 cd "$GPU"
 
+$CXX -std=c++20 -Wall -Wextra -Werror -Wdeprecated-enum-compare-conditional \
+    -DHW_MONITOR_HOST_TEST -I../../core/Common -fsanitize=address,undefined \
+    -fno-omit-frame-pointer tests/dcvs_samples_test.cpp \
+    ../../core/Common/hwmonitor/core/HwMonRegistry.cpp -o "$OUT/dcvs-samples"
+"$OUT/dcvs-samples"
+
 # No firmware or kernel headers needed for plugin selection and Query flags.
 for profile in macos ipados; do
     define=""

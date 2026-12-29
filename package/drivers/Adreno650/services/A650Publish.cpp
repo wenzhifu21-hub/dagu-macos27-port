@@ -35,6 +35,7 @@
 /* HWMonitor v3（package/Common/hwmonitor）：`gpu.*` 只读节点的注册门面。注册而不是新增
  * sysctl OID —— HWMonitor 核心不认识 GPU，本服务也不认识 HWMonitor 的消费者。 */
 #include "hwmonitor/HWMonitor.h"
+#include "A650DcvsSamples.h"
 /* OS-coupled Metal plugin names and sandbox whitelist (package/_SysHook profiles)：同一个
  * IORegistry 实例在 AGXAccelerator.cpp 与这里两处发布，属性值只有这一份真源。 */
 #include "core/SysHook/SysHookGpu.h"
@@ -549,17 +550,7 @@ UINT64 DcvsNowNs()
     return ns;
 }
 
-BOOL ReadHwMonU32(const CHAR8 *path, UINT32 *out)
-{
-    if (!out) return FALSE;
-    UINT64 v = 0u;
-    if (!hw_mon_read_u64_force(path, &v)) return FALSE;
-    if (v > 0xffffffffull) v = 0xffffffffull;
-    *out = (UINT32)v;
-    return TRUE;
-}
-
-VOID DcvsTick(dcvs::State *st)
+VOID DcvsTick(dcvs::State *st, dcvs::SampleGuard &samples)
 {
     GpuDevice *dev = __atomic_load_n(&gDevice, __ATOMIC_ACQUIRE);
     if (!dev) return;
@@ -574,15 +565,7 @@ VOID DcvsTick(dcvs::State *st)
     const BOOL have_progress = (cp != nullptr) && cp->FenceProgress(&issued, &retired);
     in.work_pending = have_progress ? (issued != retired) : TRUE;
 
-    UINT32 active = 0u;
-    if (ReadHwMonU32("touch.active", &active)) in.touch_active = (active != 0u);
-    UINT32 last_ms = 0u;
-    if (ReadHwMonU32("touch.last_active_ms", &last_ms)) in.touch_last_active_ms = last_ms;
-
-    UINT32 cap = 0u;
-    if (ReadHwMonU32("perf.cap.gpu_mhz", &cap)) in.perf_cap_mhz = cap;
-    UINT32 gpu_mc = 0u;
-    if (ReadHwMonU32("sensor.tsens.gpu", &gpu_mc)) in.tsens_gpu_mc = gpu_mc;
+    samples.read(in);
 
     const UINT32 target = dcvs::Step(st, in);
     const UINT32 top = dcvs::AllowedTop(*st, in.perf_cap_mhz);
@@ -634,11 +617,12 @@ VOID DcvsTick(dcvs::State *st)
 VOID GpuDcvsThread(VOID *, wait_result_t)
 {
     dcvs::State st{};
+    dcvs::SampleGuard samples{};
     st.perf_index = dcvs::ClampPerf(
         __atomic_load_n(&dcvs::gCurPerfIndex, __ATOMIC_ACQUIRE));
     while (__atomic_load_n(&gDcvsWorkerRun, __ATOMIC_ACQUIRE) != 0u) {
         __atomic_store_n(&dcvs::gDcvsWake, 0u, __ATOMIC_RELEASE);
-        DcvsTick(&st);
+        DcvsTick(&st, samples);
         if (__atomic_load_n(&gDcvsWorkerRun, __ATOMIC_ACQUIRE) == 0u) break;
         assert_wait_timeout((event_t)(UINTPTR)&dcvs::gDcvsEvent, THREAD_UNINT,
                             kDcvsTickMs, NSEC_PER_MSEC);

@@ -117,6 +117,8 @@ static inline int clock_gettime(int clock, struct timespec *ts) {
         suite('board_init_' + profile, *(compile_unit(src, 'c++20', board_includes, *defs)
                                          for src in sources))
     gpu = PKG / 'drivers/Adreno650'
+    suite('dcvs_samples', registry, compile_unit(gpu / 'tests/dcvs_samples_test.cpp',
+          'c++20', [COMMON], '-DHW_MONITOR_HOST_TEST'))
     for profile in ('ipados', 'macos'):
         flags = ['-DDAGU_MACOS27_ACCELERATOR=1'] if profile == 'macos' else []
         suite('metal_policy_' + profile, compile_unit(gpu / 'tests/metal_policy_test.cpp', 'c++17',
