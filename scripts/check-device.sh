@@ -214,10 +214,10 @@ stage_host_tests() {
         local suite
         suite=$(dirname "$script")
         local log="$LOGS/$(printf '%s' "$suite" | tr '/' '_').log"
-        local begin=$SECONDS
+        local suite_begin=$SECONDS
         ( cd "$REPO" && run_with_timeout "$TEST_TIMEOUT" sh "$script" ) >"$log" 2>&1
         local status=$?
-        local elapsed=$((SECONDS - begin))
+        local elapsed=$((SECONDS - suite_begin))
         local checks=""
         # A killed suite's log stops mid-suite, so its last "N checks" is a partial count --
         # report counts only for suites that actually finished.
