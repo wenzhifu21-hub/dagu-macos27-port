@@ -35,8 +35,14 @@ def test(tmp):
         for path in names:
             (manifest.parent/path).write_text('text fixture\n', encoding='utf-8')
     count=0
-    if sum(len(p) for _,p in c.make_plan(fw,dev))!=185:
+    good = c.make_plan(fw, dev)
+    if sum(len(p) for _,p in good)!=185:
         raise ValueError('good fixture failed')
+    if c.make_plan(dev / '..' / 'fw', fw / '..' / 'dev') != good:
+        raise ValueError('equivalent roots produced different plans')
+    if c.contained(dev / '..' / 'fw', profile.relative_to(fw).as_posix()) != profile.resolve():
+        raise ValueError('alias did not return canonical member')
+    count+=reject(c.contained, dev / '..' / 'fw', '../dev/board.toml')
     count+=reject(c.contained,fw,'../dev/board.toml')
     count+=reject(c.contained,fw,'file:stream')
     count+=reject(c.contained,fw,'C:/data/some.patch')

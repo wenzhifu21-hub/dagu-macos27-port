@@ -105,7 +105,9 @@ class LayoutTests(unittest.TestCase):
 
     def test_reject_modified_receipt_and_member(self):
         with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
+            # Only canonicalize the freshly created test directory. Real
+            # caller-supplied inputs must still reject symlink components.
+            root = Path(tmp).resolve(strict=True)
             report = {key+'_sha256': '0'*64 for key in d.wb.PAYLOADS.values()}
             report.update(kernel_args='-v', payload_bytes=224<<20, payload_sha256='0'*64)
             content = json.dumps(report).encode('ascii')
@@ -120,10 +122,10 @@ class LayoutTests(unittest.TestCase):
 
     def test_boot_pin_before_decoding(self):
         with tempfile.TemporaryDirectory() as tmp:
-            boot = Path(tmp)/'fixture.img'
+            boot = Path(tmp).resolve(strict=True)/'fixture.img'
             boot.write_bytes(b'not an image')
             with self.assertRaisesRegex(ValueError, 'SHA-256 mismatch'):
-                d.verified_files(boot,None,'1'*64,Path(tmp))
+                d.verified_files(boot,None,'1'*64,boot.parent)
 
     def test_no_device_or_remote_paths(self):
         for name in (r'\\host\share\image', r'\\.\PhysicalDrive0', r'C:\work\image:ads'):

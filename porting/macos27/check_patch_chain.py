@@ -71,12 +71,17 @@ def contained(root: Path, relative: str):
     win = PureWindowsPath(relative)
     require(relative and not win.anchor and ':' not in relative and '\\' not in relative,
             'expected a repository-relative path')
+    root = root.resolve(strict=True)
     target = (root / relative).resolve(strict=True)
     require(target.is_relative_to(root) and target.is_file(), 'expected a file inside its repository')
     return target
 
 
 def make_plan(framework, device):
+    # TemporaryDirectory on macOS can name /var while resolve returns
+    # /private/var. Use one canonical root for every containment comparison.
+    framework = framework.resolve(strict=True)
+    device = device.resolve(strict=True)
     arch = 'profiles/arch/arm64e'
     os_dir = 'profiles/os/' + PROFILE
     scopes = {'arch': (framework, arch), 'os': (framework, os_dir), 'device': (device, '')}
