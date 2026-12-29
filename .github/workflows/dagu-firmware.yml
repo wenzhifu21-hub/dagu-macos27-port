@@ -9,6 +9,7 @@ on:
       - 'porting/macos27/experiments/*trace*.py'
       - 'porting/macos27/experiments/trace_drivers.txt'
       - 'porting/macos27/experiments/*early_blockio.py'
+      - 'porting/macos27/experiments/ram_manager/**'
       - 'board.toml'
       - 'scripts/dagu/prepare-dagu-firmware.py'
       - 'dts/dagu.dts'
@@ -24,6 +25,7 @@ jobs:
         os: ${{ fromJSON(contains(github.event.head_commit.message, '[trace boot]') && '["ubuntu-24.04"]' || '["ubuntu-24.04","macos-26-intel"]') }}
     env:
       TRACE: ${{ contains(github.event.head_commit.message, '[trace boot]') && '1' || '0' }}
+      STRICT_RAM: ${{ contains(github.event.head_commit.message, '[strict ram]') && '1' || '0' }}
       LOADER_POC_FIX: ${{ contains(github.event.head_commit.message, '[loader poc fix]') && '1' || '0' }}
       LOADER_IC_TRACE: ${{ contains(github.event.head_commit.message, '[loader ic trace]') && '1' || '0' }}
       LOADER_HANDOFF_TRACE: ${{ contains(github.event.head_commit.message, '[loader handoff trace]') && '1' || '0' }}
@@ -94,6 +96,7 @@ jobs:
           clang --version
           lld-link --version
           flags=()
+          if [[ "$STRICT_RAM" == 1 ]]; then test "$TRACE" = 1; fi
           if [[ "$TRACE" == 1 ]]; then
             python3 ./unixnu fetch edk2 "${opts[@]}"
             cores=(../device/out/feeds/mu_basecore-*)
@@ -101,6 +104,10 @@ jobs:
             test "$(git -C "${cores[0]}" rev-parse HEAD)" = cfb93724a06ff86ff5ba971413368a7809ee42a5
             DAGU_TEST_CORE="${cores[0]}" python3 ../device/porting/macos27/experiments/test_trace_dispatch.py
             flags+=(--trace --panel-core "${cores[0]}")
+            if [[ "$STRICT_RAM" == 1 ]]; then
+              python3 ../device/porting/macos27/experiments/ram_manager/verify.py --board ../uefi-dagu --mu "${cores[0]}"
+              flags+=(--strict-ram)
+            fi
           fi
           loader=()
           if [[ "$LOADER_POC_FIX" == 1 ]]; then

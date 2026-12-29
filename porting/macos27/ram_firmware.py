@@ -107,7 +107,7 @@ def update(name, data, *, panel=False):
 
 
 @contextmanager
-def staged(root, *, trace=False, panel_core=None):
+def staged(root, *, trace=False, panel_core=None, strict_ram=False):
     require(panel_core is None or trace, 'numbered trace requires --trace')
     root = root.resolve(strict=True)
     dsc = (root / (SIL + 'SiliciumPkg.dsc.inc')).read_text(encoding='utf-8')
@@ -120,6 +120,11 @@ def staged(root, *, trace=False, panel_core=None):
                 'expected a regular firmware source file')
         old = path.read_bytes()
         plan[path] = old, update(name, old, panel=panel_core is not None)
+    if strict_ram:
+        # Keep earlier images reproducible. Verify the optional RAM probe
+        # experiment against the pinned tree before touching any build input.
+        from experiments.ram_manager import stage_plan
+        plan.update(stage_plan(root))
     # UniXNU's assembled tree/package is a symlink to the upstream checkout.
     # Copy this standalone module into the disposable platform instead.
     package = root.parent / 'UniXNU/package/UniXNUPkg'
@@ -286,9 +291,12 @@ def main():
     group.add_argument('--fd', type=Path)
     group.add_argument('--trace-pack', type=Path, help='stage diagnostic BootShim for the bootimg command')
     p.add_argument('--trace', action='store_true', help='enable or require the diagnostic profile')
+    p.add_argument('--strict-ram', action='store_true',
+                   help='build with checked EFI / Qualcomm memory discovery in a disposable checkout')
     p.add_argument('--panel-core', type=Path, help='Mu_Basecore tree for the numbered --trace --build profile')
     p.add_argument('--panel', action='store_true', help='require numbered trace on readback')
     args, command = p.parse_known_args()
+    require(not args.strict_ram or args.build, 'use --strict-ram with --build')
     require(not args.panel_core or (args.build and args.trace), 'use --panel-core with --trace --build')
     require(not args.panel or args.boot or args.fd, 'use --panel with --boot or --fd')
     if args.trace_pack:
@@ -298,7 +306,7 @@ def main():
     elif args.build:
         require(command[:1] == ['--'] and len(command) > 1, 'supply the firmware build after --')
         env = dict(os.environ, UNIXNU_FIRMWARE_DEFINES='DAGU_RAM_FIRMWARE=1')
-        with staged(args.build, trace=args.trace, panel_core=args.panel_core):
+        with staged(args.build, trace=args.trace, panel_core=args.panel_core, strict_ram=args.strict_ram):
             subprocess.run(command[1:], env=env, check=True)
         check_fd((args.build / 'Build/daguPkg/RELEASE_CLANGPDB/FV/SILICIUM_UEFI.fd').read_bytes(),
                  trace=args.trace, panel=args.panel_core is not None)

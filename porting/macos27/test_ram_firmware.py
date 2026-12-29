@@ -134,6 +134,7 @@ class FirmwareTests(unittest.TestCase):
             ram.fix_chunk_cache(fixed.encode())
 
     def test_restore_staging(self):
+        from experiments import ram_manager
         source = WORK / 'uefi-dagu'
         if not source.is_dir() or not (WORK / PACKAGE).is_dir():
             self.skipTest('uefi-dagu and UniXNU needed for source checks')
@@ -141,7 +142,8 @@ class FirmwareTests(unittest.TestCase):
         (tmp / ram.PKG / 'Driver').mkdir(parents=True)
         package = tmp.parent / PACKAGE
         original = {}
-        for rel in (*ram.FILTERS, ram.CONFIG, ram.PKG+'dagu.dsc', ram.SIL+'SiliciumPkg.dsc.inc', ram.SIL+'Sec/Sec.c'):
+        for rel in (*ram.FILTERS, ram.CONFIG, ram.PKG+'dagu.dsc', ram.SIL+'SiliciumPkg.dsc.inc',
+                    ram.SIL+'Sec/Sec.c', *ram_manager.PINS):
             target = tmp / rel
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(source / rel, target)
@@ -164,6 +166,8 @@ class FirmwareTests(unittest.TestCase):
 
         with self.assertRaisesRegex(RuntimeError, 'compiler'):
             with ram.staged(tmp):
+                for rel in ram_manager.PINS:
+                    self.assertEqual((tmp / rel).read_bytes(), original[tmp / rel])
                 for rel, names in ram.FILTERS.items():
                     data = (tmp / rel).read_bytes()
                     for name in names:
@@ -172,6 +176,23 @@ class FirmwareTests(unittest.TestCase):
                 check_driver()
                 raise RuntimeError('compiler')
         self.assertFalse(staged_dir.exists())
+        expected = ram_manager.stage_plan(tmp)
+        with self.assertRaisesRegex(RuntimeError, 'RAM compiler'):
+            with ram.staged(tmp, trace=True, strict_ram=True):
+                for file, (before, after) in expected.items():
+                    self.assertNotEqual(before, after)
+                    self.assertEqual(file.read_bytes(), after)
+                self.assertIn(b'DaguTraceStage (10U', (tmp / ram.PKG / ram.RAM_C).read_bytes())
+                raise RuntimeError('RAM compiler')
+        self.assertFalse(staged_dir.exists())
+        for file, old in original.items():
+            self.assertEqual(old, file.read_bytes())
+        library = tmp / ram_manager.LIBRARY
+        library.write_bytes(original[library] + b'\n')
+        with self.assertRaisesRegex(ValueError, 'unexpected RAM discovery source'), ram.staged(tmp, strict_ram=True):
+            self.fail('accepted changed RAM library')
+        self.assertFalse(staged_dir.exists())
+        library.write_bytes(original[library])
         with ram.staged(tmp):
             # The real preflight runs *after* staging. Supply stand-ins for
             # its pipa blobs and verify both firmware references still resolve.
