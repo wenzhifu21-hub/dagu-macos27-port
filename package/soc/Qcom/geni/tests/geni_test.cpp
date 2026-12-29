@@ -48,6 +48,7 @@ struct Sim {
     UINT32 rxq[RXQ_WORDS];
     UINT32 rxh, rxt;
     UINT32 curWord, curBytes, lastValid;
+    UINT32 fifoReads, forcedStatus;
     INT32 active, txOps, rxOps;
     UINT32 txLeft, rxLeft, txTotal, rxTotal;
     UINT32 irq;
@@ -174,12 +175,15 @@ static UINT32 simRead(void *ctx, UINT32 off)
     case SE_GENI_RX_FIFO_STATUS: {
         const UINT32 words = m->rxt - m->rxh;
         UINT32 st = words;
-        if ((m->irq & QCOM_GENI_M_RX_FIFO_LAST_EN) && words <= 1)
+        if (m->forcedStatus) return m->forcedStatus;
+        if (words && !m->rxLeft && m->rxOps)
             st |= QCOM_GENI_RX_FIFO_LAST | (m->lastValid << QCOM_GENI_RX_FIFO_LAST_VALID_SHIFT);
         return st;
     }
     case SE_GENI_TX_FIFO_STATUS: return m->txn;
-    case SE_GENI_RX_FIFOn: return m->rxh < m->rxt ? m->rxq[m->rxh++ % RXQ_WORDS] : 0xdeadbeefu;
+    case SE_GENI_RX_FIFOn:
+        ++m->fifoReads;
+        return m->rxh < m->rxt ? m->rxq[m->rxh++ % RXQ_WORDS] : 0xdeadbeefu;
     case SE_DMA_TX_IRQ_STAT: return m->dmaTxStat;
     case SE_DMA_RX_IRQ_STAT: return m->dmaRxStat;
     case SE_DMA_TX_LEN_IN: return m->dmaTxLen;
@@ -540,6 +544,87 @@ static void testI2cStateMachine(void)
 /* ---------------------------------------------------------------------------------------------
  * C. The synchronous transaction layer, over the three device shapes
  * ------------------------------------------------------------------------------------------- */
+static void testI2cTail(void)
+{
+    Sim m;
+    QcomGeniI2c g;
+    QcomGeniIo io;
+    i2cModel(&m, &g, &io);
+    const UINT8 cmd = 0x4cu;
+    const UINT32 done = QCOM_GENI_M_CMD_DONE_EN;
+    const UINT32 last = QCOM_GENI_M_RX_FIFO_LAST_EN;
+    UINT8 out[10];
+    auto start = [&](UINT32 len, bool buffered) {
+        memset(out, 0xa5, sizeof out);
+        CHECK((buffered ? qcom_geni_i2c_start_read_buffer(&g, &cmd, 1u, out + 1, len)
+                        : qcom_geni_i2c_start_read_bytes(&g, &cmd, 1u, len)) == 0);
+        CHECK(qcom_geni_i2c_event(&g, QCOM_GENI_M_TX_FIFO_WATERMARK_EN | done) == QcomGeniI2cPending);
+        CHECK(g.phase == QcomGeniI2cReadDone);
+        m.active = 0;
+        m.rxLeft = 0;
+    };
+    for (UINT32 count = 1; count <= 2; ++count) {
+        for (UINT32 valid = 0; valid < 8u; ++valid) {
+            for (UINT32 len = 1; len <= 8; ++len) {
+                const UINT32 actual = (count - 1u) * 4u + (valid ? valid : 4u);
+                const bool ok = valid <= 4 && actual == len;
+                // Combined last and done, separate IRQs, then the inline register path.
+                for (UINT32 mode = 0; mode < (len <= 4 ? 3u : 2u); ++mode) {
+                    start(len, mode != 2);
+                    m.rxt = count;
+                    m.rxq[0] = 0x04030201;
+                    m.rxq[1] = 0x08070605;
+                    m.lastValid = valid;
+                    if (mode == 1) CHECK(qcom_geni_i2c_event(&g, last) == QcomGeniI2cPending);
+                    CHECK(qcom_geni_i2c_event(&g, done) == (ok ? QcomGeniI2cDone : QcomGeniI2cFailed));
+                    CHECK(g.error == (ok ? QcomGeniI2cOk : QcomGeniI2cErrNoData));
+                    CHECK(g.phase == QcomGeniI2cIdle && !g.rxBuffer && m.rxh == m.rxt);
+                    CHECK(out[0] == 0xa5 && out[len+1] == 0xa5);
+                    if (mode == 2) {
+                        if (ok) CHECK(g.rx == (0x04030201u & (0xffffffffu >> (8u * (4 - len)))));
+                        continue;
+                    }
+                    CHECK(g.rxDone <= len && (!ok || g.rxDone == len));
+                    for (UINT32 i = 0; i < 8; ++i)
+                        CHECK(out[i+1] == (i < g.rxDone ? i + 1u : 0xa5u));
+                    if (valid <= 4) CHECK(g.rxDone <= actual);
+                }
+            }
+        }
+    }
+    // A later FIFO word must never complete a transfer that already ended short.
+    start(4, true);
+    m.rxq[0] = 0xdeadbe11u;
+    m.rxt = 1;
+    m.lastValid = 1;
+    CHECK(qcom_geni_i2c_event(&g, last) == QcomGeniI2cPending);
+    m.rxq[1] = 0xdeadbe22u;
+    m.rxt = 2;
+    m.lastValid = 3;
+    CHECK(qcom_geni_i2c_event(&g, done) == QcomGeniI2cFailed);
+    CHECK(g.rxDone == 1 && out[1] == 0x11 && out[2] == 0xa5 && m.rxh == m.rxt);
+
+    // A non-LAST snapshot carries no valid tail field. Ignore noise in [30:28].
+    start(4, true);
+    m.rxq[0] = 0x04030201u;
+    m.rxt = 1;
+    m.forcedStatus = (7u << QCOM_GENI_RX_FIFO_LAST_VALID_SHIFT) | 1u;
+    CHECK(qcom_geni_i2c_event(&g, QCOM_GENI_M_RX_FIFO_WATERMARK_EN) == QcomGeniI2cPending);
+    m.forcedStatus = 0;
+    CHECK(qcom_geni_i2c_event(&g, done) == QcomGeniI2cDone);
+    CHECK(g.rxDone == 4 && out[4] == 4 && out[5] == 0xa5);
+
+    start(4, true);
+    m.fifoReads = 0;
+    m.forcedStatus = 0xffffffffu;
+    CHECK(qcom_geni_i2c_event(&g, done) == QcomGeniI2cFailed);
+    CHECK(g.error == QcomGeniI2cErrNoData && !g.rxDone && out[1] == 0xa5);
+    CHECK(m.fifoReads <= 3u * FIFO_DEPTH);
+    m.forcedStatus = 0;
+    CHECK(qcom_geni_i2c_start_read(&g, cmd) == 0);
+    CHECK(pump(&g, 64) == QcomGeniI2cDone && g.rx == slaveByte(0, 0));
+}
+
 static void testI2cBus(void)
 {
     Sim m;
@@ -946,6 +1031,7 @@ int main(void)
 {
     testSeCore();
     testI2cStateMachine();
+    testI2cTail();
     testI2cBus();
     testSpi();
     printf("PASS: GENI SE core, I2C state machine, I2C bus (3 device shapes) and SPI PIO/DMA "

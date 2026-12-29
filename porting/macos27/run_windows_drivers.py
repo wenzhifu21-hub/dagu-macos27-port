@@ -188,6 +188,18 @@ int fps(DaguDispFpsTracker *tracker, UINT64 now) {
         suite('backlight_' + profile, compile_unit(backlight / 'tests/backlight_host_test.cpp',
               'c++20', backlight_includes, *defs))
     touch_includes = [PKG, COMMON, COMMON / 'mmio', QCOM / 'geni', QCOM, TOUCH]
+    traps = ('-fsanitize=undefined', '-fsanitize-trap=undefined')
+    geni = QCOM / 'geni'
+    i2c = [compile_unit(geni / file, lang, touch_includes, *traps)
+           for file, lang in (('QcomGeniSe.c', 'c11'), ('QcomGeniI2c.c', 'c11'),
+                              ('QcomGeniI2cBus.cpp', 'c++17'))]
+    suite('geni', *i2c, compile_unit(geni / 'QcomGeniSpi.c', 'c11', touch_includes, *traps),
+          compile_unit(geni / 'tests/geni_test.cpp', 'c++20', touch_includes, *traps))
+    amp = PKG / 'drivers/Audio'
+    amp_includes = [*touch_includes, amp / 'amp']
+    suite('audio_amp', *i2c,
+          compile_unit(amp / 'amp/DaguCs35l41Core.c', 'c11', amp_includes, *traps),
+          compile_unit(amp / 'tests/audio_amp_test.cpp', 'c++17', amp_includes, *traps))
     for test, file, language in (('cover_parse', 'test_nanosic803.c', 'c11'),
                                  ('cover_hid', 'cover_stream_test.cpp', 'c++17')):
         suite(test, compile_unit(TOUCH / 'cover' / file, language, touch_includes,
@@ -243,7 +255,7 @@ int fps(DaguDispFpsTracker *tracker, UINT64 now) {
     print('PASS: Windows logic tests (HWMonitor and concurrency, Board and SysHook including both OS profiles, '
           'USB CDC, Power, Charging, Battery, RTC, Audio ABI and stream, Display, Backlight, macOS pointer and direct touch, '
           'Touch, Nanosic cover, CPU governor, EPSS, GPU DCVS, thermal and 12 Sensors suites). '
-          'UBSan traps on cover tests. No IOKit runtime.')
+          'UBSan traps on GENI, audio amp and cover tests. No IOKit runtime.')
 
 
 if __name__ == '__main__':

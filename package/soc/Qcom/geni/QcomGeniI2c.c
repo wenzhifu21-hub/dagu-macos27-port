@@ -142,13 +142,34 @@ static VOID feed(QcomGeniI2c *g)
     }
 }
 
-/* Empties the RX FIFO into the read buffer; words past the requested length are dropped. */
-static VOID drain(QcomGeniI2c *g)
+/* LAST and the byte count describe the tail of this FIFO snapshot, even after the
+ * owner has acknowledged the IRQ. With 8-bit packing a full word is encoded as
+ * zero or four. A rejected tail stays rejected across watermark and DONE, but
+ * the engine must still drain to the command boundary. A null dst discards. */
+static VOID drain(QcomGeniI2c *g, UINT8 *dst, UINT32 limit, UINT32 *filled)
 {
-    for (UINT32 words = rd(g, SE_GENI_RX_FIFO_STATUS) & QCOM_GENI_RX_FIFO_WC_MASK; words; --words) {
+    const UINT32 st = rd(g, SE_GENI_RX_FIFO_STATUS);
+    UINT32 words = st & QCOM_GENI_RX_FIFO_WC_MASK;
+    const UINT32 last = st & QCOM_GENI_RX_FIFO_LAST;
+    const UINT32 valid = (st >> QCOM_GENI_RX_FIFO_LAST_VALID_SHIFT) &
+                         QCOM_GENI_RX_FIFO_LAST_VALID_MASK;
+    if (!words) return;
+    if (words > g->rxFifoWords) {
+        if (dst) g->error = QcomGeniI2cErrNoData;
+        words = g->rxFifoWords;   /* bound MMIO even if the status read returned all ones */
+    }
+    for (; words; --words) {
         const UINT32 word = rd(g, SE_GENI_RX_FIFOn);
-        for (UINTN k = 0; k < 4 && g->rxBuffer && g->rxDone < g->rxTotal; ++k)
-            g->rxBuffer[g->rxDone++] = (UINT8)(word >> (8 * k));
+        if (!dst || g->error) continue;
+        const UINT32 tail = words == 1u && last;
+        const UINT32 count = tail && valid ? valid : 4u;
+        if (count > 4u || *filled >= limit || (tail && count > limit - *filled)) {
+            g->error = QcomGeniI2cErrNoData;
+            continue;
+        }
+        for (UINT32 k = 0; k < count && *filled < limit; ++k)
+            dst[(*filled)++] = (UINT8)(word >> (8u * k));
+        if (tail && *filled != limit) g->error = QcomGeniI2cErrNoData;
     }
 }
 
@@ -156,15 +177,9 @@ static INT32 finish(QcomGeniI2c *g, INT32 error, UINT32 status)
 {
     g->phase = QcomGeniI2cIdle;
     wr(g, SE_GENI_TX_WATERMARK_REG, 0u);
+    /* Do not copy stale FIFO data from a failed or cancelled command. */
+    if (error && g->reading) drain(g, 0, 0, 0);
     if (g->rxBuffer) {
-        /* A failed or cancelled read can leave words behind; the next transfer must not take
-         * them. */
-        if (error) {
-            UINT8 *keep = g->rxBuffer;
-            g->rxBuffer = 0;
-            drain(g);
-            g->rxBuffer = keep;
-        }
         wr(g, SE_GENI_M_IRQ_EN, QCOM_GENI_I2C_M_IRQ_WANTED);
     }
     g->txBuffer = 0; g->rxBuffer = 0;
@@ -205,10 +220,11 @@ INT32 qcom_geni_i2c_event(QcomGeniI2c *g, UINT32 status)
         if (g->phase == QcomGeniI2cTxWait) return finish(g, QcomGeniI2cErrState, status);
     }
     if (g->phase == QcomGeniI2cReadDone && g->rxBuffer) {
-        drain(g);
+        drain(g, g->rxBuffer, g->rxTotal, &g->rxDone);
         if (!(status & QCOM_GENI_M_CMD_DONE_EN)) return QcomGeniI2cPending;
-        drain(g);   /* the last words can land after the status was read */
-        return g->rxDone == g->rxTotal ? finish(g, QcomGeniI2cOk, 0) : finish(g, QcomGeniI2cErrNoData, status);
+        drain(g, g->rxBuffer, g->rxTotal, &g->rxDone);   /* late words after IRQ status */
+        return !g->error && g->rxDone == g->rxTotal ? finish(g, QcomGeniI2cOk, 0)
+                                                     : finish(g, QcomGeniI2cErrNoData, status);
     }
     if (!(status & QCOM_GENI_M_CMD_DONE_EN)) return QcomGeniI2cPending;
     if (g->phase == QcomGeniI2cWriteDone) {
@@ -226,9 +242,13 @@ INT32 qcom_geni_i2c_event(QcomGeniI2c *g, UINT32 status)
         return QcomGeniI2cPending;
     }
     /* QcomGeniI2cReadDone, single-register form. */
-    if (!(rd(g, SE_GENI_RX_FIFO_STATUS) & QCOM_GENI_RX_FIFO_WC_MASK))
+    UINT8 bytes[4] = {0};
+    UINT32 filled = 0;
+    drain(g, bytes, g->rxLength, &filled);
+    if (g->error || filled != g->rxLength)
         return finish(g, QcomGeniI2cErrNoData, status);
-    g->rx = rd(g, SE_GENI_RX_FIFOn);
+    g->rx = (UINT32)bytes[0] | ((UINT32)bytes[1] << 8) |
+            ((UINT32)bytes[2] << 16) | ((UINT32)bytes[3] << 24);
     g->data = (UINT8)g->rx;
     return finish(g, QcomGeniI2cOk, 0);
 }
