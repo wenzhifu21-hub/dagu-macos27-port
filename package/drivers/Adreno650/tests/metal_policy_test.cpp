@@ -11,6 +11,9 @@
 using namespace dagu_gpu;
 
 #if defined(DAGU_MACOS27_ACCELERATOR)
+#include "../kernel/board/A650DcvsCore.h"
+namespace dagu_gpu::dcvs { UINT64 gLastSubmitNs = 0; }
+
 static bool same(const char *a, const char *b)
 {
     while (*a && *a == *b) { ++a; ++b; }
@@ -33,6 +36,18 @@ struct MockAccelerator {
 int main()
 {
 #if defined(DAGU_MACOS27_ACCELERATOR)
+    CHECK(!dcvs::RecentRender(0));
+    CHECK(!dcvs::RecentRender(1));
+    dcvs::NoteSubmit(900);
+    CHECK(dcvs::RecentRender(899)); // concurrent submit
+    CHECK(dcvs::RecentRender(900));
+    dcvs::NoteSubmit(500);          // delayed older producer
+    dcvs::NoteSubmit(0);
+    CHECK(dcvs::RecentRender(900 + dcvs::kActiveHoldNs - 1));
+    CHECK(!dcvs::RecentRender(900 + dcvs::kActiveHoldNs));
+    CHECK(!dcvs::RecentRender(~0ULL));
+    dcvs::NoteSubmit(~0ULL - 10u);
+    CHECK(dcvs::RecentRender(~0ULL));
     CHECK(BaseAdrenoFlags() == abi::kParamsHostImport);
     MacMetalProgress progress{};
     unsigned lookups = 0;

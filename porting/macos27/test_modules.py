@@ -41,6 +41,8 @@ class ModuleTests(unittest.TestCase):
         self.assertNotIn("component:VirtioMmioBlock", self.board["kernel"]["archives"])
         self.assertEqual(len(self.plan), 20)
         self.assertIn("dagu_cpu_dvfs_format_status", self.plan["Performance"].exports)
+        self.assertIn("sheng_sched_has_active_gpu_render", self.plan["Adreno650"].exports)
+        self.assertNotIn("sheng_sched_has_active_gpu_render", self.plan["MacProviders"].exports)
         self.assertIn("dagu_hid_button_send", self.plan["Touch"].exports)
         self.assertNotIn("dagu_hid_button_send", self.plan["MacProviders"].exports)
         for name, info in self.plan.items():
@@ -55,6 +57,7 @@ class ModuleTests(unittest.TestCase):
         self.assertIn("VerifiedRoot", board["kernel"]["embedded_components"])
         plan = check.archive_plan(board, check.read_config(path), check.check_dagu_mk(DEVICE, board))
         self.assertEqual(set(plan), set(self.plan) - {"MacProviders"})
+        self.assertNotIn("sheng_sched_has_active_gpu_render", plan["Adreno650"].exports)
 
     def test_auto_detection_never_uses_another_profile(self):
         args = SimpleNamespace(tree=None, archives_dir=None)
@@ -94,6 +97,7 @@ class ModuleTests(unittest.TestCase):
         candidate = check.archive_plan(self.board, self.config, self.modules)
         self.assertEqual(set(candidate), set(self.plan) - excluded)
         self.assertIn("dagu_touch_probe", candidate["MacProviders"].exports)
+        self.assertIn("sheng_sched_has_active_gpu_render", candidate["Adreno650"].exports)
 
     def test_bad_link_plans(self):
         ld = self.config[check.ARCHIVES_KEY]

@@ -57,7 +57,7 @@ class NativeProfile(unittest.TestCase):
         image = Mock()
         image.symbols.return_value = {name: 256 for name in (
             '_arm_init', '_ml_enable_user_jop_key', '_ml_disable_user_jop_key', '_native_exit_trace',
-            '_vr_open', '_vr_verify_block', '_native_verified_block_root_authorized',
+            '_sheng_sched_has_active_gpu_render', '_vr_open', '_vr_verify_block', '_native_verified_block_root_authorized',
             '_native_verified_block_volume_device', '_native_verified_block_manifest_sha384')}
         image.symbols.return_value['_native_pac_keys'] = 4096
         image.executable.side_effect = lambda v: v == 256

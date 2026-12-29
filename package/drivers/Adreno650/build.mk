@@ -50,4 +50,7 @@ STAGE_SRCS       := services/AGXAccelerator.cpp
 STAGE_CHECK_TEXT := 1
 EXTRA_OBJS       := $(_A650_BIND_O)
 EXPORTS          := A650GmuColdStart dagu_platform_late_init dagu_accelerator_allocate
+ifeq ($(UNIXNU_XNU_TARGET),macosx)
+EXPORTS += sheng_sched_has_active_gpu_render
+endif
 include $(BUILD_MODULE)

@@ -2013,6 +2013,16 @@ Result PublishAccelerator(GpuDevice *device)
 
 } // namespace dagu_gpu
 
+#if defined(DAGU_GPU_KERNEL) && defined(DAGU_MACOS27_ACCELERATOR)
+// Exact C ABI used by UniXNU ArmCpu::psciIdleEnter. No ring locks, GPU MMIO,
+// registry lookups or HFI traffic are safe here. This is a recent-work hint,
+// never a completion fence or a request to change the GPU frequency.
+extern "C" bool sheng_sched_has_active_gpu_render(void)
+{
+    return dagu_gpu::dcvs::RecentRender(dagu_gpu::DcvsNowNs());
+}
+#endif
+
 #ifndef DAGU_GPU_KERNEL
 /* host 构建：没有 CP、没有状态页、也没有退休线程。三个退休入口退化成空操作，
  * 但仍然**定义**出来 —— host 单测链接同名符号不会失败，行为上是"无事可做"。 */

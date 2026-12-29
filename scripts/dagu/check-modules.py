@@ -316,6 +316,8 @@ def archive_plan(board: dict, config: dict[str, str], modules: dict[str, Module]
     if macos:
         if "MacProviders" not in selected or not selected["MacProviders"].exports:
             raise Failure("macOS requires the MacProviders link-time bridge")
+        gpu = selected["Adreno650"]
+        selected["Adreno650"] = Module(gpu.archive, gpu.exports + ("sheng_sched_has_active_gpu_render",))
         ufs = selected["UfsDisk"]
         selected["UfsDisk"] = Module(ufs.archive, ufs.exports + (
             "native_verified_block_manifest_sha384", "native_verified_block_volume_device",

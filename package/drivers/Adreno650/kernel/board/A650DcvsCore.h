@@ -230,8 +230,27 @@ inline BOOL OnSwitchError(State *s)
 
 inline VOID NoteSubmit(UINT64 now_ns)
 {
+#if defined(DAGU_MACOS27_ACCELERATOR)
+    // The timestamp is sampled after the dispatch lock is released. Do not let a
+    // preempted producer shorten the activity window of a newer submission.
+    UINT64 previous = __atomic_load_n(&gLastSubmitNs, __ATOMIC_RELAXED);
+    while (previous < now_ns &&
+           !__atomic_compare_exchange_n(&gLastSubmitNs, &previous, now_ns, true,
+                                        __ATOMIC_RELEASE, __ATOMIC_RELAXED)) {}
+#else
     __atomic_store_n(&gLastSubmitNs, now_ns, __ATOMIC_RELEASE);
+#endif
 }
+
+#if defined(DAGU_MACOS27_ACCELERATOR)
+// ArmCpu consults this from the idle path. A submit racing the time sample
+// may be newer than now_ns. Treat it as active without unsigned wraparound.
+inline bool RecentRender(UINT64 now_ns)
+{
+    const UINT64 last = __atomic_load_n(&gLastSubmitNs, __ATOMIC_ACQUIRE);
+    return last != 0u && (now_ns < last || now_ns - last < kActiveHoldNs);
+}
+#endif
 
 /* 当前生效档低于热控允许的顶档、且未熔断：需要唤醒 DCVS 线程。 */
 inline BOOL BoostNeeded()
