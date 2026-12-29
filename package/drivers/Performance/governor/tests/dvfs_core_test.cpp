@@ -1,12 +1,13 @@
 /* SPDX-License-Identifier: BSD-2-Clause-Patent */
 /* Host test for the dagu CPU DVFS policy core (package/drivers/Performance/governor/DaguCpuDvfsCore.h).
  *
- * Covers the seven behaviours the 50 ms kernel loop depends on:
+ * Covers the behaviours the 50 ms kernel loop depends on:
  *   - idle decay: six low-load windows before a frequency drops, then down to the cluster minimum;
  *   - immediate ramp-up on a burst (55% utilization target), including the >= 70% hispeed floor;
  *   - the 1.5 s touch floor and the decay after the touch window expires;
  *   - the thermal hard clamp (immediate, bypassing the six-window wait and the dead band);
  *   - safe fallback to conservativeMaxMhz when the thermal caps are missing;
+ *   - paired cap freshness, loss of load samples and reconciliation of failed writes;
  *   - the 50 MHz write dead band in both directions;
  *   - the invariant that no target ever exceeds 2842 MHz (prime maxMhz).
  *
@@ -715,6 +716,155 @@ static VOID TestInvariants(VOID)
     }
 }
 
+static VOID CheckCaps(DaguCpuDvfsCaps &caps, UINT64 now, BOOL valid,
+                      UINT32 little, UINT32 gold, UINT32 prime)
+{
+    DaguCpuDvfsInput in = InputAll(100u, !valid, 1u, 1u, 1u, true);
+    daguCpuDvfsResolveCaps(caps, now, in);
+    Check(in.thermalValid == valid && in.retainTighter != valid, "paired thermal validity");
+    DaguCpuDvfsState st = StateAt(1805u, 2419u, 2842u);
+    DaguCpuDvfsDecision dec{};
+    Check(dagu_cpu_dvfs_step(&st, &in, &dec), "paired thermal step");
+    const UINT32 expected[] = {little, gold, prime};
+    for (UINT32 d = 0u; d < DAGU_CPU_DVFS_DOMAIN_COUNT; ++d) {
+        CheckEq(in.thermalCapMhz[d], expected[d], "resolved thermal ceiling");
+        CheckEq(dec.domain[d].effectiveCapMhz, expected[d], "effective thermal ceiling");
+        CheckEq(st.curMhz[d], expected[d], "thermal ceiling applied under busy touch");
+    }
+}
+
+static VOID TestThermalPair(VOID)
+{
+    const UINT64 start = (1ULL << 40);
+    DaguCpuDvfsCaps caps{};
+    CheckCaps(caps, start, false, 1517u, 1766u, 1978u);
+    daguCpuDvfsRecordCaps(caps, start, true, false, 2419u, 2842u);
+    CheckCaps(caps, start + 4500u, true, 1805u, 2419u, 2842u);
+    CheckCaps(caps, start + 4501u, false, 1517u, 1766u, 1978u);
+    CheckCaps(caps, start + 100u, false, 1517u, 1766u, 1978u);
+    daguCpuDvfsRecordCaps(caps, start + 1u, true, false, 2419u, 2842u);
+    CheckCaps(caps, start, false, 1517u, 1766u, 1978u);
+    CheckCaps(caps, start + 2u, false, 1517u, 1766u, 1978u);
+
+    // Reject the whole sample if either field is out of range.
+    const UINT32 invalid[][2] = {
+        {0u, 845u}, {710u, 0u}, {709u, 2842u}, {2419u, 844u},
+        {2420u, 2842u}, {2419u, 2843u}, {~0u, 845u}, {710u, ~0u}
+    };
+    for (const auto &pair : invalid) {
+        daguCpuDvfsRecordCaps(caps, start + 2u, true, false, 2419u, 2842u);
+        daguCpuDvfsRecordCaps(caps, start + 3u, true, false, pair[0], pair[1]);
+        CheckCaps(caps, start + 3u, false, 1517u, 1766u, 1978u);
+    }
+
+    daguCpuDvfsRecordCaps(caps, start + 4u, true, false, 710u, 1862u);
+    CheckCaps(caps, start + 4u, true, 1805u, 710u, 1862u);
+    daguCpuDvfsRecordCaps(caps, start + 5u, true, true, 1766u, 845u);
+    CheckCaps(caps, start + 5u, false, 1517u, 710u, 845u);
+    daguCpuDvfsRecordCaps(caps, start + 6u, false, false, 2419u, 2842u);
+    CheckCaps(caps, start + 6u, false, 1517u, 710u, 845u);
+    daguCpuDvfsRecordCaps(caps, start, true, false, 2419u, 2842u);
+    CheckCaps(caps, start + 7u, false, 1517u, 710u, 845u);
+    CheckCaps(caps, start + 9000u, false, 1517u, 710u, 845u);
+    daguCpuDvfsRecordCaps(caps, start + 9001u, true, false, 2419u, 2842u);
+    CheckCaps(caps, start + 9001u, true, 1805u, 2419u, 2842u);
+}
+
+static VOID TestSampleGuards(VOID)
+{
+    const UINT64 touch = (1ULL << 40);
+    Check(!daguCpuDvfsRecentTouch(false, touch, touch), "failed touch sample");
+    Check(!daguCpuDvfsRecentTouch(true, 0u, 100u), "zero timestamp at boot");
+    Check(!daguCpuDvfsRecentTouch(true, touch, touch - 1u), "future touch");
+    Check(daguCpuDvfsRecentTouch(true, touch, touch), "exact touch");
+    Check(daguCpuDvfsRecentTouch(true, touch, touch + 1500u), "last active touch ms");
+    Check(!daguCpuDvfsRecentTouch(true, touch, touch + 1501u), "expired touch");
+    UINT32 busy[] = {0u, 50u, 100u};
+    Check(daguCpuDvfsHaveLoad(true, true, busy), "load endpoints");
+    Check(!daguCpuDvfsHaveLoad(false, true, busy), "failed load sample");
+    Check(!daguCpuDvfsHaveLoad(true, false, busy), "load baseline");
+    Check(!daguCpuDvfsHaveLoad(true, true, nullptr), "no load array");
+    for (UINT32 d = 0u; d < DAGU_CPU_DVFS_DOMAIN_COUNT; ++d) {
+        busy[d] = 101u;
+        Check(!daguCpuDvfsHaveLoad(true, true, busy), "invalid cluster load");
+        busy[d] = 100u;
+    }
+}
+
+static VOID TestMissingLoad(VOID)
+{
+    DaguCpuDvfsState st = StateAt(1200u, 1200u, 1200u);
+    DaguCpuDvfsInput in = InputAll(0u, true, 1805u, 2419u, 2842u, false);
+    DaguCpuDvfsDecision dec{};
+    for (UINT32 i = 1u; i < DAGU_CPU_DVFS_LOW_WINDOWS; ++i)
+        Check(dagu_cpu_dvfs_step(&st, &in, &dec), "partial idle streak");
+    in = InputAll(100u, true, 1805u, 2419u, 2842u, true);
+    in.loadMissing = true;
+    Check(dagu_cpu_dvfs_step(&st, &in, &dec), "load missing during touch");
+    Check(!dec.touchActive, "no active touch without load");
+    CheckEq64(st.touchBoostHits, 0u, "no false touch edge");
+    CheckEq64(st.highLoadHits, 0u, "no false high load");
+    CheckEq64(st.writes, 0u, "missing load does not boost");
+    for (UINT32 d = 0u; d < DAGU_CPU_DVFS_DOMAIN_COUNT; ++d) {
+        CheckEq(st.lowStreak[d], 0u, "interrupted idle streak");
+        CheckEq(st.curMhz[d], 1200u, "missing load holds");
+        Check(!dec.domain[d].highLoad && !dec.domain[d].touchBoosted, "no boost flags");
+    }
+    in = InputAll(0u, true, 1805u, 2419u, 2842u, false);
+    Check(dagu_cpu_dvfs_step(&st, &in, &dec), "first idle sample after gap");
+    CheckEq(st.lowStreak[0], 1u, "restart idle streak after gap");
+    CheckEq64(st.writes, 0u, "gap was not idle");
+
+    // A stale, hot pair must still force a 1 MHz drop even with no load.
+    DaguCpuDvfsCaps caps{};
+    daguCpuDvfsRecordCaps(caps, 1u, true, false, 710u, 845u);
+    daguCpuDvfsResolveCaps(caps, 4502u, in);
+    in.loadMissing = true;
+    st = StateAt(1518u, 711u, 846u);
+    Check(dagu_cpu_dvfs_step(&st, &in, &dec), "clamp on missing load");
+    const UINT32 expected[] = {1517u, 710u, 845u};
+    for (UINT32 d = 0u; d < DAGU_CPU_DVFS_DOMAIN_COUNT; ++d) {
+        Check(dec.domain[d].shouldWrite && dec.domain[d].thermalForced, "forced despite dead band");
+        CheckEq(st.curMhz[d], expected[d], "missing load obeys tightest limit");
+    }
+    CheckEq64(st.writes, 3u, "three forced requests");
+    Check(dagu_cpu_dvfs_step(&st, &in, &dec), "hold after clamp");
+    CheckEq64(st.writes, 3u, "already clamped");
+}
+
+static VOID TestWriteRecovery(VOID)
+{
+    DaguCpuDvfsState st = StateAt(1805u, 2419u, 2842u);
+    DaguCpuDvfsInput in = InputAll(100u, true, 1517u, 1500u, 1632u, true);
+    DaguCpuDvfsDecision dec{};
+    Check(dagu_cpu_dvfs_step(&st, &in, &dec), "three writes predicted");
+    CheckEq64(st.writes, 3u, "predicted writes");
+    Check(!daguCpuDvfsReconcile(st, 0u, 1805u, 1517u, false, 0u, 0u), "failed without readback");
+    Check(daguCpuDvfsReconcile(st, 1u, 2419u, 1500u, true, 1478u, 0u), "lower LUT row applied");
+    Check(!daguCpuDvfsReconcile(st, 2u, 2842u, 1632u, false, 1632u, 2170u), "failure with readback");
+    CheckEq(st.curMhz[0], 1805u, "no readback keeps previous MHz");
+    CheckEq(st.curMhz[1], 1478u, "success tracks rounded row");
+    CheckEq(st.curMhz[2], 2170u, "failure tracks measured MHz");
+    CheckEq64(st.writes, 1u, "only one confirmed");
+    in.loadMissing = true;
+    Check(dagu_cpu_dvfs_step(&st, &in, &dec), "retry with missing load");
+    Check(dec.domain[0].shouldWrite && !dec.domain[1].shouldWrite &&
+          dec.domain[2].shouldWrite, "only failed domains retried");
+    Check(!daguCpuDvfsReconcile(st, 0u, 1805u, 1517u, true, 0u, 1u), "transient low clocks");
+    Check(!daguCpuDvfsReconcile(st, 2u, 2170u, 1632u, true, 1633u, 0u), "reported above requested");
+    CheckEq(st.curMhz[0], 1805u, "impossible clock cannot hide rejected clamp");
+    CheckEq(st.curMhz[2], 2170u, "above target cannot hide rejected clamp");
+    Check(!daguCpuDvfsWriteConfirmed(1u, 1500u, true, 709u), "below minimum");
+    Check(!daguCpuDvfsWriteConfirmed(2u, 3187u, true, 3187u), "above maximum");
+    Check(!daguCpuDvfsReconcile(st, 3u, 0u, 0u, true, 0u, 0u), "invalid domain");
+    CheckEq64(st.writes, 1u, "failed retries not counted");
+    Check(dagu_cpu_dvfs_step(&st, &in, &dec), "retry until confirmed");
+    Check(daguCpuDvfsReconcile(st, 0u, 1805u, 1517u, true, 1517u, 0u), "little recovered");
+    Check(daguCpuDvfsReconcile(st, 2u, 2170u, 1632u, true, 1632u, 0u), "prime recovered");
+    Check(dagu_cpu_dvfs_step(&st, &in, &dec), "all acknowledged");
+    CheckEq64(st.writes, 3u, "exactly three confirmed");
+}
+
 int main(VOID)
 {
     TestConstants();
@@ -728,6 +878,10 @@ int main(VOID)
     TestDeadband();
     TestStreakReset();
     TestInvariants();
+    TestThermalPair();
+    TestSampleGuards();
+    TestMissingLoad();
+    TestWriteRecovery();
 
     std::printf("dvfs_core_test: %u checks, %u failures\n", (unsigned)gChecks,
                 (unsigned)gFailures);

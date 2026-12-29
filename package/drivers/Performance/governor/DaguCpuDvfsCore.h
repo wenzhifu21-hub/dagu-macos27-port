@@ -42,6 +42,9 @@
 // 50 ms per policy tick; 40 ticks = the 2 s thermal poll cadence in DaguCpuDvfs.cpp.
 #define DAGU_CPU_DVFS_TICK_MS       50u
 #define DAGU_CPU_DVFS_THERMAL_TICKS 40u
+// Two nominal polls plus 500 ms of scheduling tolerance. A failed poll
+// invalidates immediately, even during this upper bound on retained age.
+#define DAGU_CPU_DVFS_CAP_MAX_AGE_MS 4500u
 
 // Consecutive low-load windows before a frequency drop is accepted (300 ms at 50 ms/tick), and the
 // write dead band.
@@ -107,6 +110,48 @@ static inline UINT32 daguCpuDvfsTouchFloorMhz(UINT32 domain)
     }
 }
 
+// A worker-owned pair from ONE provider call. A missing provider result, a
+// degraded sensor policy or a clock discontinuity must not lift a hot ceiling.
+struct DaguCpuDvfsCaps {
+    UINT64 atMs;
+    UINT32 goldMhz;
+    UINT32 primeMhz;
+    BOOL trusted;
+};
+
+static inline UINT32 daguCpuDvfsTighter(UINT32 previous, UINT32 ceiling)
+{
+    return previous && previous < ceiling ? previous : ceiling;
+}
+
+static inline VOID daguCpuDvfsRecordCaps(DaguCpuDvfsCaps &cache, UINT64 atMs, BOOL valid,
+                                         BOOL degraded, UINT32 gold, UINT32 prime)
+{
+    cache.trusted = false;
+    if (!valid || atMs < cache.atMs || gold < daguCpuDvfsMinMhz(1) ||
+        gold > daguCpuDvfsMaxMhz(1) || prime < daguCpuDvfsMinMhz(2) ||
+        prime > daguCpuDvfsMaxMhz(2)) return;
+
+    cache.atMs = atMs;
+    cache.goldMhz = degraded ? daguCpuDvfsTighter(cache.goldMhz, gold) : gold;
+    cache.primeMhz = degraded ? daguCpuDvfsTighter(cache.primeMhz, prime) : prime;
+    cache.trusted = !degraded;
+}
+
+static inline BOOL daguCpuDvfsRecentTouch(BOOL sampleOk, UINT64 stampMs, UINT64 nowMs)
+{
+    return sampleOk && stampMs && stampMs <= nowMs &&
+           nowMs - stampMs <= DAGU_CPU_DVFS_TOUCH_WINDOW_MS;
+}
+
+static inline BOOL daguCpuDvfsHaveLoad(BOOL sampleOk, BOOL valid, const UINT32 *busy)
+{
+    if (!sampleOk || !valid || !busy) return false;
+    for (UINT32 d = 0; d < DAGU_CPU_DVFS_DOMAIN_COUNT; ++d)
+        if (busy[d] > 100u) return false;
+    return true;
+}
+
 // Effective ceiling for one domain: min(maxMhz, thermal ceiling when valid, otherwise
 // conservativeMaxMhz), then raised to minMhz so the interval [minMhz, effectiveCap] is never
 // empty even if a corrupt/degenerate thermal cap is published.
@@ -141,17 +186,32 @@ typedef struct DaguCpuDvfsState {
     UINT32 lowStreak[DAGU_CPU_DVFS_DOMAIN_COUNT]; // consecutive low-load windows (0..6)
     BOOL   touchActive;                           // previous tick's 1.5 s touch window
     UINT64 ticks;                                 // dagu_cpu_dvfs_step() calls
-    UINT64 writes;                                // shouldWrite decisions issued
+    UINT64 writes;                                // predicted requests, reconciled after each EPSS call
     UINT64 touchBoostHits;                        // rising edges of touchActive
     UINT64 highLoadHits;                          // per-domain ticks with busy >= 70%
 } DaguCpuDvfsState;
 
 typedef struct DaguCpuDvfsInput {
     UINT32 maxBusyPct[DAGU_CPU_DVFS_DOMAIN_COUNT]; // busiest core per cluster, 0..100
-    UINT32 thermalCapMhz[DAGU_CPU_DVFS_DOMAIN_COUNT]; // ignored unless thermalValid
-    BOOL   thermalValid;                           // true: both thermal caps were read
+    UINT32 thermalCapMhz[DAGU_CPU_DVFS_DOMAIN_COUNT]; // supplied ceilings, including stricter fallback
+    BOOL   thermalValid;                           // fresh, trusted Gold and Prime pair
     BOOL   touchActive;                            // a touch landed within the last 1.5 s
+    BOOL   retainTighter;                          // retain a tighter ceiling on loss of trust
+    BOOL   loadMissing;                            // only a downward safety clamp may run
 } DaguCpuDvfsInput;
+
+static inline VOID daguCpuDvfsResolveCaps(DaguCpuDvfsCaps &cache, UINT64 nowMs, DaguCpuDvfsInput &in)
+{
+    if (nowMs < cache.atMs || nowMs - cache.atMs > DAGU_CPU_DVFS_CAP_MAX_AGE_MS)
+        cache.trusted = false; // an expired pair cannot revive on a clock rollback
+    in.thermalValid = cache.trusted;
+    in.retainTighter = !cache.trusted;
+    in.thermalCapMhz[0] = cache.trusted ? daguCpuDvfsMaxMhz(0) : daguCpuDvfsConservativeMaxMhz(0);
+    in.thermalCapMhz[1] = cache.trusted ? cache.goldMhz :
+        daguCpuDvfsTighter(cache.goldMhz, daguCpuDvfsConservativeMaxMhz(1));
+    in.thermalCapMhz[2] = cache.trusted ? cache.primeMhz :
+        daguCpuDvfsTighter(cache.primeMhz, daguCpuDvfsConservativeMaxMhz(2));
+}
 
 typedef struct DaguCpuDvfsDomainDecision {
     UINT32 busyPct;          // clamped input busy%
@@ -239,6 +299,30 @@ static inline BOOL dagu_cpu_dvfs_sync_actual(DaguCpuDvfsState *st, UINT32 domain
     return true;
 }
 
+// The pure step predicts its targets. Reconcile each attempted write before
+// publishing the new state. A failed write is not a successful transition,
+// even when EPSS cannot return a readback. Keep the last known frequency so
+// a rejected thermal clamp remains eligible on the very next tick.
+static inline BOOL daguCpuDvfsWriteConfirmed(UINT32 d, UINT32 target, BOOL ok, UINT32 applied)
+{
+    return ok && d < DAGU_CPU_DVFS_DOMAIN_COUNT && applied >= daguCpuDvfsMinMhz(d) &&
+           applied <= target && applied <= daguCpuDvfsMaxMhz(d);
+}
+
+static inline BOOL daguCpuDvfsReconcile(DaguCpuDvfsState &next, UINT32 d, UINT32 previous,
+                                         UINT32 target, BOOL ok, UINT32 applied, UINT32 actual)
+{
+    if (d >= DAGU_CPU_DVFS_DOMAIN_COUNT) return false;
+    const BOOL confirmed = daguCpuDvfsWriteConfirmed(d, target, ok, applied);
+    // Ignore an implausibly low or transient clock reading. A value above
+    // the policy maximum is clamped by sync_actual and stays eligible for
+    // another hard clamp when the current ceiling is lower.
+    const UINT32 known = confirmed ? applied : (actual >= daguCpuDvfsMinMhz(d) ? actual : previous);
+    (VOID)dagu_cpu_dvfs_sync_actual(&next, d, known);
+    if (!confirmed && next.writes) --next.writes;
+    return confirmed;
+}
+
 // ---------------------------------------------------------------------------------------------
 // One 50 ms policy tick.
 //
@@ -261,20 +345,15 @@ static inline BOOL dagu_cpu_dvfs_step(DaguCpuDvfsState *st, const DaguCpuDvfsInp
     daguCpuDvfsDecisionClear(out);
     st->ticks++;
 
-    if (in->touchActive && !st->touchActive) {
+    if (!in->loadMissing && in->touchActive && !st->touchActive) {
         st->touchBoostHits++;
     }
-    st->touchActive = in->touchActive;
-    out->touchActive = in->touchActive;
+    if (!in->loadMissing) st->touchActive = in->touchActive;
+    out->touchActive = !in->loadMissing && in->touchActive;
 
     for (UINT32 d = 0u; d < DAGU_CPU_DVFS_DOMAIN_COUNT; d++) {
         const UINT32 minMhz = daguCpuDvfsMinMhz(d);
         const UINT32 maxMhz = daguCpuDvfsMaxMhz(d);
-
-        UINT32 busy = in->maxBusyPct[d];
-        if (busy > 100u) {
-            busy = 100u;
-        }
 
         UINT32 cur = st->curMhz[d];
         if (cur < minMhz) {
@@ -285,7 +364,26 @@ static inline BOOL dagu_cpu_dvfs_step(DaguCpuDvfsState *st, const DaguCpuDvfsInp
         }
         st->curMhz[d] = cur;
 
-        const UINT32 cap = daguCpuDvfsEffectiveCapMhz(d, in->thermalValid, in->thermalCapMhz);
+        UINT32 cap = daguCpuDvfsEffectiveCapMhz(d, in->thermalValid, in->thermalCapMhz);
+        if (!in->thermalValid && in->retainTighter)
+            cap = daguCpuDvfsTighter(daguCpuDvfsEffectiveCapMhz(d, true, in->thermalCapMhz), cap);
+
+        if (in->loadMissing) {
+            // A baseline, contention or a failed sample is not an idle window.
+            // Break consecutive-load accounting without running demand or touch boost.
+            st->lowStreak[d] = 0u;
+            auto &decision = out->domain[d];
+            decision.effectiveCapMhz = cap;
+            decision.targetMhz = cur;
+            if (cur > cap) {
+                decision.shouldWrite = decision.thermalForced = true;
+                decision.targetMhz = st->curMhz[d] = cap;
+                st->writes++;
+            }
+            continue;
+        }
+        UINT32 busy = in->maxBusyPct[d];
+        if (busy > 100u) busy = 100u;
 
         // Target 55% utilization: ceil(cur * busy / 55), pure integer. busy == 0 yields 0.
         UINT32 demand = (UINT32)(((UINT64)cur * (UINT64)busy + 54ULL) / 55ULL);

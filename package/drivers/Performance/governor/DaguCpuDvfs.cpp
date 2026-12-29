@@ -5,15 +5,11 @@
 //
 //   every tick     sample per-cluster max CPU busy%  (dagu_epss_sample_cpu_load)
 //                  read touch.last_active_ms         (HWMonitor, lock-free SeqLock read)
-//                  read thermal caps                 (HWMonitor: perf.cap.gold_mhz / prime_mhz)
+//                  check the age of the worker's coherent Gold/Prime ceiling pair
 //                  run dagu_cpu_dvfs_step() and program the domains that should change
-//   every 40 ticks (2 s) call dagu_thermal_poll_once() weakly so the thermal provider refreshes
-//                  those caps; a build without the thermal archive simply skips the call and the
-//                  policy falls back to the conservative ceilings.
+//   every 40 ticks (2 s) get both ceilings directly from one Performance thermal poll
 //
-// All cross-module calls are weak imports guarded by a null check: this archive can be linked
-// before w2-perf-wire lands the EPSS/Thermal touch points without creating an unresolved-symbol
-// or null-call hazard. The worker is created only when enabled, exits when disabled (hot stop),
+// The worker is created only when enabled, exits when disabled (hot stop),
 // and is recreated on the next enable (hot start); one atomic token guarantees a single worker.
 //
 // State is POD and lives in .bss; there are no static constructors and no heap allocations here.
@@ -36,8 +32,7 @@ static_assert(DAGU_CPU_DVFS_DYNAMIC_MODE == DAGU_EPSS_MODE_DYNAMIC,
               "governor and EPSS must agree that mode 4 is the dynamic governor");
 
 // ---------------------------------------------------------------------------------------------
-// Cross-module thin interfaces. Declared here (not in DaguCpuDvfs.h) so the header stays free of
-// the second batch's symbols. Every one is weak and called only after a non-null check.
+// Optional EPSS hooks. The thermal provider is built in this same archive.
 extern "C" {
 INT32 snprintf(CHAR8 *, UINTN, const CHAR8 *, ...);
 
@@ -48,7 +43,6 @@ UINT32 dagu_epss_read_actual_mhz(UINT32 domain) __attribute__((weak));
 BOOL   dagu_epss_set_domain_mhz(UINT32 domain, UINT32 targetMhz, UINT32 *outAppliedMhz)
     __attribute__((weak));
 BOOL   dagu_epss_sample_cpu_load(DaguCpuLoadSample *out) __attribute__((weak));
-BOOL   dagu_thermal_poll_once(DaguThermalCaps *out) __attribute__((weak));
 }
 
 namespace {
@@ -56,30 +50,61 @@ namespace {
 constexpr UINT32 kDomainCount = DAGU_CPU_DVFS_DOMAIN_COUNT;
 constexpr UINT32 kThermalPollTicks = DAGU_CPU_DVFS_THERMAL_TICKS; /* 40 * 50 ms = 2 s */
 
-// Runtime state. A POD in .bss: zero-initialised, no constructor, no destructor. The only fields
-// touched from more than one thread are the atomic flags (enabled / workerRunning /
-// workerStarting) and the monotonic counters, which are read atomically in format_status.
+// Every access to the diagnostic copy is atomic. The console never reads
+// the worker's policy state while the worker is updating or replacing it.
+struct DvfsStatus {
+    UINT64 ticks;
+    UINT64 writes;
+    UINT64 touchBoostHits;
+    UINT64 writeErrors;
+    UINT64 loadSkips;
+    UINT32 requestMhz[kDomainCount];
+    UINT32 effectiveCapMhz[kDomainCount];
+    UINT32 busyPct[kDomainCount];
+    BOOL   thermalValid;
+    BOOL   loadValid;
+};
+
 struct DvfsRuntime {
-    DaguCpuDvfsState core;                      // policy state machine (worker-owned)
-    UINT32 lastRequestMhz[kDomainCount];        // last target requested from EPSS, for status
-    UINT32 lastEffectiveCapMhz[kDomainCount];   // last effective ceiling used, for status
-    UINT32 lastBusyPct[kDomainCount];           // last busy sample, for status
-    BOOL   lastThermalValid;                    // did the last tick see both thermal caps?
+    DvfsStatus status;
+    DaguCpuDvfsState core;                      // worker-owned after init
+    DaguCpuDvfsCaps thermal;                    // last coherent pair, retained on sensor loss
     BOOL   writeErrorLogged[kDomainCount];      // rate-limit one error line per domain
-    UINT32 initClaim;                           // 0/1 idempotent init
-    UINT32 enabled;                             // atomically updated by set_enabled/is_enabled
+    UINT32 initClaim;                           // 0 uninitialised, 1 initialising, 2 ready
+    UINT64 generation;                          // odd = enabled, changes on each transition
+    UINT64 workerGeneration;                    // worker's last hardware re-seed
     UINT32 workerRunning;                       // atomic single-worker token
-    UINT32 workerStarting;                      // atomic start serialiser
-    UINT64 writeErrors;                         // failed dagu_epss_set_domain_mhz calls
-    UINT64 loadSkips;                           // ticks with no valid load sample yet
     UINT64 threadStarts;                        // successful kernel_thread_start calls
-    UINT64 thermalPolls;                        // weak dagu_thermal_poll_once calls
+    UINT64 thermalPolls;                        // dagu_thermal_poll_once calls
 };
 
 DvfsRuntime gDvfs;
 
 // ---------------------------------------------------------------------------------------------
 // Small helpers.
+
+static inline UINT64 DvfsGeneration(VOID)
+{
+    return __atomic_load_n(&gDvfs.generation, __ATOMIC_SEQ_CST);
+}
+
+// A disable followed immediately by an enable must still invalidate an
+// in-flight sample, even when the same worker remains scheduled.
+static BOOL DvfsSetEnabled(BOOL enabled)
+{
+    UINT64 old = DvfsGeneration();
+    while (((old & 1u) != 0u) != enabled) {
+        if (__atomic_compare_exchange_n(&gDvfs.generation, &old, old + 1u, false,
+                                        __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST)) return true;
+    }
+    return false;
+}
+
+template <typename T>
+static inline T DvfsStatusRead(const T &field)
+{
+    return __atomic_load_n(&field, __ATOMIC_RELAXED);
+}
 
 static inline BOOL DvfsEpssReady(VOID)
 {
@@ -126,33 +151,16 @@ static UINT32 DvfsReadCurrentMhz(UINT32 domain)
     return mhz;
 }
 
-// Read the two thermal ceilings published by the thermal provider. Both must be present and
-// non-zero for the caps to count as valid; otherwise the core falls back to conservativeMaxMhz.
-// Little has no thermal cap node, so its ceiling is the LUT max (1805 MHz).
-static BOOL DvfsReadThermalCaps(UINT32 caps[kDomainCount])
+// Timestamp the start so a delayed call cannot extend the age of its result.
+static VOID DvfsRefreshThermalCaps(UINT64 generation)
 {
-    BOOL valid = false;
-    UINT64 gold = 0u;
-    UINT64 prime = 0u;
-    const BOOL okGold = hw_mon_read_u64_force("perf.cap.gold_mhz", &gold);
-    const BOOL okPrime = hw_mon_read_u64_force("perf.cap.prime_mhz", &prime);
-
-    if (okGold && okPrime && gold != 0u && prime != 0u && gold <= 0xFFFFFFFFULL &&
-        prime <= 0xFFFFFFFFULL) {
-        valid = true;
-    }
-
-    if (valid) {
-        caps[0] = daguCpuDvfsMaxMhz(0u);
-        caps[1] = (UINT32)gold;
-        caps[2] = (UINT32)prime;
-    } else {
-        // Ignored by the core when thermalValid is false; keep them meaningful for status output.
-        for (UINT32 d = 0u; d < kDomainCount; d++) {
-            caps[d] = daguCpuDvfsConservativeMaxMhz(d);
-        }
-    }
-    return valid;
+    const UINT64 atMs = DvfsNowMs();
+    DaguThermalCaps caps{};
+    const BOOL ok = dagu_thermal_poll_once(&caps);
+    ++gDvfs.thermalPolls;
+    if (generation != DvfsGeneration()) return;
+    daguCpuDvfsRecordCaps(gDvfs.thermal, atMs, ok && caps.valid, caps.tsensFallback,
+                          caps.goldCapMhz, caps.primeCapMhz);
 }
 
 // A touch timestamp within [now - 1500 ms, now] activates the 1.5 s touch floor. A future
@@ -160,13 +168,9 @@ static BOOL DvfsReadThermalCaps(UINT32 caps[kDomainCount])
 static BOOL DvfsTouchActive(UINT64 nowMs)
 {
     UINT64 touchMs = 0u;
-    if (!hw_mon_read_u64_force("touch.last_active_ms", &touchMs)) {
-        return false;
-    }
-    if (nowMs < touchMs) {
-        return false;
-    }
-    return (nowMs - touchMs) <= (UINT64)DAGU_CPU_DVFS_TOUCH_WINDOW_MS;
+    const BOOL ok = hw_mon_read_u64_sample("touch.last_active_ms", "touch", "ms",
+                                            DAGU_CPU_DVFS_TOUCH_WINDOW_MS, &touchMs) == HW_MON_OK;
+    return daguCpuDvfsRecentTouch(ok, touchMs, nowMs);
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -174,81 +178,84 @@ static BOOL DvfsTouchActive(UINT64 nowMs)
 
 static VOID DvfsTick(UINT32 tickIndex)
 {
+    const UINT64 generation = DvfsGeneration();
+    if (!(generation & 1u)) return;
+    DvfsStatus &status = gDvfs.status;
     if (!DvfsEpssReady()) {
+        gDvfs.thermal.trusted = false;
+        gDvfs.workerGeneration = 0u;
+        __atomic_store_n(&status.thermalValid, false, __ATOMIC_RELAXED);
+        __atomic_store_n(&status.loadValid, false, __ATOMIC_RELAXED);
         return;
     }
 
-    // 2 s thermal refresh: let the thermal provider update perf.cap.* in HWMonitor before we read
-    // it. Weak, so a build without the thermal archive is a no-op.
-    if ((tickIndex % kThermalPollTicks) == 0u) {
-        if (dagu_thermal_poll_once != nullptr) {
-            (VOID)dagu_thermal_poll_once(nullptr);
-            gDvfs.thermalPolls++;
-        }
+    const BOOL restart = gDvfs.workerGeneration != generation;
+    if (restart) {
+        // Only the worker touches the policy state. A manual mode may have
+        // changed all three rows, even during a single 50 ms sleep.
+        for (UINT32 d = 0u; d < kDomainCount; ++d)
+            (VOID)dagu_cpu_dvfs_sync_actual(&gDvfs.core, d, DvfsReadCurrentMhz(d));
+        gDvfs.core.touchActive = false;
+        gDvfs.workerGeneration = generation;
     }
+    if (restart || (tickIndex % kThermalPollTicks) == 0u) DvfsRefreshThermalCaps(generation);
+    if (generation != DvfsGeneration()) return;
 
     DaguCpuLoadSample sample{};
-    if (dagu_epss_sample_cpu_load == nullptr || !dagu_epss_sample_cpu_load(&sample) ||
-        !sample.valid) {
-        // First call only records the baseline; a concurrent sampler leaves valid == false.
-        // Do not invent a zero-load window from a missing sample.
-        gDvfs.loadSkips++;
-        return;
-    }
-
+    const BOOL sampled = dagu_epss_sample_cpu_load && dagu_epss_sample_cpu_load(&sample);
+    const BOOL validLoad = daguCpuDvfsHaveLoad(sampled, sample.valid, sample.max_busy_pct);
     const UINT64 nowMs = DvfsNowMs();
-    UINT32 caps[kDomainCount] = {0u, 0u, 0u};
-    const BOOL thermalValid = DvfsReadThermalCaps(caps);
-    const BOOL touchActive = DvfsTouchActive(nowMs);
-
     DaguCpuDvfsInput in{};
-    for (UINT32 d = 0u; d < kDomainCount; d++) {
-        in.maxBusyPct[d] = sample.max_busy_pct[d];
-        in.thermalCapMhz[d] = caps[d];
+    daguCpuDvfsResolveCaps(gDvfs.thermal, nowMs, in);
+    in.loadMissing = !validLoad;
+    if (validLoad) {
+        for (UINT32 d = 0u; d < kDomainCount; ++d) in.maxBusyPct[d] = sample.max_busy_pct[d];
+        in.touchActive = DvfsTouchActive(nowMs);
     }
-    in.thermalValid = thermalValid;
-    in.touchActive = touchActive;
+    if (generation != DvfsGeneration()) return;
 
+    DaguCpuDvfsState next = gDvfs.core;
     DaguCpuDvfsDecision dec{};
-    if (!dagu_cpu_dvfs_step(&gDvfs.core, &in, &dec)) {
-        return;
-    }
+    if (!dagu_cpu_dvfs_step(&next, &in, &dec)) return;
 
-    gDvfs.lastThermalValid = thermalValid;
     for (UINT32 d = 0u; d < kDomainCount; d++) {
         const DaguCpuDvfsDomainDecision *dom = &dec.domain[d];
-        gDvfs.lastRequestMhz[d] = dom->targetMhz;
-        gDvfs.lastEffectiveCapMhz[d] = dom->effectiveCapMhz;
-        gDvfs.lastBusyPct[d] = dom->busyPct;
-
         if (!dom->shouldWrite) {
             continue;
         }
 
+        if (generation != DvfsGeneration()) return;
         UINT32 applied = 0u;
         const BOOL ok = (dagu_epss_set_domain_mhz != nullptr) &&
                         dagu_epss_set_domain_mhz(d, dom->targetMhz, &applied);
-        if (!ok) {
-            gDvfs.writeErrors++;
+        const BOOL confirmed = daguCpuDvfsWriteConfirmed(d, dom->targetMhz, ok, applied);
+        const UINT32 actual = confirmed ? 0u : DvfsReadActualMhz(d);
+        if (!daguCpuDvfsReconcile(next, d, gDvfs.core.curMhz[d], dom->targetMhz,
+                                  ok, applied, actual)) {
+            __atomic_fetch_add(&status.writeErrors, 1u, __ATOMIC_RELAXED);
             if (!gDvfs.writeErrorLogged[d]) {
                 gDvfs.writeErrorLogged[d] = true;
                 LOG_ERROR(TAG_CPU, CPU_FREQ,
-                          "DVFS cluster %u: write %u MHz failed; resync from REG_DOMAIN_STATE\n",
-                          (UINT32)d, (UINT32)dom->targetMhz);
-            }
-            // Keep the state machine aligned with what the hardware still runs.
-            const UINT32 actual = DvfsReadActualMhz(d);
-            if (actual != 0u) {
-                (VOID)dagu_cpu_dvfs_sync_actual(&gDvfs.core, d, actual);
+                          "DVFS cluster %u: unconfirmed write %u MHz, readback %u MHz\n",
+                          d, dom->targetMhz, actual);
             }
             continue;
         }
 
         gDvfs.writeErrorLogged[d] = false;
-        if (applied != 0u && applied != dom->targetMhz) {
-            // The LUT selected its nearest row below the request; track the real frequency.
-            (VOID)dagu_cpu_dvfs_sync_actual(&gDvfs.core, d, applied);
-        }
+    }
+    if (generation != DvfsGeneration()) return;
+    gDvfs.core = next;
+    __atomic_store_n(&status.ticks, next.ticks, __ATOMIC_RELAXED);
+    __atomic_store_n(&status.writes, next.writes, __ATOMIC_RELAXED);
+    __atomic_store_n(&status.touchBoostHits, next.touchBoostHits, __ATOMIC_RELAXED);
+    __atomic_store_n(&status.thermalValid, in.thermalValid, __ATOMIC_RELAXED);
+    __atomic_store_n(&status.loadValid, validLoad, __ATOMIC_RELAXED);
+    if (!validLoad) __atomic_fetch_add(&status.loadSkips, 1u, __ATOMIC_RELAXED);
+    for (UINT32 d = 0u; d < kDomainCount; ++d) {
+        __atomic_store_n(&status.requestMhz[d], dec.domain[d].targetMhz, __ATOMIC_RELAXED);
+        __atomic_store_n(&status.effectiveCapMhz[d], dec.domain[d].effectiveCapMhz, __ATOMIC_RELAXED);
+        if (validLoad) __atomic_store_n(&status.busyPct[d], dec.domain[d].busyPct, __ATOMIC_RELAXED);
     }
 }
 
@@ -262,17 +269,17 @@ static VOID DvfsWorker(VOID *arg, wait_result_t waitResult)
 
     UINT32 tick = 0u;
     for (;;) {
-        if (__atomic_load_n(&gDvfs.enabled, __ATOMIC_ACQUIRE) == 0u) {
-            __atomic_store_n(&gDvfs.workerRunning, 0u, __ATOMIC_RELEASE);
+        if (!dagu_cpu_dvfs_is_enabled()) {
+            __atomic_store_n(&gDvfs.workerRunning, 0u, __ATOMIC_SEQ_CST);
             // Re-check after releasing the token: an enable that raced with this exit either
             // sees workerRunning == 1 (and relies on the re-check below) or claims the token via
             // DvfsEnsureWorker and starts a fresh worker (this one must then exit).
-            if (__atomic_load_n(&gDvfs.enabled, __ATOMIC_ACQUIRE) == 0u) {
+            if (!dagu_cpu_dvfs_is_enabled()) {
                 return;
             }
             UINT32 expected = 0u;
             if (!__atomic_compare_exchange_n(&gDvfs.workerRunning, &expected, 1u, false,
-                                             __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+                                             __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST)) {
                 return;
             }
             tick = 0u;
@@ -287,33 +294,26 @@ static VOID DvfsWorker(VOID *arg, wait_result_t waitResult)
 
 static VOID DvfsEnsureWorker(VOID)
 {
-    if (__atomic_load_n(&gDvfs.workerRunning, __ATOMIC_ACQUIRE) != 0u) {
-        return;
-    }
-    if (__atomic_exchange_n(&gDvfs.workerStarting, 1u, __ATOMIC_ACQ_REL) != 0u) {
+    // workerRunning covers creation too. A separate start flag could drop
+    // a restart if the first thread exits before its creator returns.
+    // Order this claim against the exit path's generation re-check.
+    UINT32 expected = 0u;
+    if (!__atomic_compare_exchange_n(&gDvfs.workerRunning, &expected, 1u, false,
+                                     __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST)) {
         return;
     }
 
-    if (__atomic_load_n(&gDvfs.workerRunning, __ATOMIC_ACQUIRE) == 0u) {
-        UINT32 expected = 0u;
-        if (__atomic_compare_exchange_n(&gDvfs.workerRunning, &expected, 1u, false,
-                                        __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
-            thread_t worker = THREAD_NULL;
-            const kern_return_t created =
-                kernel_thread_start(DvfsWorker, nullptr, &worker);
-            if (created == KERN_SUCCESS) {
-                thread_deallocate(worker);
-                gDvfs.threadStarts++;
-                LOG_INFO(TAG_CPU, CPU_FREQ, "DVFS: 50 ms governor thread started\n");
-            } else {
-                __atomic_store_n(&gDvfs.workerRunning, 0u, __ATOMIC_RELEASE);
-                LOG_ERROR(TAG_CPU, CPU_FREQ, "DVFS: kernel_thread_start failed rc=%d\n",
-                          (INT32)created);
-            }
-        }
+    thread_t worker = THREAD_NULL;
+    const kern_return_t created = kernel_thread_start(DvfsWorker, nullptr, &worker);
+    if (created == KERN_SUCCESS) {
+        thread_deallocate(worker);
+        __atomic_fetch_add(&gDvfs.threadStarts, 1u, __ATOMIC_RELAXED);
+        LOG_INFO(TAG_CPU, CPU_FREQ, "DVFS: 50 ms governor thread started\n");
+    } else {
+        __atomic_store_n(&gDvfs.workerRunning, 0u, __ATOMIC_SEQ_CST);
+        LOG_ERROR(TAG_CPU, CPU_FREQ, "DVFS: kernel_thread_start failed rc=%d\n",
+                  (INT32)created);
     }
-
-    __atomic_store_n(&gDvfs.workerStarting, 0u, __ATOMIC_RELEASE);
 }
 
 }  // namespace
@@ -323,7 +323,9 @@ static VOID DvfsEnsureWorker(VOID)
 
 extern "C" VOID dagu_cpu_dvfs_init(VOID)
 {
-    if (__atomic_exchange_n(&gDvfs.initClaim, 1u, __ATOMIC_ACQ_REL) != 0u) {
+    UINT32 expected = 0u;
+    if (!__atomic_compare_exchange_n(&gDvfs.initClaim, &expected, 1u, false,
+                                     __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
         return;
     }
 
@@ -348,25 +350,25 @@ extern "C" VOID dagu_cpu_dvfs_init(VOID)
     }
     (VOID)dagu_cpu_dvfs_state_init(&gDvfs.core, initial);
     for (UINT32 d = 0u; d < kDomainCount; d++) {
-        gDvfs.lastRequestMhz[d] = gDvfs.core.curMhz[d];
-        gDvfs.lastEffectiveCapMhz[d] = daguCpuDvfsConservativeMaxMhz(d);
-        gDvfs.lastBusyPct[d] = 0u;
+        initial[d] = gDvfs.core.curMhz[d];
+        __atomic_store_n(&gDvfs.status.requestMhz[d], initial[d], __ATOMIC_RELAXED);
+        __atomic_store_n(&gDvfs.status.effectiveCapMhz[d],
+                         daguCpuDvfsConservativeMaxMhz(d), __ATOMIC_RELAXED);
     }
-    gDvfs.lastThermalValid = false;
 
     const UINT32 mode = DvfsEpssBootMode();
     const BOOL ready = DvfsEpssReady();
     if (mode == DAGU_CPU_DVFS_DYNAMIC_MODE) {
-        __atomic_store_n(&gDvfs.enabled, 1u, __ATOMIC_RELEASE);
-        DvfsEnsureWorker();
+        (VOID)DvfsSetEnabled(true);
+        if (ready) gDvfs.workerGeneration = DvfsGeneration();
     }
+    __atomic_store_n(&gDvfs.initClaim, 2u, __ATOMIC_RELEASE);
+    if (dagu_cpu_dvfs_is_enabled()) DvfsEnsureWorker();
 
     LOG_INFO(TAG_CPU, CPU_FREQ,
              "CPU DVFS governor init: mode=%u epssReady=%u enabled=%u cur=%u/%u/%u MHz\n",
              (UINT32)mode, (UINT32)ready,
-             (UINT32)__atomic_load_n(&gDvfs.enabled, __ATOMIC_ACQUIRE),
-             (UINT32)gDvfs.core.curMhz[0], (UINT32)gDvfs.core.curMhz[1],
-             (UINT32)gDvfs.core.curMhz[2]);
+             (UINT32)dagu_cpu_dvfs_is_enabled(), initial[0], initial[1], initial[2]);
 }
 
 extern "C" VOID dagu_cpu_dvfs_set_enabled(BOOL enabled)
@@ -374,46 +376,33 @@ extern "C" VOID dagu_cpu_dvfs_set_enabled(BOOL enabled)
     if (__atomic_load_n(&gDvfs.initClaim, __ATOMIC_ACQUIRE) == 0u) {
         dagu_cpu_dvfs_init();
     }
+    if (__atomic_load_n(&gDvfs.initClaim, __ATOMIC_ACQUIRE) != 2u) return;
 
     if (enabled) {
         if (!DvfsEpssReady()) {
             LOG_WARN(TAG_CPU, CPU_FREQ, "DVFS: enable requested but EPSS is not ready\n");
             return;
         }
-        const BOOL wasEnabled = __atomic_load_n(&gDvfs.enabled, __ATOMIC_ACQUIRE) != 0u;
-        if (!wasEnabled) {
-            // Re-seed from the hardware: `cpu.freq` may have moved the clusters while the
-            // governor was off, and a stale curMhz would make the first step wrong.
-            for (UINT32 d = 0u; d < kDomainCount; d++) {
-                (VOID)dagu_cpu_dvfs_sync_actual(&gDvfs.core, d, DvfsReadCurrentMhz(d));
-                gDvfs.lastRequestMhz[d] = gDvfs.core.curMhz[d];
-            }
-            gDvfs.core.touchActive = false;
-        }
-        __atomic_store_n(&gDvfs.enabled, 1u, __ATOMIC_RELEASE);
+        const BOOL changed = DvfsSetEnabled(true);
         DvfsEnsureWorker();
-        if (!wasEnabled) {
-            LOG_INFO(TAG_CPU, CPU_FREQ,
-                     "DVFS: enabled (50 ms governor, cur=%u/%u/%u MHz)\n",
-                     (UINT32)gDvfs.core.curMhz[0], (UINT32)gDvfs.core.curMhz[1],
-                     (UINT32)gDvfs.core.curMhz[2]);
+        if (changed) {
+            LOG_INFO(TAG_CPU, CPU_FREQ, "DVFS: enabled (50 ms governor, re-seed on next tick)\n");
         }
         return;
     }
 
-    if (__atomic_exchange_n(&gDvfs.enabled, 0u, __ATOMIC_ACQ_REL) != 0u) {
+    if (DvfsSetEnabled(false)) {
         LOG_INFO(TAG_CPU, CPU_FREQ, "DVFS: disabled (worker stopping)\n");
     }
 }
 
 extern "C" BOOL dagu_cpu_dvfs_is_enabled(VOID)
 {
-    return __atomic_load_n(&gDvfs.enabled, __ATOMIC_ACQUIRE) != 0u;
+    return (DvfsGeneration() & 1u) != 0u;
 }
 
-// Status text for `cpu.freq` / `perf.status`. Lock-free snapshot: the worker is the only writer of
-// the policy fields and counters are read atomically, so a racing update may make one line show
-// two adjacent ticks (acceptable for diagnostics) but can never fault or block.
+// Status text for `cpu.freq` / `perf.status`. Atomic fields are diagnostic
+// samples and can span adjacent ticks. The worker never reads these back as policy.
 extern "C" VOID dagu_cpu_dvfs_format_status(CHAR8 *buf, UINTN cap)
 {
     if (buf == nullptr || cap == 0u) {
@@ -424,29 +413,36 @@ extern "C" VOID dagu_cpu_dvfs_format_status(CHAR8 *buf, UINTN cap)
     UINTN at = 0u;
     CHAR8 line[320];
 
-    const UINT32 enabled = __atomic_load_n(&gDvfs.enabled, __ATOMIC_ACQUIRE);
-    const UINT64 ticks = __atomic_load_n(&gDvfs.core.ticks, __ATOMIC_RELAXED);
-    const UINT64 writes = __atomic_load_n(&gDvfs.core.writes, __ATOMIC_RELAXED);
-    const UINT64 touchHits = __atomic_load_n(&gDvfs.core.touchBoostHits, __ATOMIC_RELAXED);
-    const UINT64 errors = __atomic_load_n(&gDvfs.writeErrors, __ATOMIC_RELAXED);
-    const UINT64 skips = __atomic_load_n(&gDvfs.loadSkips, __ATOMIC_RELAXED);
+    const DvfsStatus &status = gDvfs.status;
+    const UINT32 enabled = dagu_cpu_dvfs_is_enabled();
+    const UINT64 ticks = DvfsStatusRead(status.ticks);
+    const UINT64 writes = DvfsStatusRead(status.writes);
+    const UINT64 touchHits = DvfsStatusRead(status.touchBoostHits);
+    const UINT64 errors = DvfsStatusRead(status.writeErrors);
+    const UINT64 skips = DvfsStatusRead(status.loadSkips);
+    UINT32 requested[kDomainCount], caps[kDomainCount], busy[kDomainCount];
+    for (UINT32 d = 0u; d < kDomainCount; ++d) {
+        requested[d] = DvfsStatusRead(status.requestMhz[d]);
+        caps[d] = DvfsStatusRead(status.effectiveCapMhz[d]);
+        busy[d] = DvfsStatusRead(status.busyPct[d]);
+    }
 
     INT32 n = snprintf(line, sizeof(line),
                        "DVFS enabled=%u ticks=%llu writes=%llu touchBoostHits=%llu "
-                       "errors=%llu loadSkips=%llu thermal=%s\r\n",
+                       "errors=%llu loadSkips=%llu thermal=%s load=%s\r\n",
                        (UINT32)enabled, (unsigned long long)ticks, (unsigned long long)writes,
                        (unsigned long long)touchHits, (unsigned long long)errors,
                        (unsigned long long)skips,
-                       gDvfs.lastThermalValid ? "valid" : "fallback");
+                       DvfsStatusRead(status.thermalValid) ? "valid" : "fallback",
+                       DvfsStatusRead(status.loadValid) ? "valid" : "missing(last busy)");
     if (n > 0) {
         for (UINTN i = 0u; line[i] != '\0' && at + 1u < cap; i++) {
             buf[at++] = line[i];
         }
     }
 
-    n = snprintf(line, sizeof(line), "DVFS caps=%u/%u/%u MHz (effective; fallback=conservative)\r\n",
-                 (UINT32)gDvfs.lastEffectiveCapMhz[0], (UINT32)gDvfs.lastEffectiveCapMhz[1],
-                 (UINT32)gDvfs.lastEffectiveCapMhz[2]);
+    n = snprintf(line, sizeof(line), "DVFS caps=%u/%u/%u MHz (effective; fallback=conservative or lower)\r\n",
+                 caps[0], caps[1], caps[2]);
     if (n > 0) {
         for (UINTN i = 0u; line[i] != '\0' && at + 1u < cap; i++) {
             buf[at++] = line[i];
@@ -462,12 +458,8 @@ extern "C" VOID dagu_cpu_dvfs_format_status(CHAR8 *buf, UINTN cap)
     n = snprintf(line, sizeof(line),
                  "DVFS L req=%u hw=%u cap=%u busy=%u | G req=%u hw=%u cap=%u busy=%u | "
                  "P req=%u hw=%u cap=%u busy=%u\r\n",
-                 (UINT32)gDvfs.lastRequestMhz[0], (UINT32)hw[0],
-                 (UINT32)gDvfs.lastEffectiveCapMhz[0], (UINT32)gDvfs.lastBusyPct[0],
-                 (UINT32)gDvfs.lastRequestMhz[1], (UINT32)hw[1],
-                 (UINT32)gDvfs.lastEffectiveCapMhz[1], (UINT32)gDvfs.lastBusyPct[1],
-                 (UINT32)gDvfs.lastRequestMhz[2], (UINT32)hw[2],
-                 (UINT32)gDvfs.lastEffectiveCapMhz[2], (UINT32)gDvfs.lastBusyPct[2]);
+                 requested[0], hw[0], caps[0], busy[0], requested[1], hw[1], caps[1], busy[1],
+                 requested[2], hw[2], caps[2], busy[2]);
     if (n > 0) {
         for (UINTN i = 0u; line[i] != '\0' && at + 1u < cap; i++) {
             buf[at++] = line[i];

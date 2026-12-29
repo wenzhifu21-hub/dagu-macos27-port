@@ -9,13 +9,14 @@
 //                                     50 ms kernel thread only when EPSS boots in mode 4
 //                                     (DAGU_CPU_DVFS_DYNAMIC_MODE). Other modes stay on standby.
 //   dagu_cpu_dvfs_set_enabled()       runtime hot start/stop: `cpu.freq mode 4` enables the
-//                                     governor, `cpu.freq mode 1/2/3` disables it. Disabling stops
-//                                     all frequency writes; the worker exits and is recreated on
-//                                     the next enable.
+//                                     governor, `cpu.freq mode 1/2/3` disables it. Disabling
+//                                     cancels pending work at each domain check. An EPSS call
+//                                     already under way can finish. The next enable re-samples
+//                                     hardware and thermal limits on the worker.
 //   dagu_cpu_dvfs_is_enabled()        whether the governor is currently controlling frequencies.
 //   dagu_cpu_dvfs_format_status()     ready-to-print status text for `cpu.freq` / `perf.status`:
-//                                     run state, ticks, writes, touchBoostHits, thermal validity
-//                                     and effective caps, and per-cluster request vs the actual
+//                                     run state, ticks, confirmed requests, touchBoostHits,
+//                                     load and thermal validity, caps and requests vs the actual
 //                                     REG_DOMAIN_STATE readback.
 //
 // Zero static constructors: every piece of runtime state is a POD in DaguCpuDvfs.cpp's .bss.
