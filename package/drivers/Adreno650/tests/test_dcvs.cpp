@@ -3,7 +3,7 @@
  * 覆盖：7 档 OPP / 活跃与触摸瞬升 670 / 250/600 ms 两级空闲滞回（670/442/305）/
  * 触摸 1500 ms 保底 /
  * HWMonitor perf.cap.gpu_mhz 压顶 / TSENS 85/93 C 兜底与 5 C 滞回 /
- * 边界 clamp 1..7 / 连续失败熔断与恢复 670 / Submit 路径原子记账与唤醒判据 /
+ * 边界 clamp 1..7 / 连续失败保护 / Submit 路径原子记账与唤醒判据 /
  * GpuDevice::SetGpuPerfIndex 向 GMU 转发。 */
 #include "test_common.h"
 #include "A650DcvsCore.h"
@@ -243,8 +243,8 @@ VOID DcvsFuseAndRecovery()
           "dcvs: first switch error does not fuse");
     Check(!dc::OnSwitchError(&s) && !s.fused && s.err_streak == 2u,
           "dcvs: second consecutive error does not fuse");
-    Check(dc::OnSwitchError(&s) && s.fused && s.perf_index == dc::kTopPerf,
-          "dcvs: third consecutive error fuses and pins perf 7");
+    Check(dc::OnSwitchError(&s) && s.fused && s.perf_index == 3u,
+          "dcvs: third failure preserves the last confirmed level");
     Check(s.err_streak == 3u, "dcvs: fuse streak reaches threshold 3");
 
     dc::Inputs in{};
@@ -252,8 +252,21 @@ VOID DcvsFuseAndRecovery()
     in.last_submit_ns = 1000ull;   /* 长期空闲 */
     in.tsens_gpu_mc = 100000u;     /* 极热 */
     in.perf_cap_mhz = 305u;
-    Check(dc::Step(&s, in) == dc::kTopPerf,
-          "dcvs: fused state ignores idle/thermal and stays at fixed 670");
+    Check(dc::Step(&s, in) == dc::kIdlePerf && s.perf_index == 3u,
+          "dcvs: a failed switch cannot raise a hot GPU to the maximum");
+    dc::OnSwitchOk(&s, dc::kIdlePerf);
+    in.work_pending = true;
+    in.tsens_gpu_mc = 35000u;
+    in.perf_cap_mhz = 670u;
+    Check(dc::Step(&s, in) == dc::kIdlePerf && s.perf_index == dc::kIdlePerf && s.fused,
+          "dcvs: final successful downshift cannot restart a fused worker");
+    dc::State rapid{};
+    in.tsens_gpu_mc = 94000u;
+    Check(dc::Step(&rapid, in) == 1u, "dcvs: jump to critical");
+    in.tsens_gpu_mc = 84000u;
+    Check(dc::Step(&rapid, in) == 4u, "dcvs: 94 to 84 C still above warning clear");
+    in.tsens_gpu_mc = 79999u;
+    Check(dc::Step(&rapid, in) == 7u, "dcvs: warning clears below 80 C");
 
     /* 成功一次清零连续失败计数。 */
     dc::State r{};

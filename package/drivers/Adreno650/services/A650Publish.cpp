@@ -538,7 +538,7 @@ VOID StartV116RetireWorker()
  * 独立 hfi_lock_）；SubmitIbs/ISR 只写 gLastSubmitNs + 置 gDcvsWake + thread_wakeup，
  * 绝不持 CP 锁调用 HFI。周期 20 ms，submit 唤醒可立刻打断睡眠实现零延迟升频。
  * 频率变化时同步 gCurFreqMhz，`gpu.freq_mhz` 因此暴露真实当前值；并累计
- * gDcvsSwitches / gDcvsErrs 遥测。连续失败达到阈值熔断并尝试恢复到 670 MHz。 */
+ * gDcvsSwitches / gDcvsErrs 遥测。连续失败时最多再尝试一次降到最低档。 */
 constexpr UINT32 kDcvsTickMs = 20u;
 volatile UINT32 gDcvsWorkerRun = 0u;
 
@@ -609,21 +609,22 @@ VOID DcvsTick(dcvs::State *st)
     if (!fused) return;
 
     __atomic_store_n(&dcvs::gDcvsFused, 1u, __ATOMIC_RELEASE);
+    __atomic_store_n(&dcvs::gDcvsTopPerf, dcvs::kIdlePerf, __ATOMIC_RELEASE);
     LOG_ERROR(TAG_GPU, GPU_PUBLISH,
-              "dcvs: consecutive failures exceeded threshold; fusing to fixed 670 MHz\n");
+              "dcvs: switch failure limit reached, stopping dynamic changes\n");
     const UINT32 actual = __atomic_load_n(&dcvs::gCurPerfIndex, __ATOMIC_RELAXED);
-    if (actual != dcvs::kTopPerf) {
-        const Result rr = dev->SetGpuPerfIndex(dcvs::kTopPerf);
+    if (actual > dcvs::kIdlePerf) {
+        const Result rr = dev->SetGpuPerfIndex(dcvs::kIdlePerf);
         if (rr == Result::Ok) {
-            dcvs::OnSwitchOk(st, dcvs::kTopPerf);
-            __atomic_store_n(&dcvs::gCurPerfIndex, dcvs::kTopPerf, __ATOMIC_RELEASE);
-            __atomic_store_n(&dcvs::gCurFreqMhz, dcvs::OppMhz(dcvs::kTopPerf), __ATOMIC_RELEASE);
+            dcvs::OnSwitchOk(st, dcvs::kIdlePerf);
+            __atomic_store_n(&dcvs::gCurPerfIndex, dcvs::kIdlePerf, __ATOMIC_RELEASE);
+            __atomic_store_n(&dcvs::gCurFreqMhz, dcvs::OppMhz(dcvs::kIdlePerf), __ATOMIC_RELEASE);
             __atomic_add_fetch(&dcvs::gDcvsSwitches, 1ull, __ATOMIC_RELAXED);
-            LOG_INFO(TAG_GPU, GPU_PUBLISH, "dcvs: restored 670 MHz and stopped\n");
+            LOG_INFO(TAG_GPU, GPU_PUBLISH, "dcvs: switched to minimum and stopped\n");
         } else {
             __atomic_add_fetch(&dcvs::gDcvsErrs, 1ull, __ATOMIC_RELAXED);
             LOG_ERROR(TAG_GPU, GPU_PUBLISH,
-                      "dcvs: restore 670 MHz failed: %s; staying at last good perf=%u\n",
+                      "dcvs: minimum request failed: %s, last confirmed perf=%u\n",
                       ResultName(rr), actual);
         }
     }

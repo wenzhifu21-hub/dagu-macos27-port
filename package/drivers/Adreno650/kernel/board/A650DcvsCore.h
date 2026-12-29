@@ -21,7 +21,7 @@
  * 注意：Step() 只更新热状态并返回目标等级，不改写 State::perf_index
  * （perf_index 代表"上一次真正生效的硬件档"）。调用方只有在 SetGxPerfIndex
  * 成功后才调 OnSwitchOk()；失败调 OnSwitchError()，连续失败达到阈值后
- * fused=true：DCVS 熔断停摆，固定恢复到 perf=7（670 MHz）。
+ * fused=true：保留最后成功的档位记录，最多再尝试一次降到最低档后停止。
  */
 #ifndef DAGU_GPU_A650_DCVS_CORE_H
 #define DAGU_GPU_A650_DCVS_CORE_H
@@ -155,7 +155,8 @@ inline VOID UpdateThermal(State *s, UINT32 temp_mc)
         else if (temp_mc < (kThermalWarnMc - kThermalHysteresisMc)) s->thermal_state = 0u;
     } else {
         if (temp_mc < (kThermalCriticalMc - kThermalHysteresisMc)) {
-            s->thermal_state = (temp_mc >= kThermalWarnMc) ? 1u : 0u;
+            // Even a jump across two thresholds must respect the warning clear point.
+            s->thermal_state = (temp_mc >= kThermalWarnMc - kThermalHysteresisMc) ? 1u : 0u;
         }
     }
 }
@@ -181,7 +182,7 @@ inline UINT32 Step(State *s, const Inputs &in)
     if (!s) return kTopPerf;
     UpdateThermal(s, in.tsens_gpu_mc);
     const UINT32 top = AllowedTop(*s, in.perf_cap_mhz);
-    if (s->fused) return kTopPerf;  /* 熔断：固定 670 MHz，忽略空闲/热控 */
+    if (s->fused) return kIdlePerf;
 
     UINT64 idle_ns = ~0ull;  /* 从未提交 / 时间戳异常：视为长期空闲 */
     if ((in.last_submit_ns != 0u) && (in.now_ns >= in.last_submit_ns)) {
@@ -212,7 +213,7 @@ inline VOID OnSwitchOk(State *s, UINT32 applied_perf)
 }
 
 /* 一次 GMU 切频失败：累计连续失败；达到阈值返回 true 并置 fused。
- * 熔断后 perf_index 记为顶档 7（调用方应做一次恢复到 670 MHz 的尝试后停 DCVS）。 */
+ * 仅在 OnSwitchOk 中更新实际档位。 */
 inline BOOL OnSwitchError(State *s)
 {
     if (!s) return false;
@@ -220,7 +221,6 @@ inline BOOL OnSwitchError(State *s)
     if (s->err_streak != 0xffffffffu) s->err_streak++;
     if (s->err_streak >= s->fuse_threshold) {
         s->fused = true;
-        s->perf_index = kTopPerf;
         return true;
     }
     return false;
