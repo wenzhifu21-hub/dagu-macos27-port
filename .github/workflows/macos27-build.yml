@@ -58,11 +58,15 @@ jobs:
           python3 package/drivers/UfsDisk/tests/test_build_mode.py
           python3 porting/macos27/test_ath11k_sources.py
           python3 porting/macos27/test_wifi_build.py
-          for test in mac_pointer mac_screen; do
+          for test in mac_pointer mac_screen mac_pen; do
             clang++ -std=c++17 -O1 -Wall -Wextra -Werror -Ipackage -Ipackage/core/Common -Ipackage/core/Common/mmio \
               -Ipackage/soc/Qcom -Ipackage/soc/Qcom/geni "package/drivers/Touch/tests/${test}_test.cpp" -o "$RUNNER_TEMP/dagu-$test"
             "$RUNNER_TEMP/dagu-$test"
           done
+          clang -std=c11 -O1 -Wall -Wextra -Werror -Ipackage -Ipackage/core/Common -Ipackage/core/Common/mmio \
+            -Ipackage/soc/Qcom -Ipackage/soc/Qcom/geni -Ipackage/drivers/Touch \
+            package/drivers/Touch/tests/test_hx_pen.c -o "$RUNNER_TEMP/dagu-pen-v2"
+          "$RUNNER_TEMP/dagu-pen-v2"
           python3 package/drivers/Touch/tests/test_hid_model.py
           python3 package/drivers/Display/tests/test_gop_lifetime.py
           python3 porting/macos27/experiments/test_macos_refresh.py

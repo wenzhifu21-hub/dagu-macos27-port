@@ -30,6 +30,11 @@ SCENARIOS = ('null-then-valid', 'default', 'unsupported', 'sync', 'async', 'retr
              'primary-empty', 'primary-before-bind', 'primary-pointer', 'same-id',
              'gate-press', 'gate-drag', 'gate-up', 'gate-reset', 'cap-exact', 'cap-extra', 'cap-padded',
              'scroll', 'reentrant', 'stop', 'zero-seed', 'short-seed', 'type-seed', 'no-chosen')
+PEN_SCENARIOS = ('pen-only', 'pen-both', 'pen-sync', 'pen-ownership', 'pen-invalid', 'pen-retry',
+                 'pen-rebind', 'pen-gate-rebind', 'pen-gate-press', 'pen-gate-lift', 'pen-primary-stop',
+                 'pen-screen-stop', 'pen-device-stop', 'pen-stream',
+                 'pen-stop-with-retry', 'pen-stop-detached')
+PEER_FAILURES = ('alloc', 'attach', 'loop', 'base', 'descriptor', 'matching', 'term', 'publish', 'late')
 
 
 def run_tests(out):
@@ -74,14 +79,16 @@ def run_tests(out):
         run(os.environ.get('CXX', 'clang++'), *flags, '-O1', '-fsanitize=address,undefined',
             '-fno-sanitize-recover=all', *sources, '-o', exe)
     cases = ['main:null', *('main:' + s for s in BOTH),
-             *('screen:' + s for s in (*BOTH, *SCREEN)), *SCENARIOS]
+             *(role + ':' + s for role in ('screen', 'pen') for s in (*BOTH, *SCREEN)),
+             *(role + ':' + s for role in ('dual-screen', 'dual-pen') for s in PEER_FAILURES),
+             *SCENARIOS, *PEN_SCENARIOS]
     total = 0
     for case in cases:
         result = run(exe, case, stdout=subprocess.PIPE, encoding='ascii')
         total += int(result.stdout)
     print(f'PASS {len(cases)} isolated HID cases, {total} assertions')
-    print(f'  main failures {1+len(BOTH)}, screen fallbacks {len(BOTH)+len(SCREEN)}, '
-          f'behavior cases {len(SCENARIOS)}')
+    print(f'  main failures {1+len(BOTH)}, screen and pen fallbacks {2*(len(BOTH)+len(SCREEN))}, '
+          f'peer failures {2*len(PEER_FAILURES)}, behavior cases {len(SCENARIOS)+len(PEN_SCENARIOS)}')
     print('  synthetic services, notifications and reports only. No real IOKit or hardware.')
 
 

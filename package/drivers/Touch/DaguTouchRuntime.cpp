@@ -44,6 +44,7 @@
 #include "Hx83121.h"
 #include "DaguHidInput.h"
 #include "DaguTouchRelease.h"
+#include "DaguMacPen.h"
 
 namespace {
 
@@ -202,6 +203,7 @@ struct Session {
     QcomGeniSpi spi;
     UINT32 idValue;
     DaguTouchRelease release;
+    DaguPenStream pen;
 };
 
 UINT32 ioRead(VOID *context, UINT32 reg)
@@ -332,23 +334,35 @@ BOOL attention(VOID)
 
 /* One event fetch with up to kReadRetries short retries (the vendor platform layer retries its SPI read a few
  * times before declaring a bus failure). */
-INT32 readFrameWithRetry(Session &session, HxTouchFrame &frame)
+INT32 readFrameWithRetry(Session &session, HxTouchFrame &frame, HxPenSample *pen)
 {
-    INT32 result = hx83121_read_frame(&session.spi, &frame);
+    const UINT32 format = pen ? HX_PEN_FORMAT_V2 : HX_PEN_DISABLED;
+    INT32 result = hx83121_read_input(&session.spi, &frame, format, pen);
     for (UINT32 attempt = 0u; result < 0 && attempt < kReadRetries; attempt++) {
         IODelay(kReadRetryDelayUs);
-        result = hx83121_read_frame(&session.spi, &frame);
+        result = hx83121_read_input(&session.spi, &frame, format, pen);
     }
     return result;
+}
+
+// The main HID service can stop before the pen. Finish its last stroke on
+// the same service only. Keep retrying independently of finger recovery.
+VOID serviceLifts(Session &session)
+{
+    if (!session.release.armed() && !session.pen.active()) return;
+    const UINT64 now = touchNowMs();
+    session.release.service(now, dagu_hid_touch_release_all);
+    if (!session.pen.active()) return;
+    session.pen.serviceLifts(now, dagu_hid_pen_service(), dagu_hid_pen_attached, dagu_hid_pen_send);
 }
 
 /* Keep servicing a failed lift even when the bus is dead and re-probes are backing off. */
 VOID recoverSleep(Session &session, UINT32 ms)
 {
-    while (session.release.pending() && ms > DaguTouchRelease::retryMs) {
+    while ((session.release.pending() || session.pen.pending()) && ms > DaguTouchRelease::retryMs) {
         IOSleep(DaguTouchRelease::retryMs);
         ms -= DaguTouchRelease::retryMs;
-        session.release.service(touchNowMs(), dagu_hid_touch_release_all);
+        serviceLifts(session);
     }
     IOSleep(ms);
 }
@@ -358,8 +372,9 @@ VOID recoverSleep(Session &session, UINT32 ms)
 VOID recover(Session &session, UINT32 &resets, UINT32 &failedRecoveries)
 {
     session.release.fault(touchNowMs(), true);
+    session.pen.fault(touchNowMs(), true);
     for (;;) {
-        session.release.service(touchNowMs(), dagu_hid_touch_release_all);
+        serviceLifts(session);
         resets++;
         pulseReset(0);
         recoverSleep(session, 200u);
@@ -397,14 +412,15 @@ VOID poll(Session &session)
     for (;;) {
         IOSleep(kPollMs);
         // An all-up packet may be the last interrupt of the session.
-        if (session.release.armed())
-            session.release.service(touchNowMs(), dagu_hid_touch_release_all);
+        serviceLifts(session);
         if (!attention()) continue;
         /* One assertion drains at most kMaxFramesPerWake frames; a line that stays low is bounded by that
          * cap and by the 2 ms poll floor above, so it can never starve the CPU. */
         for (UINT32 burst = 0u; burst < kMaxFramesPerWake; burst++) {
             HxTouchFrame frame = {};
-            const INT32 result = readFrameWithRetry(session, frame);
+            HxPenSample pen = {};
+            const UINT64 penService = dagu_hid_pen_service();
+            const INT32 result = readFrameWithRetry(session, frame, penService ? &pen : nullptr);
             if (result < 0) {
                 errors++;
                 consecutiveErrors++;
@@ -414,6 +430,8 @@ VOID poll(Session &session)
                 }
                 /* After a few consecutive faults, lift what the event driver still believes is down. */
                 session.release.fault(touchNowMs(), consecutiveErrors >= kReleaseAfterFaults);
+                if (session.pen.active())
+                    session.pen.fault(touchNowMs(), consecutiveErrors >= kReleaseAfterFaults);
                 if (consecutiveErrors >= kMaxReadErrors) {
                     if (resets < kLoggedRecoveries || (resets % 10u) == 0u) {
                         LOG_ERROR(TAG_TOUCH, TOUCH_RT, "bus dead after %u consecutive errors; resetting\n",
@@ -433,6 +451,8 @@ VOID poll(Session &session)
                 invalid++;
                 consecutiveInvalid++;
                 session.release.fault(touchNowMs(), consecutiveInvalid >= kReleaseAfterFaults);
+                if (session.pen.active())
+                    session.pen.fault(touchNowMs(), consecutiveInvalid >= kReleaseAfterFaults);
                 if (consecutiveInvalid > kMaxInvalidFrames) {
                     if (resets < kLoggedRecoveries || (resets % 10u) == 0u) {
                         LOG_ERROR(TAG_TOUCH, TOUCH_RT, "%u consecutive invalid frames; resetting controller\n",
@@ -446,7 +466,8 @@ VOID poll(Session &session)
             }
             consecutiveInvalid = 0u;
             frames++;
-            if (frame.count > 0u) publishTouchActive();
+            if (penService) session.pen.sample(touchNowMs(), penService, pen, dagu_hid_pen_send);
+            if (frame.count > 0u || pen.state == HX_PEN_CONTACT) publishTouchActive();
             if (frame.overEdge != 0u) gTouchOverEdge += frame.overEdge;
             // Drain the controller while a lift is pending, without replaying old gestures later.
             INT32 sent = (INT32)kIOReturnBusy;

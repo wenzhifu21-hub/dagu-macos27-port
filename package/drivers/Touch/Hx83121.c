@@ -10,7 +10,7 @@
  *   - register 0x13 (1 byte) is the bus liveness check the vendor driver makes before touching anything else;
  *   - the 4-byte chip ID at 0x900000D0 reads {0x00, 0x1a, 0x12, 0x83} on a HX83121A;
  *   - safe mode is entered by writing 0x27 to register 0x31, then 0x95 to register 0x32;
- *   - touch data lives in register 0x30: (10 fingers + 4 width bytes + 2 report bytes + 1 extra) * 4 = 68 bytes. */
+ *   - register 0x30 returns 56 bytes of finger data and a 12-byte controller tail. */
 #include "Hx83121.h"
 #include "DaguTouchBoard.h"
 
@@ -138,8 +138,14 @@ INT32 hx83121_probe(QcomGeniSpi *spi, UINT8 outId[4])
 
 INT32 hx83121_read_frame(QcomGeniSpi *spi, HxTouchFrame *frame)
 {
+    return hx83121_read_input(spi, frame, HX_PEN_DISABLED, NULL);
+}
+
+INT32 hx83121_read_input(QcomGeniSpi *spi, HxTouchFrame *frame, UINT32 penFormat, HxPenSample *pen)
+{
     UINT8 buf[HX83121_EVENT_LEN];
     UINTN i;
+    if (pen) *pen = (HxPenSample){0};
     if (!spi || !frame) return GENI_ERR_PARAM;
     INT32 ret = hx_read(spi, HX_REG_30, buf, HX83121_EVENT_LEN);
     if (ret) return ret;
@@ -155,7 +161,7 @@ INT32 hx83121_read_frame(QcomGeniSpi *spi, HxTouchFrame *frame)
         frame->points[i].w = 0;
     }
 
-    /* The checksum covers all 68 bytes; the report byte at HX_EVENT_REPORT_OFF is what rawSel logs below. */
+    /* The checksum covers all 68 bytes, including the optional stylus tail. */
     UINT8 sum = 0;
     BOOL any = 0;
     for (i = 0; i < HX83121_EVENT_LEN; ++i) {
@@ -164,6 +170,11 @@ INT32 hx83121_read_frame(QcomGeniSpi *spi, HxTouchFrame *frame)
     }
     if (!any) return 0;                              /* a silent bus is not an empty frame */
     if (sum != HX_EVENT_SUM_BYTES) return 0;
+
+    /* A stylus-only frame can have a zero finger count. Do not sample the
+     * optional tail on checksum errors, bus faults or an unselected layout. */
+    if (pen && penFormat == HX_PEN_FORMAT_V2)
+        *pen = hx83121_pen_decode(buf, HX83121_EVENT_LEN, penFormat, 1);
 
     /* Byte 52 holds the finger count; 0xFF, or a zero low nibble, is the all-up (release) packet. Both are
      * taken before any coordinate is looked at, so a release carrying stale slot bytes still lifts every finger. */

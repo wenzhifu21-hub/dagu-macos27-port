@@ -110,6 +110,21 @@ $CXX $SYSROOT_FLAG $CXX_FLAGS $INCLUDES -ffreestanding -nostdlibinc \
 echo "== touch: real driver with synthetic services, notifications and reports"
 "${PYTHON:-python3}" "$HERE/test_hid_model.py"
 
+echo "== touch: optional HX V2 pen tail, HID reports and lift state"
+# shellcheck disable=SC2086
+$CC $SYSROOT_FLAG $CC_FLAGS $CODESIGN_FLAG $INCLUDES \
+    -fsanitize=address,undefined -fno-sanitize-recover=all \
+    "$HERE/test_hx_pen.c" -o "$OUT/hx-pen"
+"$OUT/hx-pen"
+# shellcheck disable=SC2086
+$CXX $SYSROOT_FLAG $CXX_FLAGS $CODESIGN_FLAG $INCLUDES \
+    -fsanitize=address,undefined -fno-sanitize-recover=all \
+    "$HERE/mac_pen_test.cpp" -o "$OUT/mac-pen"
+"$OUT/mac-pen"
+# shellcheck disable=SC2086
+$CXX $SYSROOT_FLAG $CXX_FLAGS $INCLUDES -ffreestanding -nostdlibinc \
+    -fsyntax-only "$HERE/mac_pen_test.cpp"
+
 echo "== touch: no translation unit carries a static constructor"
 TOOLCHAIN_PREFIX=""
 if command -v xcrun >/dev/null 2>&1; then

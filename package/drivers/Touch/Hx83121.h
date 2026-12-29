@@ -21,6 +21,7 @@
 #define HX83121_H
 #include "types.h"
 #include "soc/Qcom/geni/QcomGeniSpi.h"
+#include "HxPen.h"
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -60,6 +61,10 @@ INT32 hx83121_probe(QcomGeniSpi *spi, UINT8 outId[4]);
  * Returns 1 = valid frame (including a 0-point release frame), 0 = invalid / all zero / checksum mismatch, negative =
  * SPI transfer error. */
 INT32 hx83121_read_frame(QcomGeniSpi *spi, HxTouchFrame *frame);
+
+/* Same single 68-byte read. An explicit V2 request may also return one
+ * validated pen sample. Never infer the format from the number of fingers. */
+INT32 hx83121_read_input(QcomGeniSpi *spi, HxTouchFrame *frame, UINT32 penFormat, HxPenSample *pen);
 
 #ifdef __cplusplus
 }

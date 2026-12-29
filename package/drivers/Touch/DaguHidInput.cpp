@@ -31,6 +31,7 @@
 #include <pexpert/pexpert.h>
 #include "DaguMacPointer.h"
 #include "DaguMacScreen.h"
+#include "DaguMacPen.h"
 #include "DaguMacButtons.h"
 #endif
 #include "DaguButtonsCore.h"
@@ -242,10 +243,12 @@ private:
     // Apple's 26C5035r absolute mouse maps Y=0 to the bottom on pipa. Verify on dagu.
     bool flipY = true;
     bool twoFingerScroll = false;
-    // The main device owns the route. Only the optional screen installs the two notifiers.
+    // The main device owns the route. Each optional digitizer binds independently.
     DaguMacContactRoute route = {};
     DaguHidInput *screen = nullptr;
+    DaguHidInput *pen = nullptr;
     bool isScreen = false;
+    bool isPen = false;
     bool stopped = false;
     CHAR8 displayUUID[37] = {};
     IONotifier *onPublish = nullptr;
@@ -272,7 +275,8 @@ private:
             service->setProperty("displayUUID", self->displayUUID)) {
             __atomic_store_n(&self->boundService, entry, __ATOMIC_RELEASE);
             if (service->isInactive()) return screenTerminated(target, nullptr, service, notifier);
-            LOG_INFO(TAG_TOUCH, TOUCH_HID, "touch event service bound to internal display\n");
+            LOG_INFO(TAG_TOUCH, TOUCH_HID, "%s event service bound to internal display\n",
+                     self->isPen ? "pen" : "touch");
         }
         return true;
     }
@@ -315,6 +319,38 @@ private:
         if (onPublish) return true;
         removeScreenNotifications();
         return false;
+    }
+
+    static DaguHidInput *startDigitizer(IOService *provider, bool stylus)
+    {
+        DaguHidInput *child = OSTypeAlloc(DaguHidInput);
+        if (!child) return nullptr;
+        child->isScreen = !stylus;
+        child->isPen = stylus;
+        const bool joined = child->init() && child->attach(provider);
+        if (joined && child->start(provider)) return child;
+        if (joined) child->detach(provider);
+        child->release();
+        return nullptr;
+    }
+
+    static IOReturn penAction(OSObject *owner, VOID *arg0, VOID *arg1, VOID *arg2, VOID *)
+    {
+        DaguHidInput *self = OSDynamicCast(DaguHidInput, owner);
+        DaguHidInput *main = static_cast<DaguHidInput *>(arg2);
+        if (!self || !self->isPen || !arg0 || !arg1 || !main || main->pen != self)
+            return kIOReturnBadArgument;
+        const UINT8 *data = static_cast<const UINT8 *>(arg0);
+        const UINT64 service = *static_cast<const UINT64 *>(arg1);
+        if (!self->readyForReports() || (data[1] && !main->readyForReports()) ||
+            !service || service != __atomic_load_n(&self->boundService, __ATOMIC_ACQUIRE))
+            return kIOReturnNotReady;
+        IOBufferMemoryDescriptor *buffer =
+            IOBufferMemoryDescriptor::withBytes(data, kDaguPenBytes, kIODirectionNone);
+        const IOReturn result = buffer ? self->submitReport(buffer) : kIOReturnNoMemory;
+        OSSafeReleaseNULL(buffer);
+        if (result != kIOReturnSuccess) gReportErrors = gReportErrors + 1u;
+        return result;
     }
 
     static IOReturn screenAction(OSObject *owner, VOID *arg0, VOID *arg1, VOID *arg2, VOID *)
@@ -537,6 +573,9 @@ private:
     friend INT32 dagu_hid_button_send(UINT32 mask);
     friend BOOL dagu_hid_ready(void);
     friend BOOL dagu_hid_input_start(IOService *provider);
+    friend UINT64 dagu_hid_pen_service(void);
+    friend BOOL dagu_hid_pen_attached(UINT64 service);
+    friend INT32 dagu_hid_pen_send(UINT64 service, const UINT8 *report, UINT32 length);
     friend IOService *dagu_hid_device(void);
 
 public:
@@ -553,6 +592,7 @@ public:
     OSString *newProductString() const override
     {
 #if defined(DAGU_MACOS27_HID)
+        if (isPen) return OSString::withCString("dagu HX83121A pen");
         if (isScreen) return OSString::withCString("dagu HX83121A direct touch");
 #endif
         return OSString::withCString("dagu touch screen");
@@ -562,9 +602,10 @@ public:
     {
         if (out == nullptr) return kIOReturnBadArgument;
 #if defined(DAGU_MACOS27_HID)
-        if (isScreen) {
-            *out = IOBufferMemoryDescriptor::withBytes(kDaguScreenDescriptor, sizeof kDaguScreenDescriptor,
-                                                       kIODirectionNone);
+        if (isScreen || isPen) {
+            const UINT8 *descriptor = isPen ? kDaguPenDescriptor : kDaguScreenDescriptor;
+            const UINT32 size = isPen ? sizeof kDaguPenDescriptor : sizeof kDaguScreenDescriptor;
+            *out = IOBufferMemoryDescriptor::withBytes(descriptor, size, kIODirectionNone);
             return *out ? kIOReturnSuccess : kIOReturnNoMemory;
         }
 #endif
@@ -582,7 +623,7 @@ public:
         if (!setProperty("HIDDefaultBehavior", true)) return false;
         if (!setProperty("Built-In", true)) return false;
 #if defined(DAGU_MACOS27_HID)
-        if (isScreen) {
+        if (isScreen || isPen) {
             if (!prepareScreen()) return false;
         } else {
             UINT32 arg = 0;
@@ -675,6 +716,45 @@ extern "C" UINT32 dagu_hid_touch_report_errors(void)
     return gReportErrors;
 }
 
+extern "C" UINT64 dagu_hid_pen_service(void)
+{
+#if defined(DAGU_MACOS27_HID)
+    DaguHidInput *device = publishedDevice();
+    if (device && device->pen && device->readyForReports() && device->pen->readyForReports())
+        return __atomic_load_n(&device->pen->boundService, __ATOMIC_ACQUIRE);
+#endif
+    return 0;
+}
+
+extern "C" BOOL dagu_hid_pen_attached(UINT64 service)
+{
+#if defined(DAGU_MACOS27_HID)
+    DaguHidInput *device = publishedDevice();
+    return service && device && device->pen && device->pen->readyForReports() &&
+           service == __atomic_load_n(&device->pen->boundService, __ATOMIC_ACQUIRE);
+#else
+    (void)service;
+    return false;
+#endif
+}
+
+extern "C" INT32 dagu_hid_pen_send(UINT64 service, const UINT8 *report, UINT32 length)
+{
+#if defined(DAGU_MACOS27_HID)
+    DaguHidInput *device = publishedDevice();
+    if (!device || !device->pen || !device->pen->inputLoop || !service)
+        return kIOReturnNotReady;
+    if (!dagu_pen_report_valid(report, length)) return kIOReturnBadArgument;
+    return (INT32)device->pen->inputLoop->runAction(&DaguHidInput::penAction, device->pen,
+                                                    const_cast<UINT8 *>(report), &service, device);
+#else
+    (void)service;
+    (void)report;
+    (void)length;
+    return kIOReturnNotReady;
+#endif
+}
+
 extern "C" BOOL dagu_hid_ready(void)
 {
     DaguHidInput *device = publishedDevice();
@@ -719,18 +799,19 @@ extern "C" BOOL dagu_hid_input_start(IOService *provider)
 #if defined(DAGU_MACOS27_HID)
     UINT32 direct = 0;
     if (PE_parse_boot_argn("dagu-touch-direct", &direct, sizeof direct) && direct == 1u) {
-        DaguHidInput *screen = OSTypeAlloc(DaguHidInput);
-        if (screen) screen->isScreen = true;
-        const bool joined = screen && screen->init() && screen->attach(provider);
-        if (joined && screen->start(provider)) {
-            device->screen = screen;
+        device->screen = DaguHidInput::startDigitizer(provider, false);
+        if (device->screen) {
             LOG_INFO(TAG_TOUCH, TOUCH_HID, "direct touch requested, %u contact slots\n",
                      (UINT32)DAGU_TOUCH_HID_FINGERS);
         } else {
-            if (joined) screen->detach(provider);
-            OSSafeReleaseNULL(screen);
             LOG_WARN(TAG_TOUCH, TOUCH_HID, "direct screen unavailable, keeping pointer\n");
         }
+    }
+    UINT32 stylus = 0;
+    if (PE_parse_boot_argn("dagu-pen-v2", &stylus, sizeof stylus) && stylus == 1u) {
+        device->pen = DaguHidInput::startDigitizer(provider, true);
+        LOG_INFO(TAG_TOUCH, TOUCH_HID, "optional V2 pen device started=%u\n",
+                 (UINT32)(device->pen != nullptr));
     }
 #endif
     /* The device lives for the boot: it stays attached, so the probe's provider reference is not needed; the

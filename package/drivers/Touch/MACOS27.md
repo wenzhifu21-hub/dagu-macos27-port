@@ -8,6 +8,7 @@
 | `dagu-touch-flipy=0` | 关闭鼠标输出的 Y 翻转。直接触控始终使用面板原始方向。 |
 | `dagu-touch-scroll=1` | 在鼠标模式下提供双指滚轮。 |
 | `dagu-touch-direct=1` | 请求独立的十指触摸屏。板级启动行默认不含此参数。 |
+| `dagu-pen-v2=1` | 当且仅当控制器使用 V2 格式时，试验独立的笔设备。默认关闭，可与鼠标或直接触控共存。 |
 
 键盘、音量键、电源键和鼠标保留在主 HID 设备。只有直触实例启动成功，且它下面的事件服务发布了屏幕标识，才把新的手势交给直触实例。中途匹配到新服务时，原鼠标手势仍在鼠标设备上结束。原直触服务退出后，新服务会等全部手指抬起再接收下一次手势。报告失败时保留上次成功状态，沿用 [SPI 线程的抬起重试](DaguTouchRelease.h)。
 
@@ -17,6 +18,14 @@
 - [GopFramebuffer](https://github.com/UniXNU/GopFramebuffer/blob/c24022f03d812b2d7637825fe3e91896d6bba100/NativeLegacyDisplay.cpp#L3860-L3926) 通过同一个容器标识生成 EDID 与 `IOMFBUUID`。触控不等待显示初始化，按同一规则在内存中得到字符串。缺少完整的 8 字节输入时双方都使用零。测试使用合成标识，驱动不打印标识。
 - [小米设备树](https://github.com/MiCode/kernel_devicetree/blob/67080b597df1100b7813bcfc9cf80aa9bc05766d/qcom/dagu-sm8250.dtsi#L236-L254) 和 [Himax 驱动](https://github.com/MiCode/Xiaomi_Kernel_OpenSource/blob/2f4aa27840d3b7bb61454de676f044fa0dd942c1/drivers/input/touchscreen/hxchipset/himax_common.c#L2569-L2591) 对应 1600 × 2560 竖屏和每像素 8 个单位。原移植在右边缘和下边缘多接受 7 个单位，超出面板的值会截到末端。报告坐标为 0 到 32767。
 - [共用描述符](DaguDigitizerDescriptor.h) 保留原 iPadOS 的第 3 号报告，十个手指各占六字节，另有报告号和接触数，共 62 字节。接触数包含本次抬起项。iPadOS 的边缘手势处理不参与 macOS 路径。
+
+## 小米笔实验
+
+[小米 V2 格式](https://github.com/MiCode/Xiaomi_Kernel_OpenSource/blob/2f4aa27840d3b7bb61454de676f044fa0dd942c1/drivers/input/touchscreen/hxchipset/himax_common.c#L2453-L2465) 和 [笔接触判断](https://github.com/MiCode/Xiaomi_Kernel_OpenSource/blob/2f4aa27840d3b7bb61454de676f044fa0dd942c1/drivers/input/touchscreen/hxchipset/himax_common.c#L2884-L2916) 是 [HxPen.h](HxPen.h) 的依据。小米的 [Touch_Pen_ENABLE 默认关闭](https://github.com/MiCode/Xiaomi_Kernel_OpenSource/blob/2f4aa27840d3b7bb61454de676f044fa0dd942c1/drivers/input/touchscreen/hxchipset/himax_common.c#L3378-L3383)。尚未确认固件交接后有笔数据，不能仅凭包长判断版本。该选项只解析已有的 68 字节包，不向控制器写入新的配置，不配对、不存储或发送笔标识。
+
+只有 SPI 传输成功、包非全零、字节和校验通过且原始选择器为 0 或 15 时，才解释偏移 56 至 63 和第 64 字节低三位。先解析笔，再判断手指数。旧格式和 V2 的尾部定义不同，未确认时保持关闭。解析覆盖零手指、独立的笔尖接触标志、压感 0 到 4095、两个侧键和正负 60 度的倾角。无效样本不会单独触发按下。
+
+参考 [pipa 的独立笔设备思路](https://github.com/7HE-W0R1D/UniXNU-pipa-macos27/blob/de805df2780dd0924fc9b055582ff31e22623b6a/package/PipaMacHidInput.cpp#L145-L160)，[dagu 报告](DaguMacPen.h) 使用第 5 号报告和独立的屏幕匹配。悬停和离开都用来结束笔迹，不移动鼠标。停止或总线故障后仅在原服务上重试抬笔，重连不重放原笔迹。未验证笔尖精度、悬停光标、掌触过滤、侧键在应用中的功能或真实压感曲线。
 
 ## 复验
 

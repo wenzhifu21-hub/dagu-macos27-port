@@ -390,6 +390,53 @@ static void testProbe(void)
     CHECK(hx83121_probe(&gEngine, id) == 0);
 }
 
+static void testPenTransport(void)
+{
+    engineUp();
+    HxPenSample pen = {};
+    HxTouchFrame frame = {};
+    UINT8 *p = gSim.chip.eventPacket;
+    buildPacket(p, 0u, 17u, 19u);
+    p[56] = 0x31; p[57] = 0xff; // 12799
+    p[58] = 0x4f; p[59] = 0xff; // 20479
+    p[60] = 0x0f; p[61] = 0xff;
+    p[62] = 196; p[63] = 60; p[64] = 6;
+    auto balance = [p]() {
+        UINT8 sum = 0;
+        for (UINT32 i = 0; i < 67u; ++i) sum = (UINT8)(sum + p[i]);
+        p[67] = (UINT8)(0u - sum);
+    };
+    balance();
+    CHECK(hx83121_read_input(&gEngine, &frame, HX_PEN_FORMAT_V2, &pen) == 1);
+    CHECK(!frame.count && pen.state == HX_PEN_CONTACT);
+    CHECK(pen.x == 12799 && pen.y == 20479 && pen.pressure == 4095);
+    CHECK(pen.tiltX == -60 && pen.tiltY == 60 && pen.buttons == 3);
+    CHECK(gSim.frameCount == 1u);
+    p[52] = 0xff;
+    p[64] = 1;
+    balance();
+    CHECK(hx83121_read_input(&gEngine, &frame, HX_PEN_FORMAT_V2, &pen) == 1);
+    CHECK(!frame.count && pen.state == HX_PEN_HOVER && !pen.pressure);
+    p[52] = 0x50;
+    p[64] = 0;
+    balance();
+    CHECK(hx83121_read_input(&gEngine, &frame, HX_PEN_FORMAT_V2, &pen) == 1);
+    CHECK(pen.state == HX_PEN_INVALID);
+    p[52] = 0;
+    balance();
+    CHECK(hx83121_read_input(&gEngine, &frame, HX_PEN_DISABLED, &pen) == 1);
+    CHECK(pen.state == HX_PEN_INVALID);
+    CHECK(hx83121_read_input(&gEngine, &frame, HX_PEN_FORMAT_V2, &pen) == 1);
+    CHECK(pen.state == HX_PEN_CONTACT);
+    p[67] ^= 1;
+    CHECK(hx83121_read_input(&gEngine, &frame, HX_PEN_FORMAT_V2, &pen) == 0);
+    CHECK(pen.state == HX_PEN_INVALID && !pen.x && !pen.y && !pen.pressure);
+    gSim.stuck = 1;
+    pen.state = HX_PEN_CONTACT;
+    CHECK(hx83121_read_input(&gEngine, &frame, HX_PEN_FORMAT_V2, &pen) < 0);
+    CHECK(pen.state == HX_PEN_INVALID);
+}
+
 static void testFrameDecode(void)
 {
     HxTouchFrame frame;
@@ -901,6 +948,7 @@ int main(void)
 {
     testProbe();
     testFrameDecode();
+    testPenTransport();
     testContactIds();
     testEdgeCoordinates();
     testCountZeroRelease();

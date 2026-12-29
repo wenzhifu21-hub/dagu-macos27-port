@@ -38,6 +38,12 @@ INT32 dagu_hid_touch_send(const HxTouchFrame *frame);
  * finger was down or the all-up report went out; on failure the old state is kept for a later retry). */
 INT32 dagu_hid_touch_release_all(void);
 
+/* Zero if the optional pen is disabled or not yet bound. Only the SPI
+ * thread sends a report. A new event service must never inherit a stroke. */
+UINT64 dagu_hid_pen_service(void);
+BOOL dagu_hid_pen_attached(UINT64 service);
+INT32 dagu_hid_pen_send(UINT64 service, const UINT8 *report, UINT32 length);
+
 /* Reports whose submitReport() failed since boot; published by the runtime as touch.report_err. */
 UINT32 dagu_hid_touch_report_errors(void);
 

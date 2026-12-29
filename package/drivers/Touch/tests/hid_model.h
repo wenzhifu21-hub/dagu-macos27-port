@@ -33,14 +33,17 @@ struct Host {
     const char *failure = "";
     unsigned failIndex = 0, triggered = 0, consoleReads = 0;
     unsigned checks = 0, objects = 0, loops = 0, descriptors = 0, matches = 0;
-    unsigned allocations = 0, attachments = 0, registrations[3] = {}, removals[2] = {};
+    // Device roles are stable even if direct touch was not requested. Both
+    // optional devices receive the same publish and terminate notifications.
+    unsigned allocations = 0, creating = 0, attachments = 0, registrations[4] = {};
+    unsigned removals[4][2] = {};
     unsigned nextReportFailure = 0, reportCount = 0;
-    UINT32 direct = 1, scroll = 0;
+    UINT32 direct = 1, scroll = 0, pen = 0;
     bool failBuffer = false, synchronous = false;
     PE_Video console;
-    IOHIDDevice *device[3] = {};
-    IOService *syncEvent = nullptr, *inactivateOnUUID = nullptr;
-    IONotifier *notify[2] = {};
+    IOHIDDevice *device[4] = {};
+    IOService *syncEvent[4] = {}, *inactivateOnUUID = nullptr;
+    IONotifier *notify[4][2] = {};
     IOWorkLoop *gate = nullptr;
     void (*beforeGate)() = nullptr;
     void (*beforeStart)() = nullptr;
@@ -72,13 +75,16 @@ template<class... Args> static inline void modelLog(Args...) {}
 inline int PE_current_console(PE_Video *dst) {
     ++host.consoleReads;
     *dst = host.console;
-    return host.inject(2, "console") ? -1 : 0;
+    return host.inject(host.creating, "console") ? -1 : 0;
 }
 inline bool PE_parse_boot_argn(const char *key, void *dst, UINTN size) {
     REQUIRE(size == sizeof(UINT32));
     if (!strcmp(key, "dagu-touch-direct")) {
         if (host.is("default")) return false;
         *static_cast<UINT32 *>(dst) = host.direct;
+    } else if (!strcmp(key, "dagu-pen-v2")) {
+        if (host.is("default")) return false;
+        *static_cast<UINT32 *>(dst) = host.pen;
     } else if (!strcmp(key, "dagu-touch-scroll")) {
         *static_cast<UINT32 *>(dst) = host.scroll;
     } else {
@@ -131,29 +137,35 @@ struct OSDictionary : OSObject {
 
 using Handler = bool (*)(void *, void *, IOService *, IONotifier *);
 struct IONotifier : OSObject {
+    unsigned role;
     int kind;
     Handler callback;
     void *target;
     OSDictionary *dictionary;
     void remove() {
-        REQUIRE(host.notify[kind] == this);
-        host.notify[kind] = nullptr;
-        ++host.removals[kind];
+        REQUIRE(host.notify[role][kind] == this);
+        host.notify[role][kind] = nullptr;
+        ++host.removals[role][kind];
         dictionary->release();
         release();
     }
 };
 inline void signalEvent(int kind, IOService *service) {
-    auto *notification = host.notify[kind];
-    REQUIRE(notification);
-    REQUIRE(notification->callback(notification->target, nullptr, service, notification));
+    unsigned calls = 0;
+    for (unsigned role = 2; role <= 3; ++role) {
+        auto *notification = host.notify[role][kind];
+        if (!notification) continue;
+        ++calls;
+        REQUIRE(notification->callback(notification->target, nullptr, service, notification));
+    }
+    REQUIRE(calls);
 }
 
 struct IOWorkLoop : OSObject {
     IOWorkLoop() { ++host.loops; }
     ~IOWorkLoop() override { REQUIRE(host.loops && host.gate != this); --host.loops; }
     static IOWorkLoop *workLoop() {
-        return host.inject(host.allocations, "loop") ? nullptr : new IOWorkLoop;
+        return host.inject(host.creating, "loop") ? nullptr : new IOWorkLoop;
     }
     using Action = IOReturn (*)(OSObject *, void *, void *, void *, void *);
     IOReturn runAction(Action fn, OSObject *owner, void *a = nullptr, void *b = nullptr,
@@ -235,29 +247,32 @@ struct IOService : IORegistryEntry {
     }
     static OSDictionary *serviceMatching(const char *name) {
         REQUIRE(!strcmp(name, "IOHIDEventService"));
-        return host.inject(2, "matching") ? nullptr : new OSDictionary;
+        return host.inject(host.creating, "matching") ? nullptr : new OSDictionary;
     }
     static IONotifier *addMatchingNotification(int kind, OSDictionary *match, Handler fn,
                                                 void *target, void *ref = nullptr,
                                                 INT32 priority = 0) {
         REQUIRE(kind == 0 || kind == 1);
-        REQUIRE(match && fn && target && !ref && !host.notify[kind]);
-        REQUIRE(kind ? (host.notify[0] && priority == 10000) : !host.notify[1]);
-        if (host.inject(2, kind ? "publish" : "term")) return nullptr;
+        const unsigned role = host.creating;
+        REQUIRE(role == 2 || role == 3);
+        REQUIRE(match && fn && target == host.device[role] && !ref && !host.notify[role][kind]);
+        REQUIRE(kind ? (host.notify[role][0] && priority == 10000) : !host.notify[role][1]);
+        if (host.inject(role, kind ? "publish" : "term")) return nullptr;
         IONotifier *n = new IONotifier;
+        n->role = role;
         n->kind = kind;
         n->callback = fn;
         n->target = target;
         match->retain();
         n->dictionary = match;
-        host.notify[kind] = n;
+        host.notify[role][kind] = n;
         return n;
     }
     virtual bool start(IOService *) { return true; }
     virtual void stop(IOService *) { inactive = true; }
     virtual IOWorkLoop *getWorkLoop() const { return nullptr; }
     void registerService() {
-        REQUIRE(index && index < 3);
+        REQUIRE(index && index < ARRAY_SIZE(host.device));
         REQUIRE(++host.registrations[index] == 1);
     }
 };
@@ -269,10 +284,10 @@ struct IOHIDDevice : IOService {
         REQUIRE(provider && attached && parent == provider && getWorkLoop());
         REQUIRE(behavior && builtIn);
         if (host.beforeStart) host.beforeStart();
-        if (index == 2) {
-            REQUIRE(host.notify[0] && host.notify[1] && integrated && dispatch && uuid[0]);
+        if (index != 1) {
+            REQUIRE(host.notify[index][0] && host.notify[index][1] && integrated && dispatch && uuid[0]);
         } else {
-            REQUIRE(!host.notify[0] && !host.notify[1] && !integrated && !dispatch && !uuid[0]);
+            REQUIRE(!host.notify[index][0] && !host.notify[index][1] && !integrated && !dispatch && !uuid[0]);
         }
         if (host.inject(index, "base")) return false;
         IOMemoryDescriptor *descriptor = nullptr;
@@ -284,14 +299,18 @@ struct IOHIDDevice : IOService {
         REQUIRE(descriptor && descriptor->bytes[0] == 5);
         if (index == 2) {
             REQUIRE(descriptor->length == 632 && descriptor->bytes[1] == 13);
+        } else if (index == 3) {
+            constexpr UINT8 penPrefix[] = {5, 13, 9, 4, 0xa1, 1, 0x85, 5};
+            REQUIRE(descriptor->length > sizeof penPrefix);
+            REQUIRE(!memcmp(descriptor->bytes, penPrefix, sizeof penPrefix));
         } else {
             REQUIRE(descriptor->length < 632 && descriptor->bytes[1] == 1);
         }
         descriptor->release();
-        if (index == 2 && host.synchronous) {
-            REQUIRE(host.syncEvent);
-            host.syncEvent->parent = this;
-            signalEvent(gIOPublishNotification, host.syncEvent);
+        if (index != 1 && host.synchronous) {
+            REQUIRE(host.syncEvent[index]);
+            host.syncEvent[index]->parent = this;
+            signalEvent(gIOPublishNotification, host.syncEvent[index]);
             if (host.inject(index, "late")) return false;
         }
         registerService(); // model the default platform action once
@@ -299,19 +318,21 @@ struct IOHIDDevice : IOService {
     }
     void stop(IOService *provider) override {
         REQUIRE(parent == provider && attached);
-        if (index == 2) REQUIRE(!host.notify[0] && !host.notify[1]);
+        REQUIRE(!host.notify[index][0] && !host.notify[index][1]);
         IOService::stop(provider);
     }
     void free() override {
-        REQUIRE(index && index < 3 && host.device[index] == this);
+        REQUIRE(index && index < ARRAY_SIZE(host.device) && host.device[index] == this);
         REQUIRE(!attached && !getWorkLoop());
-        if (index == 2) REQUIRE(!host.notify[0] && !host.notify[1]);
+        REQUIRE(!host.notify[index][0] && !host.notify[index][1]);
         host.device[index] = nullptr;
     }
     IOReturn handleReport(IOMemoryDescriptor *buffer, int type, int flags) {
         REQUIRE(host.gate && host.gate == getWorkLoop());
         REQUIRE(buffer && buffer->length <= 64 && type == kIOHIDReportTypeInput && !flags);
         REQUIRE(!inactive && host.registrations[index] == 1);
+        if (index == 3) REQUIRE(buffer->length == 11 && buffer->bytes[0] == 5);
+        else REQUIRE(buffer->bytes[0] != 5);
         REQUIRE(host.reportCount < ARRAY_SIZE(host.reports));
         Capture &slot = host.reports[host.reportCount++];
         slot.index = index;
@@ -323,7 +344,9 @@ struct IOHIDDevice : IOService {
 };
 template<class Device> Device *allocateDevice() {
     unsigned index = ++host.allocations;
-    REQUIRE(index <= 2 && !host.device[index]);
+    if (index == 2 && host.direct != 1 && host.pen == 1) index = 3;
+    REQUIRE(index < ARRAY_SIZE(host.device) && !host.device[index]);
+    host.creating = index;
     if (host.inject(index, "alloc")) return nullptr;
     auto *object = new Device;
     host.device[index] = object;

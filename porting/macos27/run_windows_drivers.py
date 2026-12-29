@@ -172,6 +172,8 @@ int fps(DaguDispFpsTracker *tracker, UINT64 now) {
     touch_includes = [PKG, COMMON, COMMON / 'mmio', QCOM / 'geni', QCOM, TOUCH]
     suite('mac_pointer', compile_unit(TOUCH / 'tests/mac_pointer_test.cpp', 'c++17', touch_includes))
     suite('mac_screen', compile_unit(TOUCH / 'tests/mac_screen_test.cpp', 'c++17', touch_includes))
+    suite('pen_v2', compile_unit(TOUCH / 'tests/test_hx_pen.c', 'c11', touch_includes))
+    suite('mac_pen', compile_unit(TOUCH / 'tests/mac_pen_test.cpp', 'c++17', touch_includes))
     sources = [TOUCH / 'Hx83121.c', QCOM / 'geni/QcomGeniSe.c', QCOM / 'geni/QcomGeniSpi.c']
     touch = [compile_unit(src, 'c11', touch_includes, '-ffreestanding') for src in sources]
     suite('touch', *touch, compile_unit(TOUCH / 'tests/touch_test.cpp', 'c++20', touch_includes))
