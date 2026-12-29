@@ -68,5 +68,7 @@
 #define DAGU_TOUCH_RATIO ((UINT32)8u)
 #define DAGU_TOUCH_MAX_X (DAGU_TOUCH_PANEL_W * DAGU_TOUCH_RATIO)   /* 12800 raw units */
 #define DAGU_TOUCH_MAX_Y (DAGU_TOUCH_PANEL_H * DAGU_TOUCH_RATIO)   /* 20480 raw units */
+/* Local tolerance of one subpixel group at the outer edge. The panel dimensions stay unchanged. */
+#define DAGU_TOUCH_EDGE_SLACK (DAGU_TOUCH_RATIO - 1u)
 
 #endif /* DAGU_TOUCH_BOARD_H */

@@ -631,7 +631,7 @@ static void testContactIds(void)
     CHECK(next.count == 0u);
 }
 
-/* P0-2: the vendor coordinate window is panel max + 7 (12807 / 20487), and normalise() clamps the slack region
+/* P0-2: the port's coordinate window is panel max + 7 (12807 / 20487), and normalise() clamps the slack region
  * to the HID logical maximum instead of overflowing. 12808 / 20488 are outside the window and drop that slot. */
 static void testEdgeCoordinates(void)
 {

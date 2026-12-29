@@ -97,6 +97,19 @@ $CXX $SYSROOT_FLAG $CXX_FLAGS $CODESIGN_FLAG $INCLUDES \
 $CXX $SYSROOT_FLAG $CXX_FLAGS $INCLUDES -ffreestanding -nostdlibinc \
     -fsyntax-only "$HERE/mac_pointer_test.cpp"
 
+echo "== touch: direct screen report, contact ownership and display identity"
+# shellcheck disable=SC2086
+$CXX $SYSROOT_FLAG $CXX_FLAGS $CODESIGN_FLAG $INCLUDES \
+    -fsanitize=address,undefined -fno-omit-frame-pointer \
+    "$HERE/mac_screen_test.cpp" -o "$OUT/mac-screen-test"
+"$OUT/mac-screen-test"
+# shellcheck disable=SC2086
+$CXX $SYSROOT_FLAG $CXX_FLAGS $INCLUDES -ffreestanding -nostdlibinc \
+    -fsyntax-only "$HERE/mac_screen_test.cpp"
+
+echo "== touch: real driver with synthetic services, notifications and reports"
+"${PYTHON:-python3}" "$HERE/test_hid_model.py"
+
 echo "== touch: no translation unit carries a static constructor"
 TOOLCHAIN_PREFIX=""
 if command -v xcrun >/dev/null 2>&1; then

@@ -174,9 +174,9 @@ INT32 hx83121_read_frame(QcomGeniSpi *spi, HxTouchFrame *frame)
     for (i = 0; i < HX83121_MAX_POINTS; ++i) {
         UINT16 x = (UINT16)(((UINT16)buf[HX_EVENT_POINT_BASE + 4u * i] << 8) | buf[HX_EVENT_POINT_BASE + 4u * i + 1u]);
         UINT16 y = (UINT16)(((UINT16)buf[HX_EVENT_POINT_BASE + 4u * i + 2u] << 8) | buf[HX_EVENT_POINT_BASE + 4u * i + 3u]);
-        /* The vendor driver (himax_common.c:2581-2584) accepts up to panel_max + 7: a finger at the very bottom
-         * edge can read 12800..12807 / 20480..20487 for a frame and must not be mistaken for a lift. */
-        if (x <= (UINT16)(DAGU_TOUCH_MAX_X + 7u) && y <= (UINT16)(DAGU_TOUCH_MAX_Y + 7u)) {
+        /* Preserve the port's extra seven raw units of tolerance. HID clamps these to the last pixel. */
+        if (x <= (UINT16)(DAGU_TOUCH_MAX_X + DAGU_TOUCH_EDGE_SLACK) &&
+            y <= (UINT16)(DAGU_TOUCH_MAX_Y + DAGU_TOUCH_EDGE_SLACK)) {
             if (x >= (UINT16)DAGU_TOUCH_MAX_X || y >= (UINT16)DAGU_TOUCH_MAX_Y) frame->overEdge++;
             frame->points[i].id = (UINT8)(i + 1u);    /* 1..10, never 0 */
             frame->points[i].down = 1;

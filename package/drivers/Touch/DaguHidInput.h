@@ -2,7 +2,7 @@
 /* Board glue for the dagu (Xiaomi Pad 5 Pro 12.4, SM8250 "kona") touch screen, as three pieces that only meet
  * through this header:
  *
- *   DaguHidInput.cpp      the owned IOHIDDevice (macOS pointer or iPadOS digitizer) and dagu_hid_touch_send();
+ *   DaguHidInput.cpp      the owned IOHIDDevice(s) and dagu_hid_touch_send();
  *   DaguTouchRuntime.cpp  the kernel thread that maps GCC/TLMM/QUP/SE4, probes the HX83121A and polls it when the
  *                         interrupt line is low, calling dagu_hid_touch_send() with each decoded frame;
  *   DaguTouchProbe.cpp    the boot-arg gate (`dagu-touch=1`): registers the HID classes between preModLoad and
@@ -22,8 +22,8 @@ extern "C" {
 
 /* ---- the digitizer service ---- */
 
-/* Creates the touch-only digitizer as a child of `provider` (the IOHIDResource the probe waited for) and starts
- * it. Safe to call once; true when the service is running and accepts frames. */
+/* Start the main HID device and optional macOS touch screen under the same IOHIDResource.
+ * Called once. Success indicates main-device readiness, independent of screen binding. */
 BOOL dagu_hid_input_start(IOService *provider);
 
 /* Hands one decoded frame to the event driver as an input Report ID 3. Fingers that were down in the previous report

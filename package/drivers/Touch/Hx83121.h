@@ -55,7 +55,7 @@ INT32 hx83121_probe(QcomGeniSpi *spi, UINT8 outId[4]);
  * controller report can never alias an active finger with an empty one.
  * A count byte of 0xFF, or whose low nibble is 0, is an all-up release frame: frame->count = 0, every slot down = 0,
  * and no residual coordinate is decoded. Otherwise an active slot is accepted when
- * x <= DAGU_TOUCH_MAX_X + 7 && y <= DAGU_TOUCH_MAX_Y + 7 (12807 / 20487, the same window as the vendor driver);
+ * x <= DAGU_TOUCH_MAX_X + 7 && y <= DAGU_TOUCH_MAX_Y + 7 (12807 / 20487, local edge tolerance);
  * frame->overEdge counts slots accepted only through that slack.
  * Returns 1 = valid frame (including a 0-point release frame), 0 = invalid / all zero / checksum mismatch, negative =
  * SPI transfer error. */

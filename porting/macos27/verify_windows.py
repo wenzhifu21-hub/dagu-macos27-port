@@ -50,6 +50,7 @@ def main():
         [HERE + 'test_gpu_abi.py', '--unixnu', '../UniXNU'],
         [HERE + 'experiments/test_macos_refresh.py'],
         ['package/drivers/Display/tests/test_gop_lifetime.py'],
+        ['package/drivers/Touch/tests/test_hid_model.py'],
         *[[HERE + 'test_' + name + '.py'] for name in (
             'modules', 'providers', 'ath11k_sources', 'wifi_build', 'macos_hooks',
             'macos_image', 'macos_root', 'local_root', 'windows_boot', 'windows_ipsw', 'recover_signed_root',

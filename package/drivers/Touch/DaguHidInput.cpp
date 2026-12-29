@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 // The dagu touch screen's owned HID device (Xiaomi Pad 5 Pro 12.4, SM8250-AC).
-// On macOS 27.3 the first contact drives an absolute mouse, with optional two-finger wheel input.
-// Only iPadOS uses the ten-finger report and SpringBoard edge handling below.
+// macOS 27.3 defaults to an absolute mouse. dagu-touch-direct=1 requests a separate ten-finger
+// digitizer tied to the portrait GOP. Only iPadOS uses SpringBoard edge handling below.
 // Started by DaguTouchProbe.cpp after `dagu-touch=1`; frames arrive from DaguTouchRuntime.cpp through
 // dagu_hid_touch_send(). Layout follows the reference touch stack (SM8250_UniXNU-tb371fc ShengHidInput/
 // NativeHidInput.cpp). The generated IOHIDDevice declaration follows the selected kernel ABI.
@@ -24,9 +24,13 @@
 #include "Hx83121.h"
 #include "DaguHidInput.h"
 #include "DaguHidReport.h"
+#include "DaguDigitizerDescriptor.h"
 #if defined(DAGU_MACOS27_HID)
+#include <IOKit/IODeviceTreeSupport.h>
+#include <libkern/c++/OSData.h>
 #include <pexpert/pexpert.h>
 #include "DaguMacPointer.h"
+#include "DaguMacScreen.h"
 #include "DaguMacButtons.h"
 #endif
 #include "DaguButtonsCore.h"
@@ -38,29 +42,10 @@ namespace {
 constexpr UINT32 kFingers = 1u;
 #else
 constexpr UINT32 kFingers = DAGU_TOUCH_HID_FINGERS;
-constexpr UINT32 kReportBytes = DAGU_TOUCH_HID_REPORT_BYTES;
-constexpr auto packReport = dagu_hid_touch_pack;
 #endif
 constexpr UINT32 kReportId = DAGU_TOUCH_HID_REPORT_ID;
 /* Report 2: the Consumer collection's four one-bit buttons (Menu, Power, Volume+, Volume-). */
 constexpr UINT32 kConsumerReportId = 2u;
-
-/* Report 3: a ten-finger Touch Screen collection. Each finger carries Tip Switch, Touch Valid, Contact
- * Identifier, X and Y; the report ends with Contact Count. Touch Valid (0x47) is the finger confidence:
- * IOHIDEventDriver turns a finger transducer whose value is 0 into a hand (palm), which multi-finger and
- * system edge gestures ignore, so every finger, down or lifting, sends 1. Coordinates arrive normalised to
- * 0..32767 by dagu_hid_touch_send(). */
-#define DAGU_FINGER_DESC \
-    0x09, 0x22, 0xa1, 0x02,                                                             \
-    0x09, 0x42, 0x15, 0x00, 0x25, 0x01, 0x75, 0x01, 0x95, 0x01, 0x81, 0x02,              \
-    0x09, 0x47, 0x81, 0x02,                                                             \
-    0x75, 0x06, 0x95, 0x01, 0x81, 0x03,                                                 \
-    0x09, 0x51, 0x75, 0x08, 0x95, 0x01, 0x15, 0x00, 0x26, 0xff, 0x00, 0x81, 0x02,       \
-    0x05, 0x01, 0x09, 0x30, 0x15, 0x00, 0x26, 0xff, 0x7f, 0x75, 0x10, 0x95, 0x01,       \
-        0x81, 0x02,                                                                     \
-    0x09, 0x31, 0x81, 0x02,                                                             \
-    0x05, 0x0d,                                                                         \
-    0xc0
 
 /* Combined descriptor (matching NativeHidInput.cpp on iPadOS 17.7.11-21H461):
  *   1. Keyboard (0x01/0x06, Report 1) + Consumer (Report 2) FIRST — required so the in-kernel
@@ -95,21 +80,10 @@ const UINT8 kTouchDescriptor[] = {
     0x85, 0x04, 0x09, 0x38, 0x15, 0x81, 0x25, 0x7f, 0x35, 0x00, 0x45, 0x00,
     0x75, 0x08, 0x95, 0x01, 0x81, 0x06, 0xc0, 0xc0
 #else
-    /* Digitizer / Touch Screen collection (Report ID 3, 10 fingers) */
-    0x05, 0x0d, 0x09, 0x04, 0xa1, 0x01, 0x85, 0x03,
-    DAGU_FINGER_DESC, DAGU_FINGER_DESC, DAGU_FINGER_DESC, DAGU_FINGER_DESC, DAGU_FINGER_DESC,
-    DAGU_FINGER_DESC, DAGU_FINGER_DESC, DAGU_FINGER_DESC, DAGU_FINGER_DESC, DAGU_FINGER_DESC,
-    0x09, 0x54, 0x75, 0x08, 0x95, 0x01, 0x15, 0x00, 0x26, 0xff, 0x00, 0x81, 0x02, // Contact Count
-    0xc0
+    DAGU_SCREEN_COLLECTION
 #endif
 };
 
-/* Last COMMITTED report state (zero init: id 0 = no finger). A failed submit leaves it untouched so the next
- * frame regenerates the same tip-ups instead of silently losing them. Slots are indexed by report slot; the
- * contact identifiers themselves (1..10) only travel as byte values, and 0 is reserved for empty slots. */
-#if !defined(DAGU_MACOS27_HID)
-DaguHidTouchState gTouchState;
-#endif
 volatile UINT32 gReports;
 volatile UINT32 gReportErrors;
 volatile UINT32 gTipUps;
@@ -262,11 +236,129 @@ class DaguHidInput : public IOHIDDevice {
 
 private:
     IOWorkLoop *inputLoop = nullptr;
+    DaguHidTouchState touchState = {};
 #if defined(DAGU_MACOS27_HID)
     DaguMacPointerState pointer = {};
     // Apple's 26C5035r absolute mouse maps Y=0 to the bottom on pipa. Verify on dagu.
     bool flipY = true;
     bool twoFingerScroll = false;
+    // The main device owns the route. Only the optional screen installs the two notifiers.
+    DaguMacContactRoute route = {};
+    DaguHidInput *screen = nullptr;
+    bool isScreen = false;
+    bool stopped = false;
+    CHAR8 displayUUID[37] = {};
+    IONotifier *onPublish = nullptr;
+    IONotifier *onTerminate = nullptr;
+    UINT64 boundService = 0;   // accessed by notification callbacks and the SPI thread
+    UINT64 lastService = 0;    // screen work loop only
+
+    static bool screenTerminated(VOID *target, VOID *, IOService *service, IONotifier *)
+    {
+        DaguHidInput *self = static_cast<DaguHidInput *>(target);
+        UINT64 expected = service->getRegistryEntryID();
+        __atomic_compare_exchange_n(&self->boundService, &expected, 0ULL, false,
+                                    __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE);
+        return true;
+    }
+
+    static bool screenPublished(VOID *target, VOID *, IOService *service, IONotifier *notifier)
+    {
+        DaguHidInput *self = static_cast<DaguHidInput *>(target);
+        if (!dagu_screen_owns<IOService>(self, service) || service->isInactive()) return true;
+        const UINT64 entry = service->getRegistryEntryID();
+        if (entry && service->setProperty("Built-In", true) &&
+            service->setProperty("DisplayIntegrated", true) &&
+            service->setProperty("displayUUID", self->displayUUID)) {
+            __atomic_store_n(&self->boundService, entry, __ATOMIC_RELEASE);
+            if (service->isInactive()) return screenTerminated(target, nullptr, service, notifier);
+            LOG_INFO(TAG_TOUCH, TOUCH_HID, "touch event service bound to internal display\n");
+        }
+        return true;
+    }
+
+    VOID removeScreenNotifications()
+    {
+        if (onPublish) { onPublish->remove(); onPublish = nullptr; }
+        if (onTerminate) { onTerminate->remove(); onTerminate = nullptr; }
+        __atomic_store_n(&boundService, 0ULL, __ATOMIC_RELEASE);
+    }
+
+    bool prepareScreen()
+    {
+        PE_Video video = {};
+        if (PE_current_console(&video) ||
+            !dagu_screen_mode(video.v_width, video.v_height, video.v_depth, video.v_rotate,
+                              video.v_rowBytes, video.v_baseAddr, video.v_offset, video.v_length)) return false;
+        UINT64 seed = 0;
+        if (IORegistryEntry *chosen = IORegistryEntry::fromPath("/chosen", gIODTPlane)) {
+            OSObject *value = chosen->copyProperty("unique-chip-id");
+            OSData *data = OSDynamicCast(OSData, value);
+            if (data && data->getLength() >= sizeof(seed))
+                memcpy(&seed, data->getBytesNoCopy(), sizeof(seed));
+            OSSafeReleaseNULL(value);
+            chosen->release();
+        }
+        dagu_screen_uuid(seed, displayUUID);
+        if (!setProperty("DisplayIntegrated", true) || !setProperty("DigitizerCollectionDispatch", true) ||
+            !setProperty("displayUUID", displayUUID)) return false;
+        // IOHIDDevice::start may publish synchronously. Install before start so
+        // the initial WindowServer match can see displayUUID on the event service.
+        OSDictionary *match = serviceMatching("IOHIDEventService");
+        if (!match) return false;
+        onTerminate = addMatchingNotification(gIOTerminatedNotification, match,
+                                             &DaguHidInput::screenTerminated, this);
+        if (onTerminate)
+            onPublish = addMatchingNotification(gIOPublishNotification, match,
+                                               &DaguHidInput::screenPublished, this, nullptr, 10000);
+        match->release();
+        if (onPublish) return true;
+        removeScreenNotifications();
+        return false;
+    }
+
+    static IOReturn screenAction(OSObject *owner, VOID *arg0, VOID *arg1, VOID *arg2, VOID *)
+    {
+        DaguHidInput *self = OSDynamicCast(DaguHidInput, owner);
+        DaguHidInput *main = static_cast<DaguHidInput *>(arg2);
+        if (!self || !self->isScreen || !arg0 || !arg1 || !main || main->screen != self)
+            return kIOReturnBadArgument;
+        const HxTouchFrame *frame = static_cast<const HxTouchFrame *>(arg0);
+        // A stop may race the wait for the screen work loop. Still permit the last lift.
+        if (frame->count && !main->readyForReports()) return kIOReturnNotReady;
+        const UINT64 service = *static_cast<const UINT64 *>(arg1);
+        if (service != __atomic_load_n(&self->boundService, __ATOMIC_ACQUIRE))
+            return kIOReturnNotReady;
+        if (self->lastService != service) {
+            self->lastService = service;
+            self->touchState = {};
+        }
+        return (IOReturn)self->digitizerSendLocked(frame);
+    }
+
+    INT32 sendMac(const HxTouchFrame &frame, bool reset)
+    {
+        // The digitizer and the pointer are siblings. Losing the main service
+        // must not let an attached sibling accept a new touch. A live sibling
+        // may still need to finish an earlier contact with a single lift.
+        if (!readyForReports()) {
+            if (!reset && (frame.count || !dagu_screen_valid(frame))) return kIOReturnNotReady;
+            if (!screen || !route.service) {
+                route = {};
+                return kIOReturnSuccess;
+            }
+            reset = true;
+        }
+        if (!screen) return reset ? releaseAll() : touchSend(&frame);
+        const UINT64 current = __atomic_load_n(&screen->boundService, __ATOMIC_ACQUIRE);
+        return route.dispatch(frame, reset, current, [&](UINT64 target, bool cancel) -> INT32 {
+            if (!target) return cancel ? releaseAll() : touchSend(&frame);
+            HxTouchFrame empty = {};
+            HxTouchFrame *sample = cancel ? &empty : const_cast<HxTouchFrame *>(&frame);
+            return (INT32)screen->inputLoop->runAction(&DaguHidInput::screenAction,
+                                                       screen, sample, &target, this);
+        });
+    }
 #else
     bool eventDriverSeen = false;
 #endif
@@ -323,17 +415,23 @@ private:
 #else
     INT32 touchSendLocked(const HxTouchFrame *frame)
     {
+        return digitizerSendLocked(frame);
+    }
+#endif
+
+    INT32 digitizerSendLocked(const HxTouchFrame *frame)
+    {
         if (frame == nullptr) return kIOReturnBadArgument;
         /* Reports written before the event driver matched never reach backboardd; skip them instead of
          * queueing a stale finger set behind the driver. */
         if (!readyForReports()) return kIOReturnNotReady;
 
-        UINT8 report[kReportBytes] = {0};
+        UINT8 report[DAGU_TOUCH_HID_REPORT_BYTES] = {0};
         DaguHidTouchState next;
         UINT32 tipUps = 0;
-        const UINT32 slot = packReport(&gTouchState, frame, report, sizeof report, &next, &tipUps);
+        const UINT32 slot = dagu_hid_touch_pack(&touchState, frame, report, sizeof report, &next, &tipUps);
         if (slot == 0u) {                       // nothing to say and nothing to lift
-            gTouchState = next;
+            touchState = next;
             return kIOReturnSuccess;
         }
         IOBufferMemoryDescriptor *buffer =
@@ -341,7 +439,7 @@ private:
         const IOReturn result = buffer ? submitReport(buffer) : kIOReturnNoMemory;
         OSSafeReleaseNULL(buffer);
         if (result == kIOReturnSuccess) {
-            gTouchState = next;
+            touchState = next;
             gTipUps = gTipUps + tipUps;
             gReports = gReports + 1u;
         } else {
@@ -349,7 +447,6 @@ private:
         }
         return (INT32)result;
     }
-#endif
 
     /* Runs on inputLoop's gate. Lift every finger the event driver last saw down with one explicit all-up
      * report (each at its last reported position), then clear the committed state. A failure keeps the state
@@ -422,7 +519,7 @@ private:
 #if defined(DAGU_MACOS27_HID)
         // macOS can match a DriverKit consumer, with no IOHIDEventDriver child.
         // gDevice is published only after IOHIDDevice::start has succeeded.
-        return inputLoop != nullptr && !isInactive();
+        return inputLoop != nullptr && !__atomic_load_n(&stopped, __ATOMIC_ACQUIRE) && !isInactive();
 #else
         if (!eventDriverSeen) {
             if (IORegistryEntry *driver = dagu_hid_find_event_driver(this, 4u)) {
@@ -439,6 +536,7 @@ private:
     friend UINT32 dagu_hid_touch_report_errors(void);
     friend INT32 dagu_hid_button_send(UINT32 mask);
     friend BOOL dagu_hid_ready(void);
+    friend BOOL dagu_hid_input_start(IOService *provider);
     friend IOService *dagu_hid_device(void);
 
 public:
@@ -454,12 +552,22 @@ public:
 
     OSString *newProductString() const override
     {
+#if defined(DAGU_MACOS27_HID)
+        if (isScreen) return OSString::withCString("dagu HX83121A direct touch");
+#endif
         return OSString::withCString("dagu touch screen");
     }
 
     IOReturn newReportDescriptor(IOMemoryDescriptor **out) const override
     {
         if (out == nullptr) return kIOReturnBadArgument;
+#if defined(DAGU_MACOS27_HID)
+        if (isScreen) {
+            *out = IOBufferMemoryDescriptor::withBytes(kDaguScreenDescriptor, sizeof kDaguScreenDescriptor,
+                                                       kIODirectionNone);
+            return *out ? kIOReturnSuccess : kIOReturnNoMemory;
+        }
+#endif
         *out = IOBufferMemoryDescriptor::withBytes(kTouchDescriptor, sizeof kTouchDescriptor,
                                                    kIODirectionNone);
         return *out ? kIOReturnSuccess : kIOReturnNoMemory;
@@ -472,13 +580,17 @@ public:
         /* Ask for the generic HID event personality on this owned device (a matching property, not a client
          * entitlement), and mark it a built-in display-integrated digitizer. */
         if (!setProperty("HIDDefaultBehavior", true)) return false;
-        setProperty("Built-In", true);
+        if (!setProperty("Built-In", true)) return false;
 #if defined(DAGU_MACOS27_HID)
-        UINT32 arg = 0;
-        if (PE_parse_boot_argn("dagu-touch-flipy", &arg, sizeof arg)) flipY = arg != 0;
-        twoFingerScroll = PE_parse_boot_argn("dagu-touch-scroll", &arg, sizeof arg) && arg == 1;
-        LOG_INFO(TAG_TOUCH, TOUCH_HID, "absolute pointer flipY=%u two-finger wheel=%u\n",
-                 (UINT32)flipY, (UINT32)twoFingerScroll);
+        if (isScreen) {
+            if (!prepareScreen()) return false;
+        } else {
+            UINT32 arg = 0;
+            if (PE_parse_boot_argn("dagu-touch-flipy", &arg, sizeof arg)) flipY = arg != 0;
+            twoFingerScroll = PE_parse_boot_argn("dagu-touch-scroll", &arg, sizeof arg) && arg == 1;
+            LOG_INFO(TAG_TOUCH, TOUCH_HID, "absolute pointer flipY=%u two-finger wheel=%u\n",
+                     (UINT32)flipY, (UINT32)twoFingerScroll);
+        }
 #else
         setProperty("DisplayIntegrated", true);
         /* IOHIDEventDriver (setDigitizerProperties) reads DigitizerCollectionDispatch up the service plane and
@@ -489,20 +601,32 @@ public:
 #endif
         // 26C5035r IOHIDDevice::start registers us unless RegisterService is explicitly false.
         // Leave that property unset and avoid a duplicate registration/matching pass.
-        if (!IOHIDDevice::start(provider)) return false;
-        LOG_DEBUG(TAG_TOUCH, TOUCH_HID, "digitizer service started (report %u, %u fingers)\n", kReportId,
-                  kFingers);
+        if (!IOHIDDevice::start(provider)) {
+#if defined(DAGU_MACOS27_HID)
+            removeScreenNotifications();
+#endif
+            return false;
+        }
         return true;
     }
 
     VOID stop(IOService *provider) override
     {
+#if defined(DAGU_MACOS27_HID)
+        // The SPI owner holds both devices for the boot. Keep their loops alive until free().
+        __atomic_store_n(&stopped, true, __ATOMIC_RELEASE);
+        removeScreenNotifications();
+#else
         OSSafeReleaseNULL(inputLoop);
+#endif
         IOHIDDevice::stop(provider);
     }
 
     VOID free() override
     {
+#if defined(DAGU_MACOS27_HID)
+        removeScreenNotifications();
+#endif
         OSSafeReleaseNULL(inputLoop);
         IOHIDDevice::free();
     }
@@ -526,7 +650,11 @@ extern "C" INT32 dagu_hid_touch_send(const HxTouchFrame *frame)
 {
     DaguHidInput *device = publishedDevice();
     if (frame == nullptr || device == nullptr) return kIOReturnNotReady;
+#if defined(DAGU_MACOS27_HID)
+    return device->sendMac(*frame, false);
+#else
     return device->touchSend(frame);
+#endif
 }
 
 /* Lift every finger last reported down, regardless of whether a new frame arrived. Called by the runtime when
@@ -535,7 +663,11 @@ extern "C" INT32 dagu_hid_touch_release_all(void)
 {
     DaguHidInput *device = publishedDevice();
     if (device == nullptr) return kIOReturnNotReady;
+#if defined(DAGU_MACOS27_HID)
+    return device->sendMac({}, true);
+#else
     return device->releaseAll();
+#endif
 }
 
 extern "C" UINT32 dagu_hid_touch_report_errors(void)
@@ -565,11 +697,11 @@ extern "C" INT32 dagu_hid_button_send(UINT32 mask)
 
 extern "C" BOOL dagu_hid_input_start(IOService *provider)
 {
-    if (__atomic_exchange_n(&gStarted, true, __ATOMIC_ACQ_REL)) return publishedDevice() != nullptr;
     if (provider == nullptr) {
         LOG_ERROR(TAG_TOUCH, TOUCH_HID, "no provider; digitizer not created\n");
         return false;
     }
+    if (__atomic_exchange_n(&gStarted, true, __ATOMIC_ACQ_REL)) return publishedDevice() != nullptr;
 
     /* The digitizer is a child of the caller's provider, exactly where IOHIDEventDriver looks for a device it
      * can drive. */
@@ -584,6 +716,23 @@ extern "C" BOOL dagu_hid_input_start(IOService *provider)
         OSSafeReleaseNULL(device);
         return false;
     }
+#if defined(DAGU_MACOS27_HID)
+    UINT32 direct = 0;
+    if (PE_parse_boot_argn("dagu-touch-direct", &direct, sizeof direct) && direct == 1u) {
+        DaguHidInput *screen = OSTypeAlloc(DaguHidInput);
+        if (screen) screen->isScreen = true;
+        const bool joined = screen && screen->init() && screen->attach(provider);
+        if (joined && screen->start(provider)) {
+            device->screen = screen;
+            LOG_INFO(TAG_TOUCH, TOUCH_HID, "direct touch requested, %u contact slots\n",
+                     (UINT32)DAGU_TOUCH_HID_FINGERS);
+        } else {
+            if (joined) screen->detach(provider);
+            OSSafeReleaseNULL(screen);
+            LOG_WARN(TAG_TOUCH, TOUCH_HID, "direct screen unavailable, keeping pointer\n");
+        }
+    }
+#endif
     /* The device lives for the boot: it stays attached, so the probe's provider reference is not needed; the
      * class' own free() releases the work loop with it. */
     __atomic_store_n(&gDevice, device, __ATOMIC_RELEASE);

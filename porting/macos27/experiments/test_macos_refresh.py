@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: BSD-2-Clause-Patent
-"""Exercise dagu's patched 26C5035r refresh methods and RGhA conversion.
+"""Exercise dagu's patched 26C5035r refresh methods, RGhA and touch display identity.
 
 On Windows set ZIG to zig.exe or pass --zig. On other hosts use CXX.
 Uses host memory only. Neither device scanout nor frame rate is measured.
@@ -20,6 +20,56 @@ GOP = DEVICE.parent / 'UniXNU/drivers/GopFramebuffer'
 FIXTURE = r'''
 #include "NativeLegacyRequest.h"
 #include "NativeHalfCodes.h"
+#include "DaguMacScreen.h"
+#include <string.h>
+namespace panel {
+// Run the actual framebuffer UUID method against synthetic /chosen data,
+// including its short/absent-data behavior. No access to host identifiers.
+struct OSData {
+    UINT64 seed;
+    UINT32 size;
+    UINT32 getLength() const { return size; }
+    const VOID *getBytesNoCopy() const { return &seed; }
+};
+static OSData chip;
+static bool present;
+constexpr int gIODTPlane = 1;
+struct IORegistryEntry {
+    static IORegistryEntry *fromPath(const char *path, int plane) {
+        static IORegistryEntry chosen;
+        if (strcmp(path, "/chosen") || plane != gIODTPlane) __builtin_trap();
+        return present ? &chosen : nullptr;
+    }
+    OSData *getProperty(const char *name) {
+        if (strcmp(name, "unique-chip-id")) __builtin_trap();
+        return chip.size ? &chip : nullptr;
+    }
+    void release() {}
+};
+#define OSDynamicCast(type, x) static_cast<type *>(x)
+@CONTAINER@
+#undef OSDynamicCast
+static bool verify() {
+    UINT64 input = 1;
+    for (UINT32 i=0; i<4096; ++i) {
+        input = input * 6364136223846793005ULL + 1442695040888963407ULL;
+        present = i % 17 != 0;
+        chip = {input, i % 12};
+        UINT8 bytes[16];
+        containerID(bytes);
+        CHAR8 output[37];
+        dagu_screen_uuid(present && chip.size >= 8 ? input : 0, output);
+        const char *hex = "0123456789ABCDEF";
+        UINT32 cursor = 0;
+        for (UINT32 j=0; j<16; ++j) {
+            if ((j==4 || j==6 || j==8 || j==10) && output[cursor++] != '-') return false;
+            if (output[cursor++] != hex[bytes[j] >> 4] || output[cursor++] != hex[bytes[j] & 15]) return false;
+        }
+        if (output[cursor]) return false;
+    }
+    return true;
+}
+}
 using IOOptionBits = unsigned;
 static unsigned rate, locked, observed, calls, publishes, registrations;
 static bool configured, familyOK = true;
@@ -134,6 +184,7 @@ static int verify(unsigned encoding) {
 }
 }
 int main(int argc, char **) {
+    CHECK(panel::verify());
     if (int result = halfPixels::verify(argc > 1 ? 2 : 1)) return result;
     struct Mode { unsigned hz; bool present, publish; };
     const Mode cases[] = {{0,true,false},{59,true,false},{60,true,true},{61,true,true},
@@ -196,12 +247,17 @@ def verify(work, zig):
 
     probe = work / 'refresh.cpp'
     fixture = FIXTURE.replace('@RATE@', function('extern "C" __attribute__((weak)) unsigned native_legacy_refresh_hz('))
+    fixture = fixture.replace('@CONTAINER@', function('static void containerID(', '    '))
     fixture = fixture.replace('@REGISTER@', function('void registerService(IOOptionBits', '    '))
     fixture = fixture.replace('@ATTRIBUTES@', function('bool getRefreshAttributes(uint64_t', '    '))
     fixture = fixture.replace('@HALF_TABLE@', function('static uint8_t *halfTable()'))
     fixture = fixture.replace('@HALF_ROWS@', function('static bool convertHalfRows('))
     probe.write_text(fixture, encoding='utf-8')
     flags = ['-std=c++17', '-O2', '-Wall', '-Wextra', '-Werror', '-fno-exceptions', '-fno-rtti', '-I', GOP]
+    pkg = DEVICE / 'package'
+    for include in (pkg, pkg / 'core/Common', pkg / 'core/Common/mmio', pkg / 'soc/Qcom',
+                    pkg / 'soc/Qcom/geni', pkg / 'drivers/Touch'):
+        flags += ['-I', include]
     exe = work / 'refresh.exe'
     if os.name == 'nt':
         sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -223,6 +279,7 @@ def verify(work, zig):
         if result.returncode:
             raise SystemExit(f'display fixture failed at C++ line or exit status {result.returncode}')
     print('PASS: 36 timing cases, 18 registrations, null output and family failure')
+    print('PASS: 4096 synthetic touch identifiers agree with the patched framebuffer containerID')
     print('PASS: all 65536 half patterns per channel in both encodings, 40 padded layouts, bounds and OOM')
 
 

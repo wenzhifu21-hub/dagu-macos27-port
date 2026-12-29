@@ -1,0 +1,31 @@
+# dagu 的 macOS 27.3 触摸输入
+
+这是针对 22081281AC 的驱动实验。宿主模型能检查 HID 消息和错误恢复。启动核缺少上游原生 arm64e 所要求的指针认证，尚未在平板上验证 WindowServer、坐标、手势和延迟。
+
+| 内核参数 | 行为 |
+| --- | --- |
+| `dagu-touch=1` | 启用现有 HX83121A 驱动。macOS 默认把一个手指映射为绝对鼠标。 |
+| `dagu-touch-flipy=0` | 关闭鼠标输出的 Y 翻转。直接触控始终使用面板原始方向。 |
+| `dagu-touch-scroll=1` | 在鼠标模式下提供双指滚轮。 |
+| `dagu-touch-direct=1` | 请求独立的十指触摸屏。板级启动行默认不含此参数。 |
+
+键盘、音量键、电源键和鼠标保留在主 HID 设备。只有直触实例启动成功，且它下面的事件服务发布了屏幕标识，才把新的手势交给直触实例。中途匹配到新服务时，原鼠标手势仍在鼠标设备上结束。原直触服务退出后，新服务会等全部手指抬起再接收下一次手势。报告失败时保留上次成功状态，沿用 [SPI 线程的抬起重试](DaguTouchRelease.h)。
+
+## 与开源实现的对应关系
+
+- [pipa 移植](https://github.com/7HE-W0R1D/UniXNU-pipa-macos27/blob/de805df2780dd0924fc9b055582ff31e22623b6a/package/PipaMacHidInput.cpp#L255-L296) 记录了首次发布时的 `displayUUID` 匹配时机。dagu 在调用 `IOHIDDevice::start` 之前安装通知，沿服务提供者链最多查找六级，只匹配本实例。不会重复注册主服务或改写其他 HID 设备。
+- [GopFramebuffer](https://github.com/UniXNU/GopFramebuffer/blob/c24022f03d812b2d7637825fe3e91896d6bba100/NativeLegacyDisplay.cpp#L3860-L3926) 通过同一个容器标识生成 EDID 与 `IOMFBUUID`。触控不等待显示初始化，按同一规则在内存中得到字符串。缺少完整的 8 字节输入时双方都使用零。测试使用合成标识，驱动不打印标识。
+- [小米设备树](https://github.com/MiCode/kernel_devicetree/blob/67080b597df1100b7813bcfc9cf80aa9bc05766d/qcom/dagu-sm8250.dtsi#L236-L254) 和 [Himax 驱动](https://github.com/MiCode/Xiaomi_Kernel_OpenSource/blob/2f4aa27840d3b7bb61454de676f044fa0dd942c1/drivers/input/touchscreen/hxchipset/himax_common.c#L2569-L2591) 对应 1600 × 2560 竖屏和每像素 8 个单位。原移植在右边缘和下边缘多接受 7 个单位，超出面板的值会截到末端。报告坐标为 0 到 32767。
+- [共用描述符](DaguDigitizerDescriptor.h) 保留原 iPadOS 的第 3 号报告，十个手指各占六字节，另有报告号和接触数，共 62 字节。接触数包含本次抬起项。iPadOS 的边缘手势处理不参与 macOS 路径。
+
+## 复验
+
+Windows 上设置好 Zig 0.15.2、MSVC 和 Windows SDK 后，在设备仓根目录运行下列命令。最后一项需要同级的 UniXNU 及其 GopFramebuffer 子模块。
+
+```powershell
+python -B porting/macos27/run_windows_drivers.py
+python -B package/drivers/Touch/tests/test_hid_model.py
+python -B porting/macos27/experiments/test_macos_refresh.py
+```
+
+macOS 运行 `sh package/drivers/Touch/tests/run-host-tests.sh` 和上面最后一个 Python 脚本。宿主测试遍历 1,048,576 种触点集合变化。隔离进程用模拟的 IOKit 服务编译实际的 `DaguHidInput.cpp`，检查通知、注册、回退、抬起重试、按键和服务停止。屏幕测试将 4,096 组合成数据与应用本仓补丁后的实际显示函数比较。宿主替身无法确认系统驱动匹配或实际硬件响应。
