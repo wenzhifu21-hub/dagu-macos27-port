@@ -18,6 +18,16 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#if !defined(_WIN32)
+#include <errno.h>
+#include <spawn.h>
+#include <sys/wait.h>
+#if defined(__APPLE__)
+#include <crt_externs.h>
+#else
+extern char **environ;
+#endif
+#endif
 
 #include "VtParavirtWire.h"
 
@@ -77,9 +87,27 @@ static void TempPath(char *out, UINTN cap, const char *name) {
 }
 
 static void RunPlutil(const char *path) {
-    char command[512];
-    (void)snprintf(command, sizeof command, "plutil -lint '%s' >/dev/null 2>&1", path);
-    const int status = system(command);
+#if defined(_WIN32)
+    // The Windows runner reads all nine binary samples with plistlib after exit.
+    (void)printf("  wrote sample for plistlib %s\n", path);
+    return;
+#else
+    pid_t pid = 0;
+#if defined(__APPLE__)
+    char tool[] = "/usr/bin/plutil";
+    char **environment = *_NSGetEnviron();
+#else
+    char tool[] = "plutil";
+    char **environment = environ;
+#endif
+    char flag[] = "-lint", end[] = "--";
+    char *argv[] = {tool, flag, end, const_cast<char *>(path), nullptr};
+    int status = -1;
+    if (posix_spawnp(&pid, tool, nullptr, nullptr, argv, environment) == 0) {
+        pid_t result;
+        do { result = waitpid(pid, &status, 0); } while (result < 0 && errno == EINTR);
+        if (result != pid) status = -1;
+    }
     if (status == 0) {
         ++g_plutil_ok;
         (void)printf("  plutil -lint OK   %s\n", path);
@@ -87,6 +115,7 @@ static void RunPlutil(const char *path) {
         ++g_plutil_bad;
         (void)printf("  plutil -lint FAIL %s (status %d)\n", path, status);
     }
+#endif
 }
 
 /* 导出 plist 样本并做原生校验；仅当样本非空时执行。 */
@@ -1618,8 +1647,13 @@ static void TestEemtMessages() {
 
 /* ================================ main ================================= */
 int main() {
+#if defined(_WIN32)
+    // Relative filenames avoid CRT code-page conversion of the Unicode workdir.
+    const char *tmp = ".";
+#else
     const char *tmp = getenv("TMPDIR");
     if (!tmp || !tmp[0]) tmp = "/tmp";
+#endif
     (void)snprintf(g_tmp, sizeof g_tmp, "%s", tmp);
     while (strlen(g_tmp) > 1 && g_tmp[strlen(g_tmp) - 1] == '/') g_tmp[strlen(g_tmp) - 1] = 0;
 
@@ -1641,7 +1675,13 @@ int main() {
     (void)printf("\n-- checks: %u passed, %u failed\n", g_pass, g_fail);
     (void)printf("-- plutil: %u ok, %u failed, %u skipped\n", g_plutil_ok, g_plutil_bad,
                  g_plutil_skip);
+#if defined(__APPLE__)
+    CHECK(g_plutil_ok == 9 && g_plutil_skip == 0);
+#elif defined(_WIN32)
+    CHECK(g_plutil_skip == 0);
+#else
     if (g_plutil_ok == 0 && g_plutil_bad == 0) (void)printf("   (plutil unavailable?)\n");
+#endif
     if (g_fail || g_plutil_bad) {
         (void)printf("FAILED\n");
         return 1;

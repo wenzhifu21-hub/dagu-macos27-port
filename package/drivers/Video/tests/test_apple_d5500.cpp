@@ -789,10 +789,14 @@ void BitsZero(BitSink *s)
     s->bits = 0u;
 }
 
-void PutBits(BitSink *s, UINT32 value, UINT32 n)
+void PutBits(BitSink *s, UINT64 value, UINT32 n)
 {
+    if (n > 64u || s->bits > sizeof(s->buf) * 8u - n) {
+        Check("SPS fixture bit width or capacity", false);
+        return;
+    }
     for (UINT32 i = 0u; i < n; ++i) {
-        const UINT32 bit = (value >> (n - 1u - i)) & 1u;
+        const UINT32 bit = static_cast<UINT32>((value >> (n - 1u - i)) & 1u);
         const UINT32 byte = s->bits >> 3;
         const UINT32 shift = 7u - (s->bits & 7u);
         s->buf[byte] = static_cast<UINT8>(s->buf[byte] | (bit << shift));
@@ -806,12 +810,28 @@ void PutFlag(BitSink *s, UINT32 flag) { PutBits(s, (flag != 0u) ? 1u : 0u, 1u); 
 void PutUe(BitSink *s, UINT32 v)
 {
     UINT32 len = 0u;
-    const UINT32 x = v + 1u;
+    const UINT64 x = static_cast<UINT64>(v) + 1u;
     while ((x >> len) != 0u) {
         ++len;
     }
     PutBits(s, 0u, len - 1u);
     PutBits(s, x, len);
+}
+
+void TestWideSpsFields()
+{
+    BitSink sink = {};
+    // HEVC has a 44-bit constraint field. The synthetic SPS previously
+    // shifted a 32-bit zero by 43, which is undefined even for zero.
+    PutBits(&sink, 0xaabbccddeefULL, 44u);
+    PutBits(&sink, 0x5u, 4u);
+    const UINT8 expected[] = {0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xf5};
+    CheckU32("44-bit field length", sink.bits, 48u);
+    Check("44-bit field order", !std::memcmp(sink.buf, expected, sizeof expected));
+    BitsZero(&sink);
+    PutUe(&sink, 0xffffffffu);
+    CheckU32("full unsigned Exp-Golomb width", sink.bits, 65u);
+    CheckU32("33-bit code number", sink.buf[4], 0x80u);
 }
 
 UINT32 BitsFinish(BitSink *s)
@@ -3165,6 +3185,7 @@ void TestDestroyZeroFramesWithBitstreamSlot0x80()
 
 int main()
 {
+    TestWideSpsFields();
     TestAbiAndRingSize();
     TestStateMachine();
     TestStateErrorsForPool();

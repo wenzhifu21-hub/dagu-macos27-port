@@ -406,7 +406,7 @@ for src in tests/test_*.cpp; do
     fi
 
     TESTS_RUN=$((TESTS_RUN + 1))
-    if ! "$OUT/$base"; then
+    if ! TMPDIR="$OUT" "$OUT/$base"; then
         TESTS_FAILED=$((TESTS_FAILED + 1))
         printf 'run-host-tests: FAIL run %s\n' "$src" >&2
     fi

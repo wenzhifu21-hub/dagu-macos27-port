@@ -7,6 +7,7 @@ The macOS scripts remain authoritative for sanitizers, Mach-O and kernel builds.
 
 import os
 from pathlib import Path
+import plistlib
 import shutil
 import subprocess
 import tempfile
@@ -229,6 +230,53 @@ int fps(DaguDispFpsTracker *tracker, UINT64 now) {
     opts = ['-DDAGU_SENSORS_HOSTED', '-DDEBUGUTIL_HOSTED', '-include', 'cstdlib']
     debug = [compile_unit(COMMON / f'debug/{name}.cpp', 'c++17', includes, *opts)
              for name in ('DebugUtil', 'DebugConsole', 'DebugTrace')]
+    # Video host fixtures include the IO-free device/session sources directly.
+    # Link the common parser, HFI, power, SCM and memory helpers just once.
+    video = PKG / 'drivers/Video'
+    video_includes = [video / p for p in ('include', 'codec', 'codec/H264', 'codec/HEVC',
+                                          'hfi', 'core', 'services')]
+    video_includes += [PKG, COMMON, COMMON / 'mmio', QCOM, QCOM / 'smmu']
+    video_flags = ['-DDAGU_MMIO_HOST=1', '-fsanitize=undefined', '-fsanitize-trap=undefined',
+                   '-D_CRT_SECURE_NO_WARNINGS']
+
+    def video_unit(src):
+        return compile_unit(src, 'c11' if src.suffix == '.c' else 'c++17',
+                            video_includes, *video_flags)
+
+    video_objects = [video_unit(p) for p in [
+        *sorted((video / 'codec').glob('*.cpp')), *sorted((video / 'hfi').glob('*.cpp')),
+        QCOM / 'rpmh/DaguRpmh.cpp', QCOM / 'scm/QcomScm.cpp', QCOM / 'scm/QcomPas.cpp',
+        QCOM / 'scm/QcomMdt.c', COMMON / 'mmio/DaguMmio.cpp', QCOM / 'smmu/IoSmmuPgtable.cpp',
+        QCOM / 'smmu/QcomAppsSmmu.cpp']]
+    video_tests = sorted((video / 'tests').glob('test_*.cpp'))
+    if len(video_tests) < 12:
+        raise SystemExit('Video host tests missing')
+    for src in video_tests:
+        suite('video_' + src.stem, video_unit(src), *video_objects, '/STACK:16777216')
+
+    # These plists are created under the per-run temporary directory. Validate
+    # all expected names even when creation or native plutil is unavailable.
+    expected = {'full', 'tiny-string', 'tiny-bool', 'tiny-data', 'empty-array',
+                'encs.enc', 'decs.dec', 'epba.pba', 'efds.ext'}
+    samples = {f.name for f in out.glob('dagu-vtpv-*.bplist')}
+    if samples != {f'dagu-vtpv-{name}.bplist' for name in expected}:
+        raise SystemExit('Missing or unexpected VideoToolbox sample')
+    decoded = {}
+    for sample in sorted(samples):
+        data = (out / sample).read_bytes()
+        value = plistlib.loads(data, fmt=plistlib.FMT_BINARY)
+        if not data.startswith(b'bplist00') or value is None:
+            raise SystemExit('Invalid VideoToolbox plist ' + sample)
+        decoded[sample.removeprefix('dagu-vtpv-').removesuffix('.bplist')] = value
+    if (decoded['tiny-string'] != 'SampleDescriptionExtensionAtoms' or
+            decoded['tiny-bool'] is not True or decoded['tiny-data'] != b'B' * 20 or
+            decoded['empty-array'] != [] or decoded['decs.dec'] != [] or
+            len(decoded['encs.enc']) != 2 or decoded['full']['Str'] != 'hello bplist' or
+            decoded['full']['Real'] != 1.5 or decoded['full']['Nested']['flag'] is not False or
+            not all(isinstance(decoded[k], dict) and decoded[k] for k in ('epba.pba', 'efds.ext'))):
+        raise SystemExit('VideoToolbox sample contents changed')
+    print(f'PASS: {len(video_tests)} Video suites and {len(samples)} binary plist samples')
+
     perf = PKG / 'drivers/Performance'
     perf_flags = ['-DHW_MONITOR_HOST_TEST', '-DDEBUGUTIL_HOSTED', '-Wdeprecated-enum-compare-conditional']
     for area, name in (('governor', 'dvfs'), ('epss', 'epss'), ('thermal', 'thermal')):
@@ -257,7 +305,7 @@ int fps(DaguDispFpsTracker *tracker, UINT64 now) {
     print('PASS: Windows logic tests (HWMonitor and concurrency, Board and SysHook including both OS profiles, '
           'USB CDC, Power, Charging, Battery, RTC, Audio ABI and stream, Display, Backlight, macOS pointer and direct touch, '
           'Touch, Nanosic cover, CPU governor, EPSS, GPU DCVS, thermal and 12 Sensors suites). '
-          'UBSan traps on GENI, audio amp and cover tests. No IOKit runtime.')
+          'UBSan traps on Video, GENI, audio amp and cover tests. No IOKit runtime.')
 
 
 if __name__ == '__main__':
