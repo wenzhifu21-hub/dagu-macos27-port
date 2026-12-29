@@ -14,6 +14,7 @@ extern "C" VOID dagu_power_install_psci(VOID);
 
 #if !defined(DAGU_BOARD_INIT_HOST_TEST)
 #include "soc/Qcom/smmu/QcomAppsSmmu.h"
+#include "drivers/Power/battery/DaguBatteryHub.h"
 
 /* Optional / weak-imported Layer-0 and peripheral boot hooks.
  * Linking remains valid if any optional archive is omitted from CONFIG_XNU_EXTRA_LD_ARCHIVES:
@@ -27,7 +28,7 @@ extern "C" VOID dagu_usb_debug_probe(VOID) __attribute__((weak_import));
 extern "C" VOID dagu_touch_probe(VOID) __attribute__((weak_import));
 extern "C" VOID dagu_buttons_probe(VOID) __attribute__((weak_import));
 extern "C" VOID dagu_sensors_probe(VOID) __attribute__((weak_import));
-extern "C" VOID dagu_battery_probe(VOID) __attribute__((weak_import));
+extern "C" BOOL dagu_battery_probe(VOID) __attribute__((weak_import));
 extern "C" VOID dagu_audio_probe(VOID) __attribute__((weak_import));
 extern "C" VOID dagu_charging_init(VOID) __attribute__((weak_import));
 extern "C" VOID dagu_bt_probe_init(VOID) __attribute__((weak_import));
@@ -50,6 +51,13 @@ DaguBoardInitHooks gHostHooks;
 VOID daguAppsSmmuAdoptHook(VOID)
 {
     (void)dagu_qcom::QcomAppsSmmu::Adopt();
+}
+
+// Preserve the actual function type at the call site. An optional, absent
+// provider still installs a null slot in the VOID initialization manifest.
+VOID daguBatteryProbeHook(VOID)
+{
+    (VOID)dagu_battery_probe();
 }
 #endif
 
@@ -138,7 +146,7 @@ extern "C" VOID dagu_board_init_register_all(VOID)
     hooks.touch           = dagu_touch_probe;
     hooks.buttons         = dagu_buttons_probe;
     hooks.sensors         = dagu_sensors_probe;
-    hooks.battery         = dagu_battery_probe;
+    hooks.battery         = dagu_battery_probe != nullptr ? daguBatteryProbeHook : nullptr;
     hooks.audio           = dagu_audio_probe;
     hooks.charging        = dagu_charging_init;
     hooks.bluetooth       = dagu_bt_probe_init;
