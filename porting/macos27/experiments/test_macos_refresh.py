@@ -1,13 +1,14 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: BSD-2-Clause-Patent
-"""Run dagu's patched 26C5035r refresh methods against a small IOKit fixture.
+"""Exercise dagu's patched 26C5035r refresh methods and RGhA conversion.
 
 On Windows set ZIG to zig.exe or pass --zig. On other hosts use CXX.
-This exercises the property contract on the host, without driving a panel.
+Uses host memory only. Neither device scanout nor frame rate is measured.
 """
 import argparse
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -17,7 +18,8 @@ DEVICE = Path(__file__).resolve().parents[3]
 GOP = DEVICE.parent / 'UniXNU/drivers/GopFramebuffer'
 
 FIXTURE = r'''
-using uint64_t = unsigned long long;
+#include "NativeLegacyRequest.h"
+#include "NativeHalfCodes.h"
 using IOOptionBits = unsigned;
 static unsigned rate, locked, observed, calls, publishes, registrations;
 static bool configured, familyOK = true;
@@ -65,7 +67,74 @@ static bool native_legacy_set_refresh_properties(void *display) {
     return static_cast<Display *>(display)->getRefreshAttributes(properties, false);
 }
 #define CHECK(expr) do { if (!(expr)) return __LINE__; } while (0)
-int main() {
+namespace halfPixels {
+static unsigned mode, allocations;
+static uint8_t storage[65536];
+static void *IOMalloc(unsigned length) {
+    if (length != sizeof(storage)) __builtin_trap();
+    return ++allocations == 1 ? nullptr : storage;
+}
+static void IOFree(void *, unsigned) { __builtin_trap(); }
+static void PE_parse_boot_argn(const char *name, unsigned *out, unsigned size) {
+    if (__builtin_strcmp(name, "fb-half") || size != sizeof(unsigned)) __builtin_trap();
+    *out = mode;
+}
+@HALF_TABLE@
+@HALF_ROWS@
+static int verify(unsigned encoding) {
+    mode = encoding;
+    alignas(8) uint8_t src[192] = {}, dst[128] = {}, ref[128] = {};
+    CHECK(!convertHalfRows(dst, 24, 8, src, 51, 17, 2, 3));  // allocation failure
+    CHECK(allocations == 1);
+    CHECK(!convertHalfRows(dst + 1, 24, 8, src, 51, 17, 2, 3));
+    CHECK(!convertHalfRows(dst, 27, 9, src, 51, 17, 2, 3));
+    CHECK(!convertHalfRows(dst, 23, 8, src, 51, 17, 2, 3));
+    CHECK(!convertHalfRows(dst, 24, 8, src, 50, 17, 2, 3));
+    CHECK(!convertHalfRows(dst, 24, 8, src, UINT64_MAX, UINT64_MAX, 2, 3));
+    CHECK(!convertHalfRows(dst, 24, 8, src, 51, 17, 0, 3));
+    CHECK(!__builtin_memcmp(dst, ref, sizeof(dst)));
+
+    // Independent reference: a positive-only LUT and the existing scaled blit at 1:1.
+    static uint8_t positive[32768];
+    const uint16_t *thresholds = mode == 2 ? native_half::kEncoded : native_half::kLinear;
+    for (unsigned bits=0, code=0; bits<=0x7c00; ++bits) {
+        while (code < 255 && thresholds[code] <= bits) ++code;
+        positive[bits] = uint8_t(code);
+    }
+    static uint64_t pixels[65536];
+    static uint32_t actual[65536], expected[65536];
+    for (unsigned i=0; i<65536; ++i) {
+        // Permute the entire half domain independently in each color channel.
+        pixels[i] = i | (uint64_t(uint16_t(13*i + 7)) << 16) |
+                    (uint64_t(uint16_t(23*i + 19)) << 32) | (uint64_t(65535-i) << 48);
+    }
+    const uint32_t full[4] = {0,0,256,256};
+    CHECK(convertHalfRows(actual, sizeof(actual), 1024, pixels, sizeof(pixels), 2048, 256, 256));
+    CHECK(native_legacy_blit_scaled_half(expected, sizeof(expected), 1024, 256, 256,
+           pixels, sizeof(pixels), 2048, full, full, positive, 0));
+    CHECK(!__builtin_memcmp(actual, expected, sizeof(actual)));
+
+    // Padded source rows, pair and scalar stores, odd tails and both guard regions.
+    for (unsigned i=0; i<sizeof(src); ++i) src[i] = uint8_t(i*13 + 7);
+    for (unsigned off=0; off<=4; off+=4) {
+        for (unsigned stride=24; stride<=28; stride+=4) {
+            for (unsigned width=1; width<=5; ++width) {
+                const uint32_t rect[4] = {0,0,width,3};
+                __builtin_memset(dst, 0xa5, sizeof(dst));
+                __builtin_memset(ref, 0xa5, sizeof(ref));
+                CHECK(convertHalfRows(dst + 8 + off, stride*3, stride, src + 1, 123, 41, width, 3));
+                CHECK(native_legacy_blit_scaled_half(ref + 8 + off, stride*3, stride, width, 3,
+                       src + 1, 123, 41, rect, rect, positive, 0));
+                CHECK(!__builtin_memcmp(dst, ref, sizeof(dst)));
+            }
+        }
+    }
+    CHECK(allocations == 2);
+    return 0;
+}
+}
+int main(int argc, char **) {
+    if (int result = halfPixels::verify(argc > 1 ? 2 : 1)) return result;
     struct Mode { unsigned hz; bool present, publish; };
     const Mode cases[] = {{0,true,false},{59,true,false},{60,true,true},{61,true,true},
                           {120,true,true},{240,true,true},{241,true,false},{~0u,true,false},
@@ -129,13 +198,18 @@ def verify(work, zig):
     fixture = FIXTURE.replace('@RATE@', function('extern "C" __attribute__((weak)) unsigned native_legacy_refresh_hz('))
     fixture = fixture.replace('@REGISTER@', function('void registerService(IOOptionBits', '    '))
     fixture = fixture.replace('@ATTRIBUTES@', function('bool getRefreshAttributes(uint64_t', '    '))
+    fixture = fixture.replace('@HALF_TABLE@', function('static uint8_t *halfTable()'))
+    fixture = fixture.replace('@HALF_ROWS@', function('static bool convertHalfRows('))
     probe.write_text(fixture, encoding='utf-8')
-    flags = ['-std=c++17', '-Wall', '-Wextra', '-Werror', '-fno-exceptions', '-fno-rtti']
+    flags = ['-std=c++17', '-O2', '-Wall', '-Wextra', '-Werror', '-fno-exceptions', '-fno-rtti', '-I', GOP]
     exe = work / 'refresh.exe'
     if os.name == 'nt':
         sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
         from run_windows_drivers import windows_sdk
-        _, libraries = windows_sdk()
+        includes, libraries = windows_sdk()
+        zig = Path(shutil.which(zig) or zig).resolve(strict=True)
+        for include in [zig.parent / 'lib/include', *includes]:
+            flags += ['-isystem', include]
         env = dict(os.environ, LIB=os.pathsep.join(map(str, libraries)))
         subprocess.run([zig, 'clang', '-target', 'x86_64-pc-windows-msvc', *flags, '-nostdinc',
                         '-c', probe, '-o', 'refresh.obj'], cwd=work, env=env, check=True)
@@ -144,10 +218,12 @@ def verify(work, zig):
                         'refresh.obj', '/OUT:' + str(exe)], cwd=work, env=env, check=True)
     else:
         subprocess.run([os.environ.get('CXX', 'c++'), *flags, probe, '-o', exe], cwd=work, check=True)
-    result = subprocess.run([exe], cwd=work)
-    if result.returncode:
-        raise SystemExit(f'refresh fixture failed at C++ line or exit status {result.returncode}')
+    for args in ([], ['encoded']):
+        result = subprocess.run([exe, *args], cwd=work)
+        if result.returncode:
+            raise SystemExit(f'display fixture failed at C++ line or exit status {result.returncode}')
     print('PASS: 36 timing cases, 18 registrations, null output and family failure')
+    print('PASS: all 65536 half patterns per channel in both encodings, 40 padded layouts, bounds and OOM')
 
 
 if __name__ == '__main__':
