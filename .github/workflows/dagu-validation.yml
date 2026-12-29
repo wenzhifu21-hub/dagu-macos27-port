@@ -10,6 +10,8 @@ on:
       - 'scripts/dagu/*ath11k*'
       - 'porting/macos27/test_ath11k_sources.py'
       - 'porting/macos27/test_audio_abi.py'
+      - 'patches/dagu-display-macos27-optional.patch'
+      - 'porting/macos27/experiments/test_macos_refresh.py'
 permissions:
   contents: read
 
@@ -52,6 +54,7 @@ jobs:
           export CXX="$(xcrun -f clang++)"
           xcrun clang --version
           uname -m
+          python3 porting/macos27/experiments/test_macos_refresh.py
           bash scripts/check-device.sh
 
       - name: Test audio rings and sign the offline arm64e HAL

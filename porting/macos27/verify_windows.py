@@ -39,6 +39,7 @@ def main():
         [HERE + 'test_trust.py'],
         [HERE + 'test_dualboot.py'],
         [HERE + 'test_gpu_abi.py', '--unixnu', '../UniXNU'],
+        [HERE + 'experiments/test_macos_refresh.py'],
         *[[HERE + 'test_' + name + '.py'] for name in (
             'modules', 'providers', 'ath11k_sources', 'wifi_build', 'macos_hooks',
             'macos_image', 'macos_root', 'local_root', 'windows_boot', 'windows_ipsw', 'recover_signed_root',

@@ -365,6 +365,38 @@
          }
          native_legacy_pm_observed(4,status,ordinal);return status;
      }
+@@ -2656,10 +2647,10 @@
+     void registerService(IOOptionBits options=0) override {
+         unsigned enabled=1;PE_parse_boot_argn("offline-legacy-register",&enabled,sizeof(enabled));
+         if(enabled!=1)native_legacy_backend_guard(84,this,__builtin_return_address(0));
+-        // Nothing in the family publishes IOMFBDisplayRefresh (its platform subclass does), and without it the render server keeps its own
+-        // 1/60 s heartbeat (int-210: refresh=0). Publish it before any client can find the display, only when vsync asks for more.
++        // dagu uses a fixed 60 Hz GOP mode. Publish IOMFBDisplayRefresh before clients
++        // match so they also see the fixed maximum interval at the family default rate.
+         unsigned hz=native_legacy_refresh_hz();
+-        if(primary && hz>60 && hz<=240)native_legacy_set_refresh_properties(this);
++        if(primary && hz>=60 && hz<=240)native_legacy_set_refresh_properties(this);
+         {
+             unsigned blCtrl=1;PE_parse_boot_argn("backlight-control",&blCtrl,sizeof(blCtrl));
+             if(blCtrl!=0)setProperty("NativeSandboxGrantProcess","backboardd,WindowServer,corebrightnessd");
+@@ -2677,12 +2668,12 @@
+-    // The render server paces its display timer by the minimum refresh interval in IOMFBDisplayRefresh (int-209: no vsync client ever
+-    // registered, frames came every 16.7 ms), and the generic slot 301 fixes it at 1/60 s. With vsync=<Hz> it reports the panel's
+-    // own rate instead; the maximum interval and the step keep the original values. Words in 32.32 seconds, then their mach times.
++    // 26C5035r slot 423 writes the output buffer unconditionally. Validate it before
++    // calling the family, then update the requested rate and keep the original step.
++    // Each pair contains a 32.32 interval in seconds followed by its Mach time.
+     // The original maximum interval is 1/24 s (int-240), which offers the render server a 24 to vsync Hz range. The panel has no
+     // variable refresh, so vsync-fixed=1 reports the maximum interval equal to the minimum: one fixed rate.
+     bool getRefreshAttributes(uint64_t *words,bool fixed) override {
+-        if(!IOMobileFramebufferLegacy::getRefreshAttributes(words,fixed) || !words)return false;
++        if(!words || !IOMobileFramebufferLegacy::getRefreshAttributes(words,fixed))return false;
+         unsigned hz=native_legacy_refresh_hz();
+-        if(hz<=60 || hz>240)return true;
++        if(hz<60 || hz>240)return true;
+         unsigned locked=1;PE_parse_boot_argn("vsync-fixed",&locked,sizeof(locked));
+         const uint64_t interval=(1ull<<32)/hz;
+         uint64_t machTime=0;nanoseconds_to_absolutetime(interval*1000000000ull>>32,&machTime);
 @@ -2758,12 +2749,12 @@
                  stat(8);note(8,-1,request);
                  native_legacy_transfer_observed(kIOReturnSuccess,request,blankLength);
