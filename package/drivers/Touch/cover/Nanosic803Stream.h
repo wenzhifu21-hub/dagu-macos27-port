@@ -8,6 +8,7 @@
 #include "Nanosic803Hid.h"
 
 class N803Stream {
+    friend class N803InputBus;
     struct Endpoint {
         UINT64 service;
         UINT32 channels;
@@ -22,7 +23,13 @@ class N803Stream {
     N803Held held = {};
     UINT64 epoch = 1, padAt = 0, failedAt[4] = {};
     UINT32 armed = 0, retry = 0;
-    bool asleep = false, busy = false;
+    bool asleep = false, busy = false, reading = false;
+
+    bool accepts(UINT64 captured) const
+    {
+        return !busy && !reading && !asleep && (keyboard.channels | pointer.channels) &&
+               captured == epoch;
+    }
 
     static UINT32 channelFor(UINT8 id)
     {
@@ -198,7 +205,7 @@ public:
     bool receive(UINT64 captured, UINT64 ms, const UINT8 *bytes, UINTN length, BOOL complete, Send &&send)
     {
         const UINT32 channels = keyboard.channels | pointer.channels;
-        if (busy || asleep || !channels || captured != epoch) return false;
+        if (!accepts(captured)) return false;
         Busy guard(busy);
         N803Batch batch;
         const auto rc = n803_decode(bytes, length, complete, channels, &batch);

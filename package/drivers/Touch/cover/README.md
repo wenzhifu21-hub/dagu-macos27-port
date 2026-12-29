@@ -1,6 +1,6 @@
-# dagu Nanosic 803 键盘与触控板的宿主模型
+# dagu Nanosic 803 键盘与触控板输入
 
-该目录只提供纯输入解析、通用 HID 编码和同步状态机。它不启动服务、不接触设备或总线，也不读写固件、处理配对或记录输入。所有测试数据由本目录源码合成。模块初始关闭，未验证实体键盘、macOS 事件路由或手势。请勿据此把键盘或触控板列为真机已支持。
+该目录提供普通输入的单次 I²C 读取、解析、通用 HID 编码和同步状态机。模块默认关闭，不创建服务、线程或定时器，不配置硬件，不记录输入。宿主测试只连接软件寄存器模型，所有输入均由测试源码合成。实体键盘、macOS 事件路由和触控板手势尚未验证。
 
 ## 证据与适用边界
 
@@ -32,6 +32,27 @@
 
 两个端点使用不同且非零的 64 位接收服务编号。未绑定任一端时不会交付事件。调用方提供同步回调 `INT32 send(N803Port port, UINT64 service, const UINT8 *bytes, UINT32 length)`。回调必须在实际提交时核对端点与当前服务，成功返回零。字节只在回调期间有效，不得保留，也不能从回调重入状态机。
 
+### 一次普通输入读取
+
+[小米 dagu 驱动的地址](https://github.com/MiCode/Xiaomi_Kernel_OpenSource/blob/2f4aa27840d3b7bb61454de676f044fa0dd942c1/drivers/input/keyboard/nanosic_driver/nano_i2c.c#L31)和[两段式读取](https://github.com/MiCode/Xiaomi_Kernel_OpenSource/blob/2f4aa27840d3b7bb61454de676f044fa0dd942c1/drivers/input/keyboard/nanosic_driver/nano_i2c.c#L157-L201)对应同一个 7 位地址 `0x4C`。在一次上锁的 GENI 事务内先发单字节 `0x4C`，保持总线并以重复起始读回 68 字节。[Nanosic803Bus.h](Nanosic803Bus.h) 只提供这一种固定读取，调用者不能指定地址、命令或长度。它不处理配对、身份、认证、维护、控制和电源管理。
+
+调用方须持有已经初始化且在本次同步读取期间持续有效的 `QcomGeniI2cBus`。由同一串行上下文管理绑定、读取和挂起。只在上层独立确认配件已连接且允许普通输入时安排读取。记录排队时的代次，并在执行前核对当前许可。不要在中断上下文或持有该总线锁时调用。
+
+```cpp
+// queuedGeneration came from stream.generation() when the work was queued.
+N803InputPermit permit{queuedGeneration, connected, ordinaryInputAllowed};
+N803ReadResult result = N803InputBus::read(bus, stream, permit, nowMs, send);
+```
+
+| 结果 | 调用者应如何处理 |
+| --- | --- |
+| `Skipped` | 没有访问总线。默认无许可、未连接、休眠、无绑定、重入或旧代次均跳过。连接或许可撤销时，由上层执行下文的挂起与解绑流程，不能只停止读取。 |
+| `TransportError` | 总线不可用或读取失败。已按当前代次清理已有按下状态，继续服务待重试的释放。 |
+| `Rejected` | 完成时代次或许可已变、整包校验不通过或投递失败。过期结果不碰新绑定。不得重放报文。 |
+| `Accepted` | 完整传输已处理，允许没有新事件。 |
+
+读取结束后再次核对代次与许可，再把完整报文交给状态机。原始字节只在本次调用的栈上存在，返回时清零。总线是否收到足够字节由 [GENI I²C 状态机](../../../soc/Qcom/geni/QcomGeniI2c.c) 在锁内按 FIFO 字数和末字有效字节数判断。适配器只使用 [同步事务](../../../soc/Qcom/geni/QcomGeniI2cBus.cpp) 返回码，避免在解锁后误用下一笔事务的计数。
+
 ### 生命周期与失败恢复
 
 1. 调用 `bind(port, service, channels)`。相同绑定可重复确认。已有绑定不能被另一编号覆盖。每个通道都要先收到自己的明确中性报告才能接收按下。首次连接或唤醒时已按住的键会被忽略，直到松开后再次按下。如果配件从不发送初始中性帧，首次实际按下也可能被忽略。
@@ -48,4 +69,6 @@
 sh package/drivers/Touch/cover/run-host-tests.sh
 ```
 
-脚本在临时目录构建 [C11 解析测试](test_nanosic803.c) 与 [C++17 状态机测试](cover_stream_test.cpp)，并分别检查 freestanding 语法。Windows 的对应编译单元相同，包含目录至少提供 `package/core/Common` 中的 `types.h`。C++ 编译不需要 RTTI 或异常。测试包括全部 16 位坐标、滚轮及消费键范围，所有可达截断位置，1,764 对三触点以内的集合变换，60 毫秒与 300 计数边界，半途失败、断开、挂起、重绑和中性重试。这里只验证宿主模型，不声称支持实体触控板手势。
+脚本在临时目录构建 [C11 解析测试](test_nanosic803.c)、[C++17 状态机测试](cover_stream_test.cpp) 与 [GENI 总线测试](cover_bus_test.cpp)，并分别检查 freestanding 语法。前两组测试包括全部 16 位坐标、滚轮及消费键范围，所有可达截断位置，1,764 对三触点以内的集合变换，60 毫秒与 300 计数边界，半途失败、断开、挂起、重绑和中性重试。
+
+总线测试链接实际的 `QcomGeniSe.c`、`QcomGeniI2c.c` 和 `QcomGeniI2cBus.cpp`，仅用模拟寄存器替代外设。在每批 1–16 个 FIFO 字下逐个验证 0–67 字节的短包。另测完整包、末字有效位异常、超长、负应答、取消、超时中止、读取中换绑、交付重入和中性重试。Windows 使用同样的 C11 和 C++17 编译单元，包含目录为 `package/core/Common`、`package/core/Common/mmio` 和 `package/soc/Qcom`，C++ 不需要 RTTI 或异常。

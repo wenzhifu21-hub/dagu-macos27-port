@@ -204,6 +204,8 @@ int fps(DaguDispFpsTracker *tracker, UINT64 now) {
                                  ('cover_hid', 'cover_stream_test.cpp', 'c++17')):
         suite(test, compile_unit(TOUCH / 'cover' / file, language, touch_includes,
                                  '-fsanitize=undefined', '-fsanitize-trap=undefined'))
+    suite('cover_bus', *i2c, compile_unit(TOUCH / 'cover/cover_bus_test.cpp', 'c++17',
+                                        touch_includes, *traps))
     suite('mac_pointer', compile_unit(TOUCH / 'tests/mac_pointer_test.cpp', 'c++17', touch_includes))
     suite('mac_screen', compile_unit(TOUCH / 'tests/mac_screen_test.cpp', 'c++17', touch_includes))
     suite('pen_v2', compile_unit(TOUCH / 'tests/test_hx_pen.c', 'c11', touch_includes))
