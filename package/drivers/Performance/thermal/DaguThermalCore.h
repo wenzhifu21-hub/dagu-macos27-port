@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
-// Unified whole-machine thermal-control core for dagu (Xiaomi Pad 6 Pro, SM8250-AC).
+// Unified whole-machine thermal-control core for dagu (Xiaomi Pad 5 Pro 12.4, SM8250-AC).
 //
 // The vendor's user-space thermal engine (refs/dagu/android-perf-dump/sysfs/
 // thermal-normal-decrypt.txt) does three things on a 2 s cadence:
@@ -54,9 +54,10 @@
 //     1766 / 1978 / 670 MHz (the same numbers as the conservative boot mode) with
 //     caps->tsensFallback = TRUE. Conservative caps are still min()'d with any valid TSENS
 //     hard ceiling.
-//   - The TSENS hard-ceiling state latches: a failed TSENS read keeps the last ceiling rather
-//     than releasing it. The vskin ladder is reset to its base rung while vskin is untrusted,
-//     so recovery can never inherit a stale low-throttle rung.
+//   - A battery reading on its own can tighten the conservative ceiling. It cannot
+//     establish that the rest of the board is cool. Loss of the sources of an
+//     active skin limit holds that limit until the sources return. TSENS latches
+//     independently, so a cold pack never clears a hot die.
 //   - caps->goldCapMhz / primeCapMhz / gpuCapMhz are the authoritative ceilings; the Level
 //     fields are the effective ladder index (0 = default ceiling, N = the highest rung whose
 //     ceiling is still >= the published MHz) for telemetry.
@@ -151,6 +152,7 @@ typedef struct DaguThermalState {
     UINT8 tsensCpuLevel;
     UINT8 tsensGpuLevel;
     BOOL strictStock;
+    UINT32 hotMask;   // contributing sensors required before easing a skin limit
 } DaguThermalState;
 
 // ---------------------------------------------------------------------------------------------
@@ -245,6 +247,7 @@ static inline VOID dagu_thermal_state_init(DaguThermalState *state, BOOL strictS
     state->tsensCpuLevel = 0u;
     state->tsensGpuLevel = 0u;
     state->strictStock = strictStock;
+    state->hotMask = 0u;
 }
 
 // Weighted skin temperature. Returns TRUE when the valid weight sum is >= 500 (the vskin is
@@ -359,34 +362,41 @@ static inline BOOL dagu_thermal_step(DaguThermalState *state, const DaguThermalI
             kDaguThermalTsensGpuTrig, kDaguThermalTsensGpuClr);
     }
 
-    UINT32 goldBase = 0u;
-    UINT32 primeBase = 0u;
-    UINT32 gpuBase = 0u;
+    const UINT32 have = in->haveMask & DAGU_THERMAL_HAVE_ALL;
+    const BOOL lostHotInput = (state->hotMask & ~have) != 0u;
+    const BOOL fallback = !vskinValid || have == DAGU_THERMAL_HAVE_BATT || lostHotInput;
     if (vskinValid) {
-        state->goldLevel = (UINT8)dagu_thermal_ladder_step(
+        const UINT8 gold = (UINT8)dagu_thermal_ladder_step(
             state->goldLevel, DAGU_THERMAL_STEP_MAX, vskinMc,
             kDaguThermalGoldTrig, kDaguThermalGoldClr);
-        state->primeLevel = (UINT8)dagu_thermal_ladder_step(
+        const UINT8 prime = (UINT8)dagu_thermal_ladder_step(
             state->primeLevel, DAGU_THERMAL_STEP_MAX, vskinMc,
             kDaguThermalPrimeTrig, kDaguThermalPrimeClr);
         const INT32 *gpuTrig = (state->strictStock != false) ? kDaguThermalGpuStockTrig
                                                              : kDaguThermalGpuTrig;
         const INT32 *gpuClr = (state->strictStock != false) ? kDaguThermalGpuStockClr
                                                             : kDaguThermalGpuClr;
-        state->gpuLevel = (UINT8)dagu_thermal_ladder_step(
+        const UINT8 gpu = (UINT8)dagu_thermal_ladder_step(
             state->gpuLevel, DAGU_THERMAL_GPU_STEP_MAX, vskinMc, gpuTrig, gpuClr);
-        goldBase = kDaguThermalGoldCaps[state->goldLevel];
-        primeBase = kDaguThermalPrimeCaps[state->primeLevel];
-        gpuBase = kDaguThermalGpuCaps[state->gpuLevel];
-    } else {
-        // Untrusted vskin: conservative ceiling, and clear the vskin rungs so recovery starts
-        // from the base rung instead of inheriting an old low-throttle rung.
-        state->goldLevel = 0u;
-        state->primeLevel = 0u;
-        state->gpuLevel = 0u;
-        goldBase = DAGU_THERMAL_FALLBACK_GOLD_MHZ;
-        primeBase = DAGU_THERMAL_FALLBACK_PRIME_MHZ;
-        gpuBase = DAGU_THERMAL_FALLBACK_GPU_MHZ;
+        const BOOL tighter = gold > state->goldLevel || prime > state->primeLevel ||
+                             gpu > state->gpuLevel;
+        if (!lostHotInput || gold > state->goldLevel) state->goldLevel = gold;
+        if (!lostHotInput || prime > state->primeLevel) state->primeLevel = prime;
+        if (!lostHotInput || gpu > state->gpuLevel) state->gpuLevel = gpu;
+        if (!lostHotInput) {
+            state->hotMask = (gold != 0u || prime != 0u || gpu != 0u) ? have : 0u;
+        } else if (tighter) {
+            state->hotMask |= have;
+        }
+    }
+
+    UINT32 goldBase = kDaguThermalGoldCaps[state->goldLevel];
+    UINT32 primeBase = kDaguThermalPrimeCaps[state->primeLevel];
+    UINT32 gpuBase = kDaguThermalGpuCaps[state->gpuLevel];
+    if (fallback) {
+        if (goldBase > DAGU_THERMAL_FALLBACK_GOLD_MHZ) goldBase = DAGU_THERMAL_FALLBACK_GOLD_MHZ;
+        if (primeBase > DAGU_THERMAL_FALLBACK_PRIME_MHZ) primeBase = DAGU_THERMAL_FALLBACK_PRIME_MHZ;
+        if (gpuBase > DAGU_THERMAL_FALLBACK_GPU_MHZ) gpuBase = DAGU_THERMAL_FALLBACK_GPU_MHZ;
     }
 
     UINT32 goldCap = goldBase;
@@ -416,7 +426,7 @@ static inline BOOL dagu_thermal_step(DaguThermalState *state, const DaguThermalI
                                                           DAGU_THERMAL_STEP_MAX, primeCap);
     out->gpuLevel = (UINT8)dagu_thermal_effective_level(kDaguThermalGpuCaps,
                                                         DAGU_THERMAL_GPU_STEP_MAX, gpuCap);
-    out->tsensFallback = !vskinValid;
+    out->tsensFallback = fallback;
     out->tsensClamped = (goldCap < goldBase) || (primeCap < primeBase) || (gpuCap < gpuBase);
     return true;
 }

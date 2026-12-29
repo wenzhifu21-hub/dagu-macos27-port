@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
-// Unified whole-machine thermal-control shell for dagu (Xiaomi Pad 6 Pro, SM8250-AC).
+// Unified whole-machine thermal-control shell for dagu (Xiaomi Pad 5 Pro 12.4, SM8250-AC).
 //
 // The decision half -- the weighted skin formula, the Gold/Prime/GPU hysteresis ladders and
 // the TSENS hard-ceiling double insurance -- is DaguThermalCore.h and is covered by
@@ -50,6 +50,10 @@ constexpr const CHAR8 kSensorGpu[] = DAGU_THERMAL_NODE_SENSOR_GPU;
 
 // power.battery.temp_deci_c is 0.1 C; the vskin formula works in mC.
 constexpr INT64 kBattDeciToMc = 100;
+// DaguTsens.h, DaguSensorHubProbe.cpp: ADC and TSENS every 3 s plus jitter.
+// DaguChargingCore.h: a 2 s pack sample is usable for at most five periods.
+constexpr UINT64 kSensorMaxAgeMs = 6500u;
+constexpr UINT64 kBatteryMaxAgeMs = 10000u;
 
 // The four "perf" handles. All HW_MON_INVALID_HANDLE (0) until dagu_thermal_init().
 // POD, .bss, no constructor -- part of the force-loaded archive's zero-constructor promise.
@@ -65,7 +69,8 @@ DaguThermalState gState;  // single-writer hysteresis state; POD in .bss
 DaguThermalCaps gCaps;    // seqlock-protected cache; POD in .bss
 DaguThermalCaps gLastCaps;
 volatile UINT32 gCapsSeq;  // even = stable, odd = being written
-UINT32 gInitClaim;         // 0 = not claimed, 1 = registered (idempotence)
+enum : UINT32 { kIdle, kRegistering, kReady };
+UINT32 gInitClaim;
 UINT32 gPollBusy;          // 0/1 atomic claim: one poller at a time
 BOOL gHaveLast;
 BOOL gLastFallback;
@@ -101,60 +106,36 @@ HwMonHandle registerOne(const CHAR8 *path, HwMonKind kind, const CHAR8 *unit, UI
     return hw_mon_register_value(&desc);
 }
 
-INT32 clampToInt32(INT64 value)
+BOOL readSensor(const CHAR8 *path, INT32 *out, INT64 maximum = 125000)
 {
-    if (value > (INT64)0x7FFFFFFF) {
-        return (INT32)0x7FFFFFFF;
+    INT64 value = 0;
+    if (hw_mon_read_i64_sample(path, kGroupSensor, kUnitMilliC, kSensorMaxAgeMs,
+                               &value) != HW_MON_OK || value < -40000 || value > maximum) {
+        return false;
     }
-    if (value < -(INT64)0x7FFFFFFF - 1) {
-        return (INT32)(-(INT64)0x7FFFFFFF - 1);
-    }
-    return (INT32)value;
+    *out = (INT32)value;
+    return true;
 }
 
-// Reads the seven HWMonitor inputs (no locks, path lookup only; value slots are SeqLock) and
-// fills the pure-core input. A missing/stale slot simply leaves its bit clear.
+// A missing, stale or wrongly typed sample leaves its bit clear.
 VOID readInputs(DaguThermalInput *in)
 {
     *in = DaguThermalInput{};
+    if (readSensor(kAdcSkin, &in->cpuMc)) in->haveMask |= DAGU_THERMAL_HAVE_CPU;
+    if (readSensor(kAdcWifi, &in->wlanMc)) in->haveMask |= DAGU_THERMAL_HAVE_WLAN;
+    if (readSensor(kAdcQuiet, &in->quietMc)) in->haveMask |= DAGU_THERMAL_HAVE_QUIET;
+    if (readSensor(kAdcChg, &in->chgMc)) in->haveMask |= DAGU_THERMAL_HAVE_CHG;
+    // Use the charging driver's pack plausibility window before the signed multiply.
     INT64 value = 0;
-
-    // The five weighted inputs are the board's NTC channels. A slot that is not ready only
-    // clears its HAVE_ bit: the core renormalises by the ready weights and NEVER substitutes a
-    // die zone, so an unready adc.skin / adc.wifi can make the skin cooler or fall back to the
-    // conservative ceiling -- never hotter than the board really is.
-    if (hw_mon_read_i64(kAdcSkin, &value)) {
-        in->cpuMc = clampToInt32(value);
-        in->haveMask |= DAGU_THERMAL_HAVE_CPU;
-    }
-    if (hw_mon_read_i64(kAdcWifi, &value)) {
-        in->wlanMc = clampToInt32(value);
-        in->haveMask |= DAGU_THERMAL_HAVE_WLAN;
-    }
-    if (hw_mon_read_i64(kAdcQuiet, &value)) {
-        in->quietMc = clampToInt32(value);
-        in->haveMask |= DAGU_THERMAL_HAVE_QUIET;
-    }
-    if (hw_mon_read_i64(kAdcChg, &value)) {
-        in->chgMc = clampToInt32(value);
-        in->haveMask |= DAGU_THERMAL_HAVE_CHG;
-    }
-    if (hw_mon_read_i64(kBattTemp, &value)) {
-        in->battMc = clampToInt32(value * kBattDeciToMc);
+    if (hw_mon_read_i64_sample(kBattTemp, "power", "0.1C", kBatteryMaxAgeMs, &value) ==
+            HW_MON_OK && value >= -500 && value <= 1500) {
+        in->battMc = (INT32)(value * kBattDeciToMc);
         in->haveMask |= DAGU_THERMAL_HAVE_BATT;
     }
-
-    // The die zones only feed the hard ceiling (CPU 78/85/93 C, GPU 82/88/93 C); they are not
-    // weighted inputs. Mixing them into the skin was the Wave 2-r2 bug: a cold 28 C pack read as
-    // 39.36 C vskin because the 65.9 C cpu / 56.2 C wlan die temps carried weights 109 + 245.
-    if (hw_mon_read_i64(kSensorCpu, &value)) {
-        in->tsensCpuMc = clampToInt32(value);
-        in->haveTsensCpu = true;
-    }
-    if (hw_mon_read_i64(kSensorGpu, &value)) {
-        in->tsensGpuMc = clampToInt32(value);
-        in->haveTsensGpu = true;
-    }
+    // Die zones only drive the hard ceiling. Keep the full positive 12-bit
+    // TSENS range so an over-temperature sample above the HID window trips too.
+    in->haveTsensCpu = readSensor(kSensorCpu, &in->tsensCpuMc, 204700);
+    in->haveTsensGpu = readSensor(kSensorGpu, &in->tsensGpuMc, 204700);
 }
 
 VOID publishNode(HwMonHandle handle, const DaguThermalCaps *caps)
@@ -181,17 +162,33 @@ VOID publishNodes(const DaguThermalCaps *caps)
     publishNode(gMon.gpu, caps);
 }
 
-// Seqlock write: odd seq marks a torn write, the entire struct is copied between release
-// fences, then the even sequence publishes it to readers.
+// A sequence number detects a concurrent update. Every field in the shared
+// payload must also be accessed atomically. The whole structure is larger
+// than an arm64 atomic word and an ordinary C++ struct copy would race.
+#define DAGU_THERMAL_FIELDS(F) \
+    F(valid) F(vskinMc) F(goldCapMhz) F(primeCapMhz) F(gpuCapMhz) \
+    F(goldLevel) F(primeLevel) F(gpuLevel) F(tsensFallback) F(tsensClamped)
+
 VOID publishCached(const DaguThermalCaps *caps)
 {
     const UINT32 seq = __atomic_load_n(&gCapsSeq, __ATOMIC_RELAXED);
     __atomic_store_n(&gCapsSeq, seq + 1u, __ATOMIC_RELAXED);
     __atomic_thread_fence(__ATOMIC_RELEASE);
-    gCaps = *caps;
-    __atomic_thread_fence(__ATOMIC_RELEASE);
+#define STORE_FIELD(field) __atomic_store_n(&gCaps.field, caps->field, __ATOMIC_RELAXED);
+    DAGU_THERMAL_FIELDS(STORE_FIELD)
+#undef STORE_FIELD
     __atomic_store_n(&gCapsSeq, seq + 2u, __ATOMIC_RELEASE);
 }
+
+DaguThermalCaps loadCached()
+{
+    DaguThermalCaps snapshot{};
+#define LOAD_FIELD(field) snapshot.field = __atomic_load_n(&gCaps.field, __ATOMIC_RELAXED);
+    DAGU_THERMAL_FIELDS(LOAD_FIELD)
+#undef LOAD_FIELD
+    return snapshot;
+}
+#undef DAGU_THERMAL_FIELDS
 
 BOOL policyChanged(const DaguThermalCaps *a, const DaguThermalCaps *b)
 {
@@ -216,7 +213,9 @@ VOID logPolicy(const DaguThermalCaps *caps)
 
 extern "C" VOID dagu_thermal_init(VOID)
 {
-    if (__atomic_exchange_n(&gInitClaim, 1u, __ATOMIC_ACQ_REL) != 0u) {
+    UINT32 idle = kIdle;
+    if (!__atomic_compare_exchange_n(&gInitClaim, &idle, kRegistering, false,
+                                     __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
         return;  // already claimed: registration happens exactly once
     }
 
@@ -260,6 +259,7 @@ extern "C" VOID dagu_thermal_init(VOID)
                  "thermal: 4 perf slots ready (vskin BASIC mC I64, caps DETAIL MHz U64); "
                  "sensor+perf DETAIL opened\n");
     }
+    __atomic_store_n(&gInitClaim, kReady, __ATOMIC_RELEASE);
 }
 
 extern "C" BOOL dagu_thermal_poll_once(DaguThermalCaps *out)
@@ -268,8 +268,9 @@ extern "C" BOOL dagu_thermal_poll_once(DaguThermalCaps *out)
         dagu_thermal_caps_clear(out);
     }
 
-    if (__atomic_load_n(&gInitClaim, __ATOMIC_ACQUIRE) == 0u) {
+    if (__atomic_load_n(&gInitClaim, __ATOMIC_ACQUIRE) != kReady) {
         dagu_thermal_init();
+        if (__atomic_load_n(&gInitClaim, __ATOMIC_ACQUIRE) != kReady) return false;
     }
     if (__atomic_exchange_n(&gPollBusy, 1u, __ATOMIC_ACQ_REL) != 0u) {
         return false;  // another poll owns the state machine
@@ -292,8 +293,8 @@ extern "C" BOOL dagu_thermal_poll_once(DaguThermalCaps *out)
         }
         if (caps.tsensFallback && !gLastFallback) {
             LOG_WARN(TAG_CPU, CPU_FREQ,
-                     "thermal: sensor input insufficient (weight<%u); conservative caps gold=%u prime=%u gpu=%u\n",
-                     (unsigned)DAGU_THERMAL_WEIGHT_MIN, (unsigned)caps.goldCapMhz,
+                     "thermal: incomplete inputs mask=0x%x, caps gold=%u prime=%u gpu=%u\n",
+                     (unsigned)in.haveMask, (unsigned)caps.goldCapMhz,
                      (unsigned)caps.primeCapMhz, (unsigned)caps.gpuCapMhz);
         } else if (!caps.tsensFallback && gLastFallback) {
             LOG_INFO(TAG_CPU, CPU_FREQ,
@@ -324,7 +325,7 @@ extern "C" BOOL dagu_thermal_get_caps(DaguThermalCaps *out)
         if ((seq & 1u) != 0u) {
             continue;  // writer mid-update: retry without touching gCaps
         }
-        const DaguThermalCaps snapshot = gCaps;
+        const DaguThermalCaps snapshot = loadCached();
         __atomic_thread_fence(__ATOMIC_ACQUIRE);
         if (__atomic_load_n(&gCapsSeq, __ATOMIC_RELAXED) == seq) {
             *out = snapshot;

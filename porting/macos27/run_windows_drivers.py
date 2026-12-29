@@ -1,4 +1,4 @@
-"""Run the device-free HWMonitor, SysHook, Audio, Touch, Sensors and Display tests on Windows x64.
+"""Run the device-free dagu driver tests on Windows x64.
 
 Set ZIG to zig.exe (tested with 0.15.2), and install the MSVC x64 tools
 and Windows 10/11 SDK. This runner uses Zig's Clang frontend and lld-link.
@@ -96,6 +96,12 @@ static inline int clock_gettime(int clock, struct timespec *ts) {
                             '-DHW_MONITOR_HOST_TEST', '-include', out / 'win_clock.h',
                             '-Wdeprecated-enum-compare-conditional')
     monitor = COMMON / 'hwmonitor'
+    monitor_sources = ['core/KlogRing.cpp', 'core/HwMonLogHub.cpp', 'export/HwMonConsole.cpp',
+                       'export/HwMonSysctl.cpp', 'providers/HwMonSysProviders.cpp',
+                       'hud/DaguHud.cpp', 'tests/test_hwmonitor.cpp']
+    suite('hwmonitor', registry, *(compile_unit(monitor / name, 'c++20', [COMMON, out],
+          '-DHW_MONITOR_HOST_TEST', '-Wdeprecated-enum-compare-conditional',
+          '-D_CRT_SECURE_NO_WARNINGS') for name in monitor_sources))
     concurrency = compile_unit(monitor / 'tests/test_hwmonitor_mt.cpp', 'c++20', [COMMON, out],
                                '-DHW_MONITOR_HOST_TEST', '-Wdeprecated-enum-compare-conditional')
     suite('hwmonitor_mt', registry, concurrency)
@@ -193,6 +199,18 @@ int fps(DaguDispFpsTracker *tracker, UINT64 now) {
     opts = ['-DDAGU_SENSORS_HOSTED', '-DDEBUGUTIL_HOSTED', '-include', 'cstdlib']
     debug = [compile_unit(COMMON / f'debug/{name}.cpp', 'c++17', includes, *opts)
              for name in ('DebugUtil', 'DebugConsole', 'DebugTrace')]
+    perf = PKG / 'drivers/Performance'
+    perf_flags = ['-DHW_MONITOR_HOST_TEST', '-DDEBUGUTIL_HOSTED', '-Wdeprecated-enum-compare-conditional']
+    for area, name in (('governor', 'dvfs'), ('epss', 'epss'), ('thermal', 'thermal')):
+        deps = [PKG, COMMON, perf / area]
+        obj = compile_unit(perf / area / f'tests/{name}_core_test.cpp', 'c++20', deps, *perf_flags)
+        if name == 'thermal':
+            shell = compile_unit(perf / area / 'DaguThermal.cpp', 'c++20', deps, *perf_flags)
+            suite(name, obj, registry, shell, debug[0])
+        elif name == 'epss':
+            suite(name, obj, registry)
+        else:
+            suite(name, obj)
     # COFF rejects duplicate weak externals from the hub header. Compile each
     # suite with its original hub implementation in a single translation unit.
     for name in ('sink', 'motion', 'hub', 'tsens_only'):
@@ -206,9 +224,9 @@ int fps(DaguDispFpsTracker *tracker, UINT64 now) {
                           + collector + f'#include "package/drivers/Sensors/tests/sensors_{name}_test.cpp"\n',
                           encoding='ascii')
         suite(source.stem, compile_unit(source, 'c++17', includes, *opts), registry, *debug, *extra)
-    print('PASS: Windows logic tests (HWMonitor concurrency, Board and SysHook including both OS profiles, '
+    print('PASS: Windows logic tests (HWMonitor and concurrency, Board and SysHook including both OS profiles, '
           'USB CDC, Power, Charging, Battery, RTC, Audio ABI and stream, Display, macOS pointer and direct touch, '
-          'Touch, 12 Sensors suites). No sanitizers or IOKit runtime.')
+          'Touch, CPU governor, EPSS, thermal and 12 Sensors suites). No sanitizers or IOKit runtime.')
 
 
 if __name__ == '__main__':

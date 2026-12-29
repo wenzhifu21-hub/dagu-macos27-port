@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
-// Unified whole-machine thermal-control shell for dagu (Xiaomi Pad 6 Pro, SM8250-AC).
+// Unified whole-machine thermal-control shell for dagu (Xiaomi Pad 5 Pro 12.4, SM8250-AC).
 //
 // The pure decision core lives in DaguThermalCore.h (weighted skin formula, Gold/Prime/GPU
 // hysteresis ladders, TSENS hard-ceiling double insurance). This header is the kernel half:
@@ -14,6 +14,8 @@
 //   perf.cap.prime_mhz  group "perf", unit "MHz", HW_MON_U64, DETAIL  Prime (CPU7) cap
 //   perf.cap.gpu_mhz    group "perf", unit "MHz", HW_MON_U64, DETAIL  GPU cap
 //
+// Signed push samples must match the group and unit. ADC and TSENS expire after 6500 ms,
+// the battery after 10000 ms. Battery alone cannot lift the conservative CPU ceiling.
 // Inputs are read (never registered here) from the seven slots the sensor/power drivers own.
 // The five weighted ones are the board's real NTC channels -- the FDT `thermal-sensors` /
 // `io-channels` truth, not the die TSENS zones:
@@ -88,7 +90,7 @@ extern "C" VOID dagu_thermal_init(VOID);
 // atomically caches the caps. `out` may be null: the sample, publication and seqlock cache
 // update still happen and only the `*out = caps` copy is skipped, so the 50 ms governor can
 // trigger the 2 s refresh without reading the result. Returns FALSE (and clears a non-null
-// `out`) only when another poll already owns the single-writer state machine.
+// `out`) if registration is in progress or another poll owns the state machine.
 // Serialised by a single-writer claim, so two concurrent callers can never corrupt the
 // hysteresis state. Never touches hardware and never blocks.
 extern "C" BOOL dagu_thermal_poll_once(DaguThermalCaps *out);

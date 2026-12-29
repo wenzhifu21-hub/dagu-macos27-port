@@ -24,11 +24,30 @@
 #include "hwmonitor/HWMonitor.h"
 #include "hwmonitor/core/HwMonRegistry.h"
 
+#include <atomic>
 #include <cstdio>
 #include <cstring>
+#include <thread>
 
 static UINT32 gChecks;
 static UINT32 gFailures;
+static UINT64 gNowUs = 1000000ULL;
+static BOOL gProbeRegistration;
+static BOOL gPollRejected;
+
+static UINT64 TestClockUs(VOID)
+{
+    // Slot registration requests a timestamp. Re-enter at the first such
+    // callback to expose any partially published handles without sleeping.
+    if (gProbeRegistration) {
+        gProbeRegistration = false;
+        DaguThermalCaps partial{};
+        partial.valid = true;
+        gPollRejected = !dagu_thermal_poll_once(&partial) && !partial.valid &&
+                        !dagu_thermal_get_caps(&partial);
+    }
+    return gNowUs;
+}
 
 static VOID Check(BOOL ok, const CHAR8 *what)
 {
@@ -96,24 +115,25 @@ static const UINT32 kTsensGpuCaps[4] = { 670, 525, 442, 305 };
 
 /* --------------------------------------------------------------------------------------------- helpers */
 
-static DaguThermalInput BattOnly(INT32 vskinMc)
+static DaguThermalInput PackAndBoard(INT32 vskinMc)
 {
     DaguThermalInput in{};
-    in.haveMask = DAGU_THERMAL_HAVE_BATT;
-    in.battMc = vskinMc - DAGU_THERMAL_COMPENSATION_MC;
+    // Equal samples preserve the exact vskin value at every hysteresis edge.
+    in.haveMask = DAGU_THERMAL_HAVE_BATT | DAGU_THERMAL_HAVE_QUIET;
+    in.battMc = in.quietMc = vskinMc - DAGU_THERMAL_COMPENSATION_MC;
     return in;
 }
 
-static BOOL StepBatt(DaguThermalState *state, INT32 vskinMc, DaguThermalCaps *caps)
+static BOOL StepSkin(DaguThermalState *state, INT32 vskinMc, DaguThermalCaps *caps)
 {
-    const DaguThermalInput in = BattOnly(vskinMc);
+    const DaguThermalInput in = PackAndBoard(vskinMc);
     return dagu_thermal_step(state, &in, caps);
 }
 
 static BOOL StepTsens(DaguThermalState *state, INT32 vskinMc, BOOL haveCpu, INT32 cpuMc,
                       BOOL haveGpu, INT32 gpuMc, DaguThermalCaps *caps)
 {
-    DaguThermalInput in = BattOnly(vskinMc);
+    DaguThermalInput in = PackAndBoard(vskinMc);
     in.haveTsensCpu = haveCpu;
     in.tsensCpuMc = cpuMc;
     in.haveTsensGpu = haveGpu;
@@ -145,20 +165,20 @@ static VOID CheckClusterCaps(const DaguThermalCaps *caps, UINT32 cluster, UINT32
 }
 
 /* Walk one vskin ladder up and back down, checking the deadband at every boundary. */
-static VOID RunBattLadder(UINT32 cluster, BOOL strictStock, const INT32 *trig, const INT32 *clr,
+static VOID RunSkinLadder(UINT32 cluster, BOOL strictStock, const INT32 *trig, const INT32 *clr,
                           const UINT32 *capsTable, UINT32 maxLevel, const CHAR8 *name)
 {
     DaguThermalState state;
     dagu_thermal_state_init(&state, strictStock);
     DaguThermalCaps caps;
     for (UINT32 i = 0u; i < maxLevel; i++) {
-        Check(StepBatt(&state, trig[i] - 1, &caps), name);
+        Check(StepSkin(&state, trig[i] - 1, &caps), name);
         CheckClusterCaps(&caps, cluster, capsTable[i], i, name);
-        Check(StepBatt(&state, trig[i], &caps), name);
+        Check(StepSkin(&state, trig[i], &caps), name);
         CheckClusterCaps(&caps, cluster, capsTable[i + 1u], i + 1u, name);
-        Check(StepBatt(&state, clr[i], &caps), name);  /* equal to clr: deadband holds */
+        Check(StepSkin(&state, clr[i], &caps), name);  /* equal to clr: deadband holds */
         CheckClusterCaps(&caps, cluster, capsTable[i + 1u], i + 1u, name);
-        Check(StepBatt(&state, clr[i] - 1, &caps), name);
+        Check(StepSkin(&state, clr[i] - 1, &caps), name);
         CheckClusterCaps(&caps, cluster, capsTable[i], i, name);
     }
 }
@@ -365,7 +385,7 @@ static VOID TestStepBasics(VOID)
     DaguThermalState state;
     dagu_thermal_state_init(&state, false);
     DaguThermalCaps caps;
-    const DaguThermalInput in = BattOnly(30000);
+    const DaguThermalInput in = PackAndBoard(30000);
 
     Check(!dagu_thermal_step(nullptr, &in, &caps), "null state refused");
     Check(!caps.valid, "null state clears caps");
@@ -377,7 +397,7 @@ static VOID TestStepBasics(VOID)
 
     dagu_thermal_state_init(nullptr, false);  /* must not crash */
 
-    Check(StepBatt(&state, 30000, &caps), "cool vskin step succeeds");
+    Check(StepSkin(&state, 30000, &caps), "cool vskin step succeeds");
     Check(caps.valid, "cool caps valid");
     CheckEqI32(caps.vskinMc, 30000, "cool vskin echoed");
     CheckEqU32(caps.goldCapMhz, 2419, "cool gold default");
@@ -395,15 +415,15 @@ static VOID TestStepBasics(VOID)
 
 static VOID TestCpuLadders(VOID)
 {
-    RunBattLadder(0u, false, kGoldTrig, kGoldClr, kGoldCaps, 8u, "gold ladder");
-    RunBattLadder(1u, false, kPrimeTrig, kPrimeClr, kPrimeCaps, 8u, "prime ladder");
+    RunSkinLadder(0u, false, kGoldTrig, kGoldClr, kGoldCaps, 8u, "gold ladder");
+    RunSkinLadder(1u, false, kPrimeTrig, kPrimeClr, kPrimeCaps, 8u, "prime ladder");
 
     /* A direct jump to 50 C selects the top rung on all three clusters at once (the default
      * GPU L1/L2/L3 triggers are 42/46/50 C). */
     DaguThermalState state;
     dagu_thermal_state_init(&state, false);
     DaguThermalCaps caps;
-    Check(StepBatt(&state, 50000, &caps), "jump to 50 C");
+    Check(StepSkin(&state, 50000, &caps), "jump to 50 C");
     CheckEqU32(caps.goldCapMhz, 710, "50 C gold top rung");
     CheckEqU32(caps.goldLevel, 8, "50 C gold level 8");
     CheckEqU32(caps.primeCapMhz, 845, "50 C prime top rung");
@@ -416,7 +436,7 @@ static VOID TestCpuLadders(VOID)
     /* Prime's 3187 MHz (cc=3) row must never appear as a cap at any temperature. */
     dagu_thermal_state_init(&state, false);
     for (INT32 t = 30000; t <= 60000; t += 500) {
-        Check(StepBatt(&state, t, &caps), "prime cap sweep");
+        Check(StepSkin(&state, t, &caps), "prime cap sweep");
         Check(caps.primeCapMhz <= 2842u, "prime cap never above 2842");
     }
 }
@@ -426,53 +446,53 @@ static VOID TestCpuLadders(VOID)
 
 static VOID TestGpuLadder(VOID)
 {
-    RunBattLadder(2u, false, kGpuTrig, kGpuClr, kGpuCaps, 3u, "gpu default ladder");
-    RunBattLadder(2u, true, kGpuStockTrig, kGpuStockClr, kGpuCaps, 3u, "gpu stock ladder");
+    RunSkinLadder(2u, false, kGpuTrig, kGpuClr, kGpuCaps, 3u, "gpu default ladder");
+    RunSkinLadder(2u, true, kGpuStockTrig, kGpuStockClr, kGpuCaps, 3u, "gpu stock ladder");
 
     DaguThermalState state;
     DaguThermalCaps caps;
     /* 36 C: default policy stays at 670 (the cold-boot fix), strictStock already drops to 525. */
     dagu_thermal_state_init(&state, false);
-    Check(StepBatt(&state, 36000, &caps), "36 C default");
+    Check(StepSkin(&state, 36000, &caps), "36 C default");
     CheckEqU32(caps.gpuCapMhz, 670, "36 C default gpu stays 670");
     dagu_thermal_state_init(&state, true);
-    Check(StepBatt(&state, 36000, &caps), "36 C strict");
+    Check(StepSkin(&state, 36000, &caps), "36 C strict");
     CheckEqU32(caps.gpuCapMhz, 525, "36 C strict gpu drops to 525");
 
     /* Wave 3 regression: a cold 38 C vskin must NOT trigger the default GPU L1; 42 C enters
      * 525 MHz, 39 C (equal to the clear) holds it, and only below 39 C releases back to 670. */
     dagu_thermal_state_init(&state, false);
-    Check(StepBatt(&state, 38000, &caps), "38 C default");
+    Check(StepSkin(&state, 38000, &caps), "38 C default");
     CheckEqU32(caps.gpuCapMhz, 670, "38 C default gpu stays 670");
     CheckEqU32(caps.gpuLevel, 0, "38 C default gpu level 0");
-    Check(StepBatt(&state, 41999, &caps), "41.999 C default");
+    Check(StepSkin(&state, 41999, &caps), "41.999 C default");
     CheckEqU32(caps.gpuCapMhz, 670, "41.999 C default gpu stays 670");
-    Check(StepBatt(&state, 42000, &caps), "42 C default");
+    Check(StepSkin(&state, 42000, &caps), "42 C default");
     CheckEqU32(caps.gpuCapMhz, 525, "42 C default gpu 525");
     CheckEqU32(caps.gpuLevel, 1, "42 C default gpu level 1");
-    Check(StepBatt(&state, 39000, &caps), "39 C default deadband");
+    Check(StepSkin(&state, 39000, &caps), "39 C default deadband");
     CheckEqU32(caps.gpuCapMhz, 525, "39 C default holds 525");
     CheckEqU32(caps.gpuLevel, 1, "39 C default gpu level 1");
-    Check(StepBatt(&state, 38999, &caps), "38.999 C default step");
+    Check(StepSkin(&state, 38999, &caps), "38.999 C default step");
     CheckEqU32(caps.gpuCapMhz, 670, "below 39 C default releases to 670");
     CheckEqU32(caps.gpuLevel, 0, "below 39 C default gpu level 0");
 
     /* 41 C: default stays at 670 (below the 42 C trigger), strict has entered level 2 (442). */
     dagu_thermal_state_init(&state, false);
-    Check(StepBatt(&state, 41000, &caps), "41 C default");
+    Check(StepSkin(&state, 41000, &caps), "41 C default");
     CheckEqU32(caps.gpuCapMhz, 670, "41 C default gpu 670");
     dagu_thermal_state_init(&state, true);
-    Check(StepBatt(&state, 41000, &caps), "41 C strict");
+    Check(StepSkin(&state, 41000, &caps), "41 C strict");
     CheckEqU32(caps.gpuCapMhz, 442, "41 C strict gpu 442");
 
     /* 34 C after a 36 C sample: strict deadband holds 525 (clr 33 C); below 33 C releases. */
     dagu_thermal_state_init(&state, true);
-    Check(StepBatt(&state, 36000, &caps), "36 C strict entry");
+    Check(StepSkin(&state, 36000, &caps), "36 C strict entry");
     CheckEqU32(caps.gpuCapMhz, 525, "36 C strict gpu 525");
-    Check(StepBatt(&state, 34000, &caps), "34 C strict deadband");
+    Check(StepSkin(&state, 34000, &caps), "34 C strict deadband");
     CheckEqU32(caps.gpuCapMhz, 525, "34 C strict holds 525");
     CheckEqU32(caps.gpuLevel, 1, "34 C strict gpu level 1");
-    Check(StepBatt(&state, 32999, &caps), "below 33 C strict step");
+    Check(StepSkin(&state, 32999, &caps), "below 33 C strict step");
     CheckEqU32(caps.gpuCapMhz, 670, "below 33 C strict releases to 670");
 }
 
@@ -486,13 +506,27 @@ static VOID TestFallback(VOID)
     dagu_thermal_state_init(&state, false);
 
     /* Start hot (all clusters at their top rung). */
-    Check(StepBatt(&state, 50000, &caps), "hot before fallback");
+    Check(StepSkin(&state, 50000, &caps), "hot before fallback");
     CheckEqU32(caps.goldCapMhz, 710, "hot gold 710");
     CheckEqU32(caps.primeCapMhz, 845, "hot prime 845");
     CheckEqU32(caps.gpuCapMhz, 305, "hot gpu 305");
 
-    /* All inputs missing: conservative 1766/1978/670, not the hot rungs. */
+    /* Losing the sample cannot relax a stricter skin limit. */
     DaguThermalInput empty{};
+    Check(dagu_thermal_step(&state, &empty, &caps), "lost hot inputs");
+    Check(caps.tsensFallback, "hot fallback reported");
+    CheckEqU32(caps.goldCapMhz, 710, "held hot gold");
+    CheckEqU32(caps.primeCapMhz, 845, "held hot prime");
+    CheckEqU32(caps.gpuCapMhz, 305, "held hot gpu");
+    DaguThermalInput pack{};
+    pack.haveMask = DAGU_THERMAL_HAVE_BATT;
+    pack.battMc = 25000;
+    Check(dagu_thermal_step(&state, &pack, &caps), "only pack recovered");
+    CheckEqU32(caps.goldCapMhz, 710, "cold pack cannot clear missing hot NTC");
+    Check(StepSkin(&state, 30000, &caps), "complete sample recovers");
+    CheckEqU32(caps.goldCapMhz, 2419, "recovered gold limit");
+
+    /* No previous heat: the normal conservative caps apply. */
     Check(dagu_thermal_step(&state, &empty, &caps), "empty input produces fallback caps");
     Check(caps.valid, "fallback caps are valid");
     CheckEqI32(caps.vskinMc, 0, "fallback vskin 0");
@@ -522,7 +556,7 @@ static VOID TestFallback(VOID)
 
     /* Recovery: fresh vskin 38 C starts from the base rung (1), not a stale hot rung. Gold and
      * Prime enter rung 1 at 38 C; the default GPU ladder stays at rung 0 (38 < 42 C). */
-    Check(StepBatt(&state, 38000, &caps), "recover at 38 C");
+    Check(StepSkin(&state, 38000, &caps), "recover at 38 C");
     Check(!caps.tsensFallback, "recovered fallback flag clear");
     CheckEqU32(caps.goldCapMhz, 2246, "recovered gold 38 C rung");
     CheckEqU32(caps.goldLevel, 1, "recovered gold level 1");
@@ -533,7 +567,7 @@ static VOID TestFallback(VOID)
 
     /* And a hot vskin immediately climbs back to the top rung after fallback. */
     Check(dagu_thermal_step(&state, &empty, &caps), "fallback again");
-    Check(StepBatt(&state, 50000, &caps), "hot after fallback");
+    Check(StepSkin(&state, 50000, &caps), "hot after fallback");
     CheckEqU32(caps.goldCapMhz, 710, "post-fallback hot gold");
     CheckEqU32(caps.primeCapMhz, 845, "post-fallback hot prime");
     CheckEqU32(caps.gpuCapMhz, 305, "post-fallback hot gpu");
@@ -691,6 +725,7 @@ static VOID PublishDieZones(HwMonHandle tsensCpu, HwMonHandle tsensGpu, INT32 cp
 static VOID TestHwMonitorShell(VOID)
 {
     hw_mon_registry_reset();
+    hw_mon_set_clock_for_test(&TestClockUs);
 
     DaguThermalCaps caps;
     Check(!dagu_thermal_get_caps(&caps), "get_caps before init fails");
@@ -698,7 +733,9 @@ static VOID TestHwMonitorShell(VOID)
     Check(!dagu_thermal_get_caps(nullptr), "get_caps nullptr refused");
     CheckEqU32((UINT32)hw_mon_node_count(), 0u, "registry starts empty");
 
+    gProbeRegistration = true;
     dagu_thermal_init();
+    Check(gPollRejected && !gProbeRegistration, "poll cannot observe partial registration");
     CheckEqU32((UINT32)hw_mon_node_count(), 4u, "thermal registers exactly 4 slots");
 
     /* A null out means "sample, publish and cache, just do not copy the caps out": the 50 ms
@@ -932,7 +969,110 @@ static VOID TestHwMonitorShell(VOID)
     CheckEqU32(caps.gpuCapMhz, 525, "tsens.gpu 82 C caps gpu 525");
     Check(caps.tsensClamped, "TSENS hard ceiling reported");
     Check(!caps.tsensFallback, "TSENS ceiling is not a fallback");
+
+    /* No sleeps. The slower ADC/TSENS poll is 3000 ms, battery is 2000 ms.
+     * Preserve a hot die ceiling until a fresh, plausible reading clears it. */
+    PublishDieZones(tsensCpu, tsensGpu, 94000, 94000);
+    Check(dagu_thermal_poll_once(&caps), "prime hard ceiling before clock advances");
+    gNowUs += 6500000ULL;
+    Check(dagu_thermal_poll_once(&caps), "last millisecond inside ADC window");
+    CheckEqI32(caps.vskinMc, 32267, "6500 ms still includes ADC");
+    gNowUs += 1000ULL;
+    Check(dagu_thermal_poll_once(&caps), "ADC and TSENS age out");
+    CheckEqI32(caps.vskinMc, 28021, "6501 ms leaves only battery");
+    Check(caps.tsensFallback, "battery alone must not raise the CPU ceiling");
+    CheckEqU32(caps.goldCapMhz, 941, "stale die cannot release hot gold");
+    CheckEqU32(caps.gpuCapMhz, 305, "stale die cannot release hot GPU");
+    PublishDieZones(tsensCpu, tsensGpu, -40001, -40001);
+    Check(dagu_thermal_poll_once(&caps), "implausible cold die");
+    CheckEqU32(caps.goldCapMhz, 941, "invalid negative sample cannot release gold");
+    CheckEqU32(caps.gpuCapMhz, 305, "invalid negative sample cannot release GPU");
+    PublishDieZones(tsensCpu, tsensGpu, 30000, 30000);
+    gNowUs += 3499000ULL;
+    Check(dagu_thermal_poll_once(&caps), "last millisecond inside battery window");
+    CheckEqI32(caps.vskinMc, 28021, "10000 ms still includes battery");
+    CheckEqU32(caps.goldCapMhz, 1766, "battery only applies conservative gold");
+    CheckEqU32(caps.primeCapMhz, 1978, "battery only applies conservative prime");
+    gNowUs += 1000ULL;
+    Check(dagu_thermal_poll_once(&caps), "all weighted slots expired");
+    Check(caps.tsensFallback, "10001 ms battery expires");
+    CheckEqI32(caps.vskinMc, 0, "no stale estimate");
+    Check(hw_mon_publish_i64(batt, 550), "hot pack without ADC");
+    Check(dagu_thermal_poll_once(&caps), "hotter battery wins over fallback");
+    CheckEqU32(caps.goldCapMhz, 710, "battery only cannot discard a stricter trip");
+    CheckEqU32(caps.gpuCapMhz, 305, "battery only GPU stays at hot limit");
+    gNowUs += 10001000ULL;
+    Check(dagu_thermal_poll_once(&caps), "hot pack stopped publishing");
+    CheckEqU32(caps.goldCapMhz, 710, "lost hot pack cannot raise gold");
+    CheckEqU32(caps.gpuCapMhz, 305, "lost hot pack cannot raise GPU");
+    PublishBoardNtc(skin, wifi, quiet, chg, batt, 30000, 30000, 30000, 30000, 300);
+    PublishDieZones(tsensCpu, tsensGpu, 30000, 30000);
+    Check(dagu_thermal_poll_once(&caps), "all readings recover");
+    Check(!caps.tsensFallback, "full input clears conservative mode");
+    CheckEqU32(caps.goldCapMhz, 2419, "recovered gold");
+    CheckEqU32(caps.gpuCapMhz, 670, "recovered GPU");
+
+    // Only the writer accesses HWMonitor. Readers sample the production
+    // seqlock and must see an entire hot or cold policy, never a mixed one.
+    std::atomic<unsigned> ready{0}, partial{0}, observed{0};
+    std::atomic<bool> done{false};
+    auto readWhilePublishing = [&]() {
+        ++ready;
+        bool sampled = false;
+        do {
+            DaguThermalCaps got{};
+            if (!dagu_thermal_get_caps(&got)) {
+                if (got.valid) ++partial;
+                continue;
+            }
+            const bool hot = got.vskinMc == 54691 && got.goldCapMhz == 710 &&
+                             got.primeCapMhz == 845 && got.gpuCapMhz == 305 &&
+                             got.goldLevel == 8 && got.primeLevel == 8 && got.gpuLevel == 3;
+            const bool cool = got.vskinMc == 29841 && got.goldCapMhz == 2419 &&
+                              got.primeCapMhz == 2842 && got.gpuCapMhz == 670 &&
+                              !got.goldLevel && !got.primeLevel && !got.gpuLevel;
+            if (!got.valid || got.tsensFallback || got.tsensClamped || (!hot && !cool)) ++partial;
+            sampled = true;
+        } while (!done.load());
+        if (sampled) ++observed;
+    };
+    std::thread first(readWhilePublishing), second(readWhilePublishing);
+    while (ready.load() != 2u) std::this_thread::yield();
+    bool updates = true;
+    for (UINT32 cycle = 0; cycle < 10000; ++cycle) {
+        const INT64 t = (cycle & 1u) ? 30000 : 55000;
+        updates = updates && hw_mon_publish_i64(skin, t) && hw_mon_publish_i64(wifi, t) &&
+                  hw_mon_publish_i64(chg, t) && hw_mon_publish_i64(quiet, t) &&
+                  hw_mon_publish_i64(batt, t / 100) && dagu_thermal_poll_once(nullptr);
+    }
+    done.store(true);
+    first.join();
+    second.join();
+    Check(updates, "10000 alternating temperature polls succeed");
+    CheckEqU32(observed.load(), 2u, "both readers obtained snapshots");
+    CheckEqU32(partial.load(), 0u, "no torn policy snapshots");
+    const INT64 badPack[] = { -501LL, 1501LL, 0x7fffffffffffffffLL, -0x7fffffffffffffffLL - 1 };
+    for (const INT64 value : badPack) {
+        Check(hw_mon_publish_i64(batt, value), "publish bad pack temperature");
+        Check(dagu_thermal_poll_once(&caps), "invalid pack sample");
+        Check(caps.tsensFallback, "battery is checked before multiplying");
+        Check(caps.goldCapMhz <= 1766u, "invalid battery never raises CPU ceiling");
+    }
+    const HwMonHandle wrongUnit = RegisterInput(DAGU_THERMAL_NODE_BATT_TEMP, "power", "mC",
+                                                HW_MON_LVL_BASIC);
+    Check(hw_mon_publish_i64(wrongUnit, 300), "publish battery declared in wrong units");
+    Check(dagu_thermal_poll_once(&caps) && caps.tsensFallback, "reject wrong unit");
+    HwMonValueDesc wrongType{};
+    wrongType.path = DAGU_THERMAL_NODE_BATT_TEMP;
+    wrongType.group = "power";
+    wrongType.unit = "0.1C";
+    wrongType.kind = HW_MON_STR;
+    wrongType.level = HW_MON_LVL_BASIC;
+    wrongType.perms = HW_MON_PERM_R;
+    Check(hw_mon_publish_str(hw_mon_register_value(&wrongType), "300"), "publish decimal text");
+    Check(dagu_thermal_poll_once(&caps) && caps.tsensFallback, "no implicit text conversion");
     CheckEqU64((UINT64)hw_mon_node_count(), 11u, "no extra nodes after all polls");
+    hw_mon_set_clock_for_test(nullptr);
 }
 
 int main(void)
