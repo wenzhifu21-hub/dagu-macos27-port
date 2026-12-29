@@ -289,10 +289,32 @@ void TestFreshness()
     gClockUs += 1001u;
     CHECK(hw_mon_read_i64_sample("fresh.t", "fresh", "mC", 1u, &sample) == HW_MON_OK);
     CHECK(sample == -3500);
-    gClockUs += 1000u;
+    ++gClockUs;
     CHECK(hw_mon_read_i64_sample("fresh.t", "fresh", "mC", 1u, &sample) == HW_MON_ESTALE);
     CHECK(hw_mon_invalidate_handle(t));
     CHECK(hw_mon_read_i64_sample("fresh.t", "fresh", "mC", 100u, &sample) == HW_MON_ESTALE);
+
+    UINT64 cap = 777u;
+    const HwMonHandle m = RegisterValue("fresh.m", "fresh", "MHz", HW_MON_U64, 0u, 0u);
+    CHECK(m != HW_MON_INVALID_HANDLE);
+    CHECK(hw_mon_read_u64_sample("fresh.m", "fresh", "MHz", 1u, &cap) == HW_MON_ESTALE);
+    CHECK(hw_mon_publish_u64(m, ~0ULL));
+    CHECK(hw_mon_read_u64_sample("fresh.t", "fresh", "mC", 1u, &cap) == HW_MON_EINVAL);
+    CHECK(hw_mon_read_u64_sample("fresh.m", "other", "MHz", 1u, &cap) == HW_MON_EINVAL);
+    CHECK(hw_mon_read_u64_sample("fresh.m", "fresh", "Hz", 1u, &cap) == HW_MON_EINVAL);
+    CHECK(hw_mon_read_u64_sample("fresh.m", "fresh", "MHz", 0u, &cap) == HW_MON_EINVAL);
+    CHECK(hw_mon_read_u64_sample("fresh.m", "fresh", "MHz", 1u, nullptr) == HW_MON_EINVAL);
+    --gClockUs;
+    CHECK(hw_mon_read_u64_sample("fresh.m", "fresh", "MHz", 1u, &cap) == HW_MON_ESTALE);
+    CHECK(cap == 777u);
+    gClockUs += 1001u;
+    CHECK(hw_mon_read_u64_sample("fresh.m", "fresh", "MHz", 1u, &cap) == HW_MON_OK);
+    CHECK(cap == ~0ULL);
+    ++gClockUs;
+    CHECK(hw_mon_read_u64_sample("fresh.m", "fresh", "MHz", 1u, &cap) == HW_MON_ESTALE);
+    CHECK(hw_mon_read_u64_sample("fresh.m", "fresh", "MHz", ~0ULL, &cap) == HW_MON_OK);
+    CHECK(hw_mon_invalidate_handle(m));
+    CHECK(hw_mon_read_u64_sample("fresh.m", "fresh", "MHz", ~0ULL, &cap) == HW_MON_ESTALE);
 }
 
 /* ---------------------------------------------------------------- Pull ------ */
@@ -349,6 +371,9 @@ void TestPull()
     num.kind = HW_MON_PULL;
     num.read_u64_fn = &PullU64;
     CHECK(hw_mon_register(&num));
+    UINT64 policy = 123u;
+    CHECK(hw_mon_read_u64_sample("pull.num", "pull", "MHz", 1u, &policy) == HW_MON_EINVAL);
+    CHECK(policy == 123u && gPullCalls == 0u);
 
     HwMonNodeDesc desc{};
     desc.path = "pull.text";

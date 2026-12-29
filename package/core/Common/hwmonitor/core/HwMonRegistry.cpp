@@ -1147,11 +1147,12 @@ extern "C" INT32 hw_mon_read_i64_fresh(const CHAR8 *path, UINT64 max_age_ms, INT
     return ReadPathNumeric(path, max_age_ms, false, nullptr, out, out_age_ms);
 }
 
-extern "C" INT32 hw_mon_read_i64_sample(const CHAR8 *path, const CHAR8 *group, const CHAR8 *unit,
-                                        UINT64 max_age_ms, INT64 *out)
+static INT32 ReadPolicySample(const CHAR8 *path, const CHAR8 *group, const CHAR8 *unit,
+                              UINT64 max_age_ms, INT64 *signedOut, UINT64 *unsignedOut)
 {
     if (path == nullptr || *path == '\0' || group == nullptr || *group == '\0' ||
-        unit == nullptr || *unit == '\0' || max_age_ms == 0u || out == nullptr)
+        unit == nullptr || *unit == '\0' || max_age_ms == 0u ||
+        (signedOut == nullptr) == (unsignedOut == nullptr))
         return HW_MON_EINVAL;
     UINTN index = 0u;
     UINT32 generation = 0u;
@@ -1163,13 +1164,30 @@ extern "C" INT32 hw_mon_read_i64_sample(const CHAR8 *path, const CHAR8 *group, c
     if (view.generation != generation || !SameText(view.path, path)) return HW_MON_ESTALE;
     if (!ViewEnabled(&view) || (EffectivePerms(view.perms) & HW_MON_PERM_R) == 0u)
         return HW_MON_EACCES;
-    if (view.kind != static_cast<UINT8>(HW_MON_I64) || !SameText(view.group, group) ||
+    const HwMonKind kind = signedOut != nullptr ? HW_MON_I64 : HW_MON_U64;
+    if (view.kind != static_cast<UINT8>(kind) || !SameText(view.group, group) ||
         !SameText(view.unit, unit)) return HW_MON_EINVAL;
     const UINT64 now = NowUs();
-    if (view.valid == 0u || now < view.updated_us ||
-        (now - view.updated_us) / 1000ULL > max_age_ms) return HW_MON_ESTALE;
-    *out = view.i64;
+    if (view.valid == 0u || now < view.updated_us) return HW_MON_ESTALE;
+    const UINT64 elapsed = now - view.updated_us;
+    // Compare in microseconds without overflowing an arbitrary millisecond limit.
+    if (elapsed / 1000ULL > max_age_ms ||
+        (elapsed / 1000ULL == max_age_ms && elapsed % 1000ULL != 0u)) return HW_MON_ESTALE;
+    if (signedOut != nullptr) *signedOut = view.i64;
+    else *unsignedOut = view.u64;
     return HW_MON_OK;
+}
+
+extern "C" INT32 hw_mon_read_i64_sample(const CHAR8 *path, const CHAR8 *group, const CHAR8 *unit,
+                                        UINT64 max_age_ms, INT64 *out)
+{
+    return ReadPolicySample(path, group, unit, max_age_ms, out, nullptr);
+}
+
+extern "C" INT32 hw_mon_read_u64_sample(const CHAR8 *path, const CHAR8 *group, const CHAR8 *unit,
+                                        UINT64 max_age_ms, UINT64 *out)
+{
+    return ReadPolicySample(path, group, unit, max_age_ms, nullptr, out);
 }
 
 extern "C" INT32 hw_mon_read_handle_u64(HwMonHandle handle, UINT64 max_age_ms, UINT64 *out,

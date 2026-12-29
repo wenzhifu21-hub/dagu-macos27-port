@@ -202,10 +202,12 @@ INT32 hw_mon_read_u64_fresh(const CHAR8 *path, UINT64 max_age_ms, UINT64 *out,
 INT32 hw_mon_read_i64_fresh(const CHAR8 *path, UINT64 max_age_ms, INT64 *out,
                             UINT64 *out_age_ms);
 /* Typed push samples for policy inputs. The same snapshot must have the expected
- * group, unit and signed representation. No parsing, callbacks or unbounded age.
+ * group, unit and signedness. No parsing, callbacks or unbounded age.
  * A failure leaves *out unchanged. */
 INT32 hw_mon_read_i64_sample(const CHAR8 *path, const CHAR8 *group, const CHAR8 *unit,
                              UINT64 max_age_ms, INT64 *out);
+INT32 hw_mon_read_u64_sample(const CHAR8 *path, const CHAR8 *group, const CHAR8 *unit,
+                             UINT64 max_age_ms, UINT64 *out);
 INT32 hw_mon_read_handle_u64(HwMonHandle handle, UINT64 max_age_ms, UINT64 *out,
                              UINT64 *out_age_ms);
 INT32 hw_mon_read_handle_i64(HwMonHandle handle, UINT64 max_age_ms, INT64 *out,
