@@ -23,7 +23,7 @@ jobs:
     if: "!contains(github.event.head_commit.message, '[media only]')"
     # Host probes don't require an Apple Silicon runner.
     runs-on: macos-26-intel
-    timeout-minutes: 20
+    timeout-minutes: 35
     steps:
       - uses: actions/checkout@v4
         with:
@@ -36,22 +36,40 @@ jobs:
           path: UniXNU
           submodules: recursive
           persist-credentials: false
-      - name: Cross-compile and run device-independent probes
+      - name: Check the native profile and ordered patches
         working-directory: device
+        timeout-minutes: 3
         run: |
           python3 porting/macos27/check_macos_static.py
           python3 porting/macos27/test_native_profile.py
           python3 porting/macos27/test_patch_chain.py
+      - name: Test CPU trace and EFI diagnostics on synthetic inputs
+        working-directory: device
+        timeout-minutes: 4
+        run: |
           python3 porting/macos27/experiments/cpu_diagnostic/test_diagnose.py
           python3 porting/macos27/experiments/efi_probe/test_read_report.py
           python3 porting/macos27/experiments/efi_probe/test_pack.py
+      - name: Check driver selection, Wi-Fi sources and touch reports
+        working-directory: device
+        timeout-minutes: 5
+        run: |
           python3 porting/macos27/test_modules.py
           python3 package/drivers/UfsDisk/tests/test_build_mode.py
           python3 porting/macos27/test_ath11k_sources.py
           python3 porting/macos27/test_wifi_build.py
-          clang++ -std=c++17 -Wall -Wextra -Werror -Ipackage -Ipackage/core/Common -Ipackage/core/Common/mmio \
-            -Ipackage/soc/Qcom -Ipackage/soc/Qcom/geni package/drivers/Touch/tests/mac_pointer_test.cpp -o "$RUNNER_TEMP/dagu-pointer"
-          "$RUNNER_TEMP/dagu-pointer"
+          for test in mac_pointer mac_screen; do
+            clang++ -std=c++17 -O1 -Wall -Wextra -Werror -Ipackage -Ipackage/core/Common -Ipackage/core/Common/mmio \
+              -Ipackage/soc/Qcom -Ipackage/soc/Qcom/geni "package/drivers/Touch/tests/${test}_test.cpp" -o "$RUNNER_TEMP/dagu-$test"
+            "$RUNNER_TEMP/dagu-$test"
+          done
+          python3 package/drivers/Touch/tests/test_hid_model.py
+          python3 package/drivers/Display/tests/test_gop_lifetime.py
+          python3 porting/macos27/experiments/test_macos_refresh.py
+      - name: Check build inputs, boot parsers, image layout, trust and graphics ABI
+        working-directory: device
+        timeout-minutes: 5
+        run: |
           python3 porting/macos27/test_macos_image.py
           python3 porting/macos27/test_darwinboot_parser.py
           python3 porting/macos27/check_usb_roundtrip.py
@@ -60,13 +78,25 @@ jobs:
           python3 porting/macos27/test_trust.py
           python3 porting/macos27/test_dualboot.py
           python3 porting/macos27/test_gpu_abi.py --unixnu ../UniXNU
+      - name: Install the verification library in a disposable environment
+        working-directory: device
+        timeout-minutes: 10
+        run: |
           python3 -m venv "$RUNNER_TEMP/dagu-verifier"
-          "$RUNNER_TEMP/dagu-verifier/bin/python" -m pip install cryptography
+          "$RUNNER_TEMP/dagu-verifier/bin/python" -m pip install --disable-pip-version-check cryptography
+      - name: Check signed volume recovery and read-only USB transports
+        working-directory: device
+        timeout-minutes: 6
+        run: |
           "$RUNNER_TEMP/dagu-verifier/bin/python" porting/macos27/test_recover_signed_root.py
           "$RUNNER_TEMP/dagu-verifier/bin/python" package/drivers/UfsDisk/experimental/UsbStorage/tests/test_usb_storage.py
           "$RUNNER_TEMP/dagu-verifier/bin/python" package/drivers/UfsDisk/tests/test_mac_windows.py
           "$RUNNER_TEMP/dagu-verifier/bin/python" package/drivers/UfsDisk/experimental/test_usb_root.py
           "$RUNNER_TEMP/dagu-verifier/bin/python" package/drivers/UfsDisk/experimental/test_usb_bot.py
+      - name: Check volatile Data, storage ABI and device providers
+        working-directory: device
+        timeout-minutes: 4
+        run: |
           python3 package/drivers/UfsDisk/tests/test_data_cow.py
           python3 porting/macos27/test_storage_abi.py
           python3 porting/macos27/test_providers.py
