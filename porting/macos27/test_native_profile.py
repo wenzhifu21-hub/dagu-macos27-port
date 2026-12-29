@@ -13,9 +13,11 @@ from check_handoff import check_arm_platform, devicetree, unpack_adt
 
 class ArmPlatform(unittest.TestCase):
     @staticmethod
-    def tree():
+    def blob():
         node = devicetree.node
-        u32 = lambda x: struct.pack('<I', x)
+        def u32(x):
+            return struct.pack('<I', x)
+
         cpu = [node(f'cpu{i}', [
             ('reg', u32(i << 8)), ('device_type', b'cpu\0'),
             ('compatible', b'arm,cortex-a55\0' if i < 4 else b'arm,cortex-a77\0'),
@@ -26,13 +28,13 @@ class ArmPlatform(unittest.TestCase):
             ('reg', struct.pack('<4Q', 0x16a00000, 0x10000, 0x16a60000, 0x100000)),
             ('interrupt-controller', b''), ('#interrupt-cells', u32(4)),
             ('redistributor-stride', struct.pack('<Q', 0x20000)), ('compatible', b'arm,gic-v3\0')])
-        return unpack_adt(node('device-tree', children=[
+        return node('device-tree', children=[
             node('cpus', children=cpu),
             node('psci', [('method', b'smc\0'), ('compatible', b'arm,psci-1.0\0')]),
-            node('arm-io', [('ranges', struct.pack('<3Q', 0, 0x01000000, 0x17000000))], [intc])]))
+            node('arm-io', [('ranges', struct.pack('<3Q', 0, 0x01000000, 0x17000000))], [intc])])
 
     def test_physical_platform(self):
-        tree = self.tree()
+        tree = unpack_adt(self.blob())
         check_arm_platform(tree)
         for path, props in tree.items():
             for prop in props.keys() - {'name'}:
@@ -46,7 +48,7 @@ class ArmPlatform(unittest.TestCase):
                         check_arm_platform(bad)
 
     def test_reject_virtual_or_incomplete_platform(self):
-        tree = self.tree()
+        tree = unpack_adt(self.blob())
         for path, prop, value in [
                 ('psci', 'method', b'hvc\0'),
                 ('arm-io/intc', 'reg', struct.pack('<4Q', 0x07000000, 0x10000, 0x070a0000, 0xf60000)),

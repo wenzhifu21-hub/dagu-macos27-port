@@ -1,7 +1,7 @@
 # dagu macOS 27.3 的 XNU 入口复现实验
 
 这套脚本在本地 QEMU 中检查第六版 USB-RAM 镜像的早期 CPU 路径。
-**退出码 0 表示复现了已知故障。** 它不能证明平板已启动 XNU 或 macOS。
+**默认模式退出码 0 表示复现了第六版已知故障。平台对照模式的 0 只表示复现了两条不同的驱动路径。** 两者都不能证明平板已启动 XNU 或 macOS。
 报告中的 `hardware_tested` 和 `macos_boot_confirmed` 始终为 `false`。
 
 ## 运行条件
@@ -112,6 +112,26 @@ QEMU 使用 `virt,gic-version=3,virtualization=off,secure=off`、单核单线程
 第 731 行执行 `MemorySizeActual = WindowSize - Excluded`，第 1424、1447 行写入装载信息并处理 EFI 内存图。
 `MemoryWindow.h` 第 22 行定义 `DARWIN_WINDOW_RESERVE`。对应 XNU 的
 `osfmk/arm64/arm_vm_init.c` 第 357–369、541–608、2333–2334 行读取排除区并核对余量。
+
+## 平台对照
+
+使用同一套已核对的 `$common` 和 `$source`，另选固定 9,216 MiB 的 Cortex-A710。诊断使用一个虚拟 CPU 和 19.2 MHz 计数器，以指令计数推进虚拟时间。只保留预先列出的函数入口，不输出原始寄存器、屏幕内容或输入数据。每组限时与输出上限独立执行。
+
+```powershell
+python -B "$cpu\diagnose.py" @common @source --ram-mib 9216 --platform-compare
+```
+
+运行时先用 [check_handoff.py](../../check_handoff.py) 校验真实 dagu 设备树，再在仓库外的临时目录建立三份来宾内存。原始文件只读。第二份只修改 GIC 子节点的地址及长度。第三份同时把 PSCI 改为 HVC，并只保留启动核。设备树缩短后的空位清零，启动参数里只更新树长，信任缓存、Data 和图形包的装载位置保持一致。虚拟配置不能通过真机平台检查。
+
+| 模型输入 | 第六版的观测 |
+| --- | --- |
+| 原始平台 | `ArmCpu::mapGic` 后进入 `AppleARMCPU::start`，随后 panic |
+| 仅更换 GIC | 进入 GIC 分发器和重分发器初始化、BSD 初始化，随后在启动其他核心时发生异常 |
+| 单核、虚拟 GIC 和 HVC | 进入板级 BSD 初始化，旧版电源探测时发生异常 |
+
+`platform_difference_observed` 要求观察到上述不同的 CPU 驱动路径。第三组在到达电源探测之后可以继续运行。返回 3 表示路径不符或证据不足。A710 支持指针认证，不能代表骁龙 870。这里的单核配置仍保留启动核原有的设备类型字符串，其他高通外设没有虚拟模型，未挂接任何真实 USB 或磁盘。
+
+物理地址来自[小米 Kona 设备树](https://github.com/MiCode/kernel_devicetree/blob/67080b597df1100b7813bcfc9cf80aa9bc05766d/qcom/kona.dtsi#L649-L656)。虚拟控制器与 PSCI 方法参考 [UniXNU 的 QEMU 设备树](https://github.com/UniXNU/UniXNU/blob/ccd2dc1b4e25d518e007812f39ce375164c8cebe/scripts/qemu-entry/make-dt.py#L114-L128)。地址换算依据 [ArmCpu::mapGic](https://github.com/UniXNU/UniXNU/blob/ccd2dc1b4e25d518e007812f39ce375164c8cebe/drivers/ArmCpu/ArmCpu.cpp#L516-L580)，保留 dagu 的总线基址。
 
 ## 真机仍待验证
 

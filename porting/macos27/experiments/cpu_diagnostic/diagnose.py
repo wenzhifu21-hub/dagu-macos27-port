@@ -258,6 +258,10 @@ def run(options):
         entry, args, pcs, symbols, layout_info = stage(scratch, report)
         layout_info['entry_sha256'] = build_probe(scratch, env, zig, args, entry)
         memory_info = memory(options.ram_mib)
+        if options.platform_compare:
+            import virt_platform
+            return virt_platform.compare(qemu, scratch, env, pcs, symbols.kernel,
+                                         layout_info, memory_info, options.timeout)
         observations = []
         for cpu in trace.CPUS:
             cmd = trace.command(qemu, cpu, options.ram_mib, pcs)
@@ -282,14 +286,20 @@ def main():
     cli.add_argument('--scratch', required=True, type=Path, help='existing private directory outside repositories')
     cli.add_argument('--ram-mib', type=int, choices=trace.RAM_MIB, default=8320)
     cli.add_argument('--timeout', type=int, default=35, help='per CPU, 1..60 seconds')
+    cli.add_argument('--platform-compare', action='store_true',
+                     help='compare the original and virtual platform using fixed A710 controls at 9216 MiB')
     opts = cli.parse_args()
     if not 1 <= opts.timeout <= 60:
         cli.error('--timeout must be 1..60')
+    if opts.platform_compare and opts.ram_mib != 9216:
+        cli.error('--platform-compare requires --ram-mib 9216')
     try:
         result = run(opts)
     except (ValueError, OSError, KeyError, ImportError, struct.error, subprocess.SubprocessError) as error:
         cli.exit(1, f'diagnostic failed: {error}\n')
     print(json.dumps(result, indent=2))
+    if opts.platform_compare:
+        return 0 if result['platform_difference_observed'] else 3
     return 0 if result['reproduced'] else 3
 
 

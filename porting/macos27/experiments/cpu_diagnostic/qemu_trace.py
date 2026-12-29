@@ -24,13 +24,33 @@ def command(qemu, cpu, ram_mib, pcs):
     """The two fixed, raw, local loader inputs are the only guest file interfaces."""
     if cpu not in CPUS or ram_mib not in RAM_MIB or not pcs:
         raise ValueError('unsupported CPU or RAM, or no trace points')
+    return _command(qemu, cpu, ram_mib, pcs, 'guest.bin', 'int,cpu')
+
+
+PLATFORM_FILES = {
+    'physical-map-control': 'guest.bin',
+    'virt-gic-only': 'virt-gic.bin',
+    'virt-single-cpu': 'virt-guest.bin',
+}
+
+
+def platform_command(qemu, pcs, *, platform):
+    """Fixed one-vCPU platform control. This only traces selected program counters."""
+    if not isinstance(platform, str) or platform not in PLATFORM_FILES or not pcs:
+        raise ValueError('invalid platform control')
+    guest = PLATFORM_FILES[platform]
+    return _command(qemu, 'cortex-a710', 9216, pcs, guest, 'cpu') + [
+        '-icount', 'shift=0,align=off,sleep=off']
+
+
+def _command(qemu, cpu, ram_mib, pcs, guest, logging):
     return [str(qemu), '-machine', 'virt,gic-version=3,virtualization=off,secure=off',
             '-accel', 'tcg,thread=single', '-cpu', f'{cpu},cntfrq={FREQUENCY}',
             '-smp', '1', '-m', f'{ram_mib}M', '-no-reboot', '-nodefaults',
             '-no-user-config', '-monitor', 'none', '-display', 'none', '-nic', 'none',
-            '-serial', 'stdio', '-device', 'loader,file=guest.bin,addr=0xc1004000,force-raw=on',
+            '-serial', 'stdio', '-device', f'loader,file={guest},addr=0xc1004000,force-raw=on',
             '-device', 'loader,file=entry.bin,addr=0x40200000,force-raw=on,cpu-num=0',
-            '-d', 'int,cpu', '-dfilter', ','.join(f'{pc:#x}+4' for pc in pcs)]
+            '-d', logging, '-dfilter', ','.join(f'{pc:#x}+4' for pc in pcs)]
 
 
 class Trace:

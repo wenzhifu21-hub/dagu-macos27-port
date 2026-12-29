@@ -13,6 +13,7 @@ from unittest.mock import Mock
 
 import diagnose as d
 import qemu_trace as q
+import virt_platform as v
 
 
 class LayoutTests(unittest.TestCase):
@@ -258,6 +259,101 @@ class TraceTests(unittest.TestCase):
         result = self.trace.result('max','time-limit',self,70)
         self.assertTrue(result['unpaired_return'])
         self.assertFalse(result['matched_sixth_trace'])
+
+
+class PlatformTests(unittest.TestCase):
+    def setUp(self):
+        import test_native_profile
+        self.blob = test_native_profile.ArmPlatform.blob()
+        self.original = v.unpack_adt(self.blob)
+
+    def test_three_controls(self):
+        for single in (False, True):
+            with self.subTest(single=single):
+                data = v.virt_adt(self.blob, single=single)
+                tree = v.unpack_adt(data)
+                with self.assertRaises(ValueError):
+                    v.check_arm_platform(tree)
+                self.assertEqual(tree['/device-tree/arm-io/intc']['reg'],
+                                 struct.pack('<4Q', 0x07000000, 0x10000, 0x070a0000, 0xf60000))
+                self.assertEqual(tree['/device-tree/psci']['method'], b'hvc\0' if single else b'smc\0')
+                self.assertEqual(tree['/device-tree/cpus/cpu0'], self.original['/device-tree/cpus/cpu0'])
+                self.assertEqual(len(tree), len(self.original) - (7 if single else 0))
+                self.assertEqual(len(data) < len(self.blob), single)
+                with self.assertRaises(ValueError):
+                    v.virt_adt(data, single=single)
+        v.check_arm_platform(v.unpack_adt(self.blob))
+
+    def test_no_wrong_platform_or_topology(self):
+        with self.assertRaises(ValueError):
+            v.virt_adt(self.blob.replace(b'smc\0', b'hvc\0'), single=True)
+        with self.assertRaises(ValueError):
+            v.virt_adt(self.blob, single=1)
+        with self.assertRaises(ValueError):
+            v.virt_adt(self.blob.replace(b'cpu6\0', b'cpu7\0'), single=False)
+
+    def test_fixed_guest_extents(self):
+        length = len(self.blob)
+        guest = bytearray(b'Z'*0x8000 + self.blob + b'asset sentinel')
+        struct.pack_into('<I', guest, 0x4068, length)
+        original = bytes(guest)
+        for single in (False, True):
+            other = v.guest_copy(guest, 0x4000, 0x8000, length, single=single)
+            self.assertEqual(len(other), len(guest))
+            self.assertEqual(guest, original)
+            self.assertEqual(other[:0x4068], original[:0x4068])
+            self.assertEqual(other[0x406c:0x8000], original[0x406c:0x8000])
+            self.assertEqual(other[0x8000+length:], b'asset sentinel')
+            n = struct.unpack_from('<I', other, 0x4068)[0]
+            self.assertEqual(other[0x8000:0x8000+n], v.virt_adt(self.blob, single=single))
+            self.assertEqual(other[0x8000+n:0x8000+length], bytes(length-n))
+        for args, adt, size in [(0, 0x4000, length), (1, 0x4001, length), (0x4000, 0x8004, length),
+                                 (0x4000, 0x8000, length-1), (0x4000, 0x8000, length+20)]:
+            with self.assertRaises(ValueError):
+                v.guest_copy(guest, args, adt, size, single=True)
+
+    def test_isolated_commands(self):
+        for name, filename in q.PLATFORM_FILES.items():
+            cmd = q.platform_command('qemu', [0x1000], platform=name)
+            self.assertEqual(cmd[cmd.index('-cpu')+1], 'cortex-a710,cntfrq=19200000')
+            self.assertEqual(cmd[cmd.index('-smp')+1], '1')
+            self.assertEqual(cmd[cmd.index('-d')+1], 'cpu')
+            self.assertEqual(cmd[cmd.index('-nic')+1], 'none')
+            self.assertEqual([arg for arg in cmd if 'file=' in arg], [
+                f'loader,file={filename},addr=0xc1004000,force-raw=on',
+                'loader,file=entry.bin,addr=0x40200000,force-raw=on,cpu-num=0'])
+            for arg in ('-drive', '-netdev', '-gdb', '-chardev', '-usb'):
+                self.assertNotIn(arg, cmd)
+        for bad in (True, 'virt-guest.bin', 'invalid', '../guest.bin', None):
+            with self.assertRaises(ValueError):
+                q.platform_command('qemu', [0x1000], platform=bad)
+
+    def test_stage_order_and_false_positive(self):
+        common = ['__start', '_start_first_cpu', '_arm_init', '_kernel_bootstrap_thread', 'iokit',
+                  'vm_prot_finalize', 'armcpu_start', 'gic_map']
+        bsd = common + ['gic_distributor', 'gic_redistributor', 'bsd_init', 'processor_register', 'gic_enable']
+        a = dict(stop='panic', stages=common + ['apple_cpu_start', '_panic'])
+        b = dict(stop='panic', stages=bsd + ['start_secondary', '_panic'])
+        c = dict(stop='time-limit', stages=bsd + ['board_bsd', 'psci_probe'])
+        self.assertTrue(v.difference(a, b, c))
+        self.assertFalse(v.difference(a, c, b))
+        self.assertFalse(v.difference({**a, 'stop':'time-limit'}, b, c))
+        for label in c['stages']:
+            self.assertFalse(v.difference(a, b, dict(c, stages=[x for x in c['stages'] if x != label])))
+        self.assertFalse(v.difference(a, b, dict(c, stages=c['stages']+['start_secondary'])))
+
+    def test_trace_marks_must_be_unique_and_executable(self):
+        image = Mock()
+        image.executable.return_value = True
+        k = {name: 0x1000+i*4 for i, name in enumerate(v.KERNEL_MARKS)}
+        image.symbols.side_effect = lambda family: k if family == d.KERNEL else {
+            '__ZN11AppleARMCPU5startEP9IOService': 0x3000}
+        self.assertEqual(v.marks(image, {})[0x3000], 'apple_cpu_start')
+        with self.assertRaises(ValueError):
+            v.marks(image, {0x1000:'entry'})
+        image.executable.return_value = False
+        with self.assertRaises(ValueError):
+            v.marks(image, {})
 
 
 class ProcessTests(unittest.TestCase):
