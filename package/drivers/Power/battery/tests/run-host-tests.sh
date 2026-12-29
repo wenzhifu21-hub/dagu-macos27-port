@@ -1,7 +1,7 @@
 #!/bin/sh
 # Host unit tests for package/drivers/Power/battery (no IOKit, no kernel, no device).
 #
-# The battery stack is four layers, and three of them can be checked without a board:
+# These checks run without a board:
 #
 #   1. tests/battery_hw_test.cpp     the two pure cores: fuel/DaguFuelGaugeCore.h (the BQ27Z561 1S2P
 #                                    combine) and pmic/DaguPmicPowerCore.h (the qpnp-smb5 decode and its
@@ -16,7 +16,10 @@
 #                                    through the registry's injectable clock) and the failure policy that
 #                                    keeps a bus glitch from being published as 0 % or "unplugged".
 #
-#   3. the four kernel-side TUs are gate-checked at source level: none may reference the metaclass
+#   3. tests/power_source_test.cpp   the actual UI publisher with a staged host dictionary,
+#                                    first-match snapshot and two synthetic fuel gauges.
+#
+#   4. the four kernel-side TUs are gate-checked at source level: none may reference the metaclass
 #      staging API (preModLoad/postModLoad -- the v11 AB-BA deadlock), and source/DaguPowerSource.cpp
 #      must keep OSDefineMetaClassAndStructors so the class comes from its own __DATA,__mod_init_func
 #      slot. scripts/dagu/dagu-battery.py does the object-level half of these gates (exactly one 8-byte
@@ -87,6 +90,19 @@ $CXX $SYSROOT_FLAG $COMMON_FLAGS -std=c++20 -O1 $SAN_FLAGS \
     "$MON/core/HwMonRegistry.cpp" \
     -o "$OUT/battery-hub-test"
 run_counted_suite "$OUT/battery-hub-test"
+
+echo "== battery: actual power source publication (macOS and iPadOS)"
+for profile in macos ipados; do
+    display_flag=
+    if [ "$profile" = macos ]; then
+        display_flag=-DDAGU_MACOS27_BATTERY_DISPLAY=1
+    fi
+    # shellcheck disable=SC2086
+    $CXX $SYSROOT_FLAG $COMMON_FLAGS -std=c++20 -O1 $SAN_FLAGS $display_flag \
+        -I"$REPO/package/core/Common" -I"$BATTERY" \
+        "$BATTERY/tests/power_source_test.cpp" -o "$OUT/power-source-$profile"
+    run_counted_suite "$OUT/power-source-$profile"
+done
 
 echo "== battery: kernel halves stay staging-free (no preModLoad/postModLoad, own __mod_init_func slot)"
 # Comments are filtered out first: several of these files *explain* the v11 deadlock by name, which is

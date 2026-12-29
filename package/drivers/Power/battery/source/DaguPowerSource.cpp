@@ -1,17 +1,16 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 // The battery the UI sees: dagu's fuel gauge + qpnp-smb5 charger as one IOPMPowerSource.
 //
-// This is the only place in package/Power that touches pwr_mgt. Everything below follows the 21H461
-// contract proven on the J716F (same XNU, same IOPMPowerSource ABI):
+// This is the only place in package/Power that touches pwr_mgt. The original 21H461 path follows
+// the J716F implementation:
 // refs/other/SM8150_UniXNU-j716f-Denis0x00/package/power/J716fBattery.cpp.
 //
 // The one rule that matters: publish late, once, with real data.
 //   - start() attaches to the PM root domain but does NOT registerService(). An IOPMPowerSource that is
 //     registered before it has a capacity makes springboard draw 0% and keep it until the next update;
 //     there is no "unknown" state to draw instead.
-//   - the probe calls dagu_power_source_publish() once per poll cycle, after its own fuel and PMIC
-//     polls. The hub never calls it (the hub only prints ps= from match_status): one caller, one
-//     publish path. The first call that carries a valid fuel sample fills the typed setters and
+//   - the hub calls dagu_power_source_publish() after its fuel and PMIC polls. The first
+//     call that carries a usable fuel sample fills the typed setters and
 //     the AppleRaw*/Temperature/FullyCharged keys, registers the service synchronously, checks
 //     serviceMatching("IOPMPowerSource") and logs one line.
 //   - after that, a temporarily invalid fuel sample keeps the last real capacity instead of falling back
@@ -24,6 +23,7 @@
 // no preModLoad/postModLoad window and no runtime metaclass staging: doing that from a kernel thread is an
 // AB-BA deadlock against OSKext::load() (sStalledClassesLock vs sKextLock). The state is POD; the only
 // non-trivial initializer in this object is the metaclass registration XNU runs from that slot.
+#if !defined(DAGU_POWER_SOURCE_HOST_TEST)
 #include <IOKit/IOLib.h>
 #include <IOKit/IOService.h>
 #include <IOKit/pwr_mgt/IOPM.h>
@@ -34,9 +34,15 @@
 #include <libkern/c++/OSMetaClass.h>
 #include <libkern/c++/OSNumber.h>
 #include <libkern/c++/OSSymbol.h>
+#if defined(DAGU_MACOS27_BATTERY_DISPLAY) && DAGU_MACOS27_BATTERY_DISPLAY
+#include <libkern/c++/OSBoolean.h>
+#endif
+#endif
 
 #include "types.h"
+#if !defined(DAGU_POWER_SOURCE_HOST_TEST)
 #include "debug/DebugUtil.h"
+#endif
 #include "DaguBatteryTypes.h"
 #include "DaguPowerSource.h"
 
@@ -135,6 +141,9 @@ bool DaguPowerSource::start(IOService *provider)
     fNominalChargeCapacity = OSSymbol::withCString("NominalChargeCapacity");
     fDesignCapacity = OSSymbol::withCString("DesignCapacity");
     fRawExternalConnected = OSSymbol::withCString("AppleRawExternalConnected");
+#if DAGU_MACOS27_BATTERY_DISPLAY
+    fCapacityEstimated = OSSymbol::withCString(kIOPMPSCapacityEstimatedKey);
+#endif
     /* Values, not keys: "Transport" -> "Internal" and "Type" -> "InternalBattery" is what powerd reads. */
     fTransport = OSSymbol::withCString("Internal");
     fType = OSSymbol::withCString("InternalBattery");
@@ -145,6 +154,9 @@ bool DaguPowerSource::start(IOService *provider)
         fRawCurrentCapacity == nullptr || fRawMaxCapacity == nullptr ||
         fNominalChargeCapacity == nullptr || fDesignCapacity == nullptr ||
         fRawExternalConnected == nullptr || fTransport == nullptr || fType == nullptr ||
+#if DAGU_MACOS27_BATTERY_DISPLAY
+        fCapacityEstimated == nullptr ||
+#endif
         gTransportKey == nullptr || gTypeKey == nullptr) {
         LOG_ERROR(TAG_CORE, CORE_POWER, "power source property symbols unavailable\n");
         return false;
@@ -165,6 +177,9 @@ void DaguPowerSource::stop(IOService *provider)
     OSSafeReleaseNULL(fNominalChargeCapacity);
     OSSafeReleaseNULL(fDesignCapacity);
     OSSafeReleaseNULL(fRawExternalConnected);
+#if DAGU_MACOS27_BATTERY_DISPLAY
+    OSSafeReleaseNULL(fCapacityEstimated);
+#endif
     OSSafeReleaseNULL(fTransport);
     OSSafeReleaseNULL(fType);
     OSSafeReleaseNULL(gTransportKey);
@@ -187,7 +202,13 @@ void DaguPowerSource::setNumber(const OSSymbol *key, INT64 value)
 
 void DaguPowerSource::update(const DaguFuelSample *fuel, const DaguPmicSample *pmic)
 {
+#if DAGU_MACOS27_BATTERY_DISPLAY
+    /* Each BQ27Z561 reports one half. A partial sample is valid for other consumers,
+     * but it must not replace the UI's whole-pack capacity, current or percentage. */
+    const BOOL fuelValid = fuel && fuel->valid && fuel->gaugesOnline == 3u;
+#else
     const BOOL fuelValid = (fuel != nullptr) && fuel->valid;
+#endif
     const BOOL pmicValid = (pmic != nullptr) && pmic->valid;
 
     /* Publish gate: no capacity, no battery. Registering earlier would make the menu bar draw 0% and
@@ -218,7 +239,11 @@ void DaguPowerSource::update(const DaguFuelSample *fuel, const DaguPmicSample *p
 
     if (fuelValid) {
         setVoltage(fuel->voltageMv);
+#if DAGU_MACOS27_BATTERY_DISPLAY
+        setAmperage(fuel->avgCurrentMa);
+#else
         setAmperage(fuel->currentMa);
+#endif
         setCycleCount(fuel->cycleCount);
         /* Temperature is centi-degC in the PM dictionary; the gauge reports 0.1 degC. Signed, so a sub-zero
          * pack keeps its sign instead of wrapping to a huge positive. */
@@ -241,8 +266,16 @@ void DaguPowerSource::update(const DaguFuelSample *fuel, const DaguPmicSample *p
     }
     setTimeRemaining(minutes);
 
+#if DAGU_MACOS27_BATTERY_DISPLAY
+    /* ARM macOS powerd compares both objects to kCFBooleanTrue by identity.
+     * Numeric 1 reads as false and can suppress rising percentages on AC. */
+    setPSProperty(fFullyCharged, (full || (external && fCapacity >= 100u)) ? kOSBooleanTrue : kOSBooleanFalse);
+    setPSProperty(fRawExternalConnected, external ? kOSBooleanTrue : kOSBooleanFalse);
+    setPSProperty(fCapacityEstimated, fuelValid ? kOSBooleanFalse : kOSBooleanTrue);
+#else
     setNumber(fFullyCharged, (full || (external && fCapacity >= 100u)) ? 1 : 0);
     setNumber(fRawExternalConnected, external ? 1 : 0);
+#endif
 
     /* Transport/Type identify the pack to powerd: "Transport" -> "Internal" and
      * "Type" -> "InternalBattery". The keys are their own symbols (published under the value was the D5 bug);
@@ -255,6 +288,15 @@ void DaguPowerSource::update(const DaguFuelSample *fuel, const DaguPmicSample *p
         setPSProperty(gTypeKey, const_cast<OSSymbol *>(fType));
     }
 
+#if DAGU_MACOS27_BATTERY_DISPLAY
+    /* setPSProperty only updates the pending dictionary. As in AppleSmartBattery,
+     * flush it before the first matching client can inspect the registry. */
+    updateStatus();
+    if (!fPublished && (getProperty(kIOPMPSBatteryInstalledKey) != kOSBooleanTrue ||
+                        !getProperty(kIOPMPSCurrentCapacityKey) || !getProperty(kIOPMPSMaxCapacityKey))) {
+        return;
+    }
+#endif
     if (!fPublished) {
         fPublished = true;
         /* Synchronous: this thread has to observe the match result (and the hub's one INFO line) before the
@@ -269,7 +311,9 @@ void DaguPowerSource::update(const DaguFuelSample *fuel, const DaguPmicSample *p
                  charging ? " chg" : "", external ? " ext" : "", match);
     }
 
+#if !DAGU_MACOS27_BATTERY_DISPLAY
     updateStatus();
+#endif
 
     /* Only a real change: IOPMrootDomain reacts to the AC-adaptor *transition*, and telling it "connected"
      * for the state the machine booted in looks like a cable that was just plugged in. */

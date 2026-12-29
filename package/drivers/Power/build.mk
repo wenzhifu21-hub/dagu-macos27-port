@@ -20,6 +20,7 @@ STRINGS        := power.battery.temp_deci_c
 ifeq ($(UNIXNU_XNU_TARGET),macosx)
 # Omit the charging write transport even if a boot argument is missing or overridden.
 DEFINES += DAGU_CHARGER_OBSERVER=1
+DEFINES += DAGU_MACOS27_BATTERY_DISPLAY=1
 EXPORTS += dagu_charger_observer
 endif
 include $(BUILD_MODULE)

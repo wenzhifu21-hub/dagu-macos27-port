@@ -10,9 +10,9 @@
  * early would let the power manager read an empty/default properties dictionary and publish 0% to the
  * status bar; there is no way to take that back once springboard has drawn it.
  *
- * Publication order per cycle:
- *   setters -> typed setPSProperty values -> registerService (first publish only) -> updateStatus ->
- *   adapter notification on a change.
+ * On macOS, publish the first complete pair of gauges into IORegistry before service matching.
+ * While either gauge is missing, keep the last whole-pack readings and flag them as estimated.
+ * The original iPadOS path registers before its first updateStatus().
  *
  * DaguPowerSource.cpp is linked as a normal kernel object with its __DATA,__mod_init_func
  * intact so its OSMetaClass registers during early single-threaded boot (IOPMPowerSource lives
@@ -25,10 +25,18 @@
 
 #if defined(__cplusplus)
 
+#ifndef DAGU_MACOS27_BATTERY_DISPLAY
+#define DAGU_MACOS27_BATTERY_DISPLAY 0
+#endif
+
+#if defined(DAGU_POWER_SOURCE_HOST_TEST)
+#include "../tests/PowerSourceStub.h"
+#else
 #include <IOKit/IOService.h>
 #include <IOKit/pwr_mgt/IOPM.h>
 #include <IOKit/pwr_mgt/IOPMPowerSource.h>
 #include <IOKit/pwr_mgt/RootDomain.h>
+#endif
 
 /* One IOPMPowerSource for the tablet's single battery (the 1S2P pack reads as one cell).
  *
@@ -61,6 +69,9 @@ private:
     const OSSymbol *fNominalChargeCapacity = nullptr;
     const OSSymbol *fDesignCapacity = nullptr;
     const OSSymbol *fRawExternalConnected = nullptr;
+#if DAGU_MACOS27_BATTERY_DISPLAY
+    const OSSymbol *fCapacityEstimated = nullptr;
+#endif
     const OSSymbol *fTransport = nullptr;
     const OSSymbol *fType = nullptr;
 

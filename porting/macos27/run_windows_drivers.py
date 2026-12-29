@@ -138,6 +138,10 @@ static inline int clock_gettime(int clock, struct timespec *ts) {
     suite('battery_hub', registry, compile_unit(battery / 'tests/battery_hub_test.cpp', 'c++20',
                                                [PKG, COMMON, battery], '-DHW_MONITOR_HOST_TEST',
                                                '-Wdeprecated-enum-compare-conditional'))
+    for profile in ('macos', 'ipados'):
+        defs = ['-DDAGU_MACOS27_BATTERY_DISPLAY=1'] if profile == 'macos' else []
+        suite('power_source_' + profile, compile_unit(battery / 'tests/power_source_test.cpp',
+                                                     'c++20', [COMMON, battery], *defs))
     suite('rtc', compile_unit(power / 'rtc/tests/rtc_host_tests.cpp', 'c++17', [COMMON, power / 'rtc']))
     syshook = PKG / 'core/SysHook'
 
