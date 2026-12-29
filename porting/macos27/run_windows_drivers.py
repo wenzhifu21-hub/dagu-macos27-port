@@ -184,6 +184,10 @@ int fps(DaguDispFpsTracker *tracker, UINT64 now) {
         suite('backlight_' + profile, compile_unit(backlight / 'tests/backlight_host_test.cpp',
               'c++20', backlight_includes, *defs))
     touch_includes = [PKG, COMMON, COMMON / 'mmio', QCOM / 'geni', QCOM, TOUCH]
+    for test, file, language in (('cover_parse', 'test_nanosic803.c', 'c11'),
+                                 ('cover_hid', 'cover_stream_test.cpp', 'c++17')):
+        suite(test, compile_unit(TOUCH / 'cover' / file, language, touch_includes,
+                                 '-fsanitize=undefined', '-fsanitize-trap=undefined'))
     suite('mac_pointer', compile_unit(TOUCH / 'tests/mac_pointer_test.cpp', 'c++17', touch_includes))
     suite('mac_screen', compile_unit(TOUCH / 'tests/mac_screen_test.cpp', 'c++17', touch_includes))
     suite('pen_v2', compile_unit(TOUCH / 'tests/test_hx_pen.c', 'c11', touch_includes))
@@ -234,7 +238,8 @@ int fps(DaguDispFpsTracker *tracker, UINT64 now) {
         suite(source.stem, compile_unit(source, 'c++17', includes, *opts), registry, *debug, *extra)
     print('PASS: Windows logic tests (HWMonitor and concurrency, Board and SysHook including both OS profiles, '
           'USB CDC, Power, Charging, Battery, RTC, Audio ABI and stream, Display, Backlight, macOS pointer and direct touch, '
-          'Touch, CPU governor, EPSS, thermal and 12 Sensors suites). No sanitizers or IOKit runtime.')
+          'Touch, Nanosic cover, CPU governor, EPSS, GPU DCVS, thermal and 12 Sensors suites). '
+          'UBSan traps on cover tests. No IOKit runtime.')
 
 
 if __name__ == '__main__':
