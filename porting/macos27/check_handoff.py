@@ -57,6 +57,36 @@ def unpack_adt(blob):
     return nodes
 
 
+def check_arm_platform(tree):
+    """Verify the physical dagu contract. QEMU virt uses a different GIC and PSCI method."""
+    # MiCode/kernel_devicetree@67080b597df1100b7813bcfc9cf80aa9bc05766d
+    # qcom/kona.dtsi:68-270,344-346,649-656. ArmCpu::mapGic uses 64-bit bus ranges.
+    base = '/device-tree'
+    psci = tree.get(base + '/psci', {})
+    require(psci.get('method') == b'smc\0' and psci.get('compatible') == b'arm,psci-1.0\0',
+            'wrong dagu PSCI service or method')
+    bus = tree.get(base + '/arm-io', {})
+    gic = tree.get(base + '/arm-io/intc', {})
+    require(bus.get('ranges') == struct.pack('<3Q', 0, 0x01000000, 0x17000000),
+            'unexpected arm-io address translation')
+    require(gic.get('compatible') == b'arm,gic-v3\0' and gic.get('interrupt-controller') == b'' and
+            gic.get('#interrupt-cells') == struct.pack('<I', 4) and
+            gic.get('redistributor-stride') == struct.pack('<Q', 0x20000),
+            'wrong GICv3 binding')
+    require(gic.get('reg') == struct.pack('<4Q', 0x17a00000 - 0x01000000, 0x10000,
+                                          0x17a60000 - 0x01000000, 8 * 0x20000),
+            'wrong dagu distributor or redistributor range')
+    cpus = base + '/cpus/'
+    require({p for p in tree if p.startswith(cpus)} == {cpus + f'cpu{i}' for i in range(8)}, 'CPU nodes')
+    for i in range(8):
+        cpu = tree[cpus + f'cpu{i}']
+        require(cpu.get('reg') == struct.pack('<I', 256*i) and cpu.get('device_type') == b'cpu\0' and
+                cpu.get('compatible') == (b'arm,cortex-a55\0' if i < 4 else b'arm,cortex-a77\0') and
+                cpu.get('state') == (b'waiting\0' if i else b'running\0') and
+                cpu.get('cluster-type') == struct.pack('<I', ord('E' if i < 4 else 'P')) and
+                cpu.get('timebase-frequency') == struct.pack('<I', 19200000), f'bad CPU {i}')
+
+
 def check_adt(blob, args):
     tree = unpack_adt(blob)
     base = '/device-tree'
@@ -80,14 +110,7 @@ def check_adt(blob, args):
     mapping = tree[base + '/chosen/memory-map']
     require(set(mapping) == {'name', 'PackedRAMDisk', 'TrustCache', 'GpuAddon'} and
             all(data == bytes(16) for key, data in mapping.items() if key != 'name'), 'bad loader slots')
-    require(tree[base + '/psci']['method'] == b'smc\0', 'PSCI method')
-    require(len([p for p in tree if p.startswith(base + '/cpus/')]) == 8, 'CPU count')
-    for i in range(8):
-        cpu = tree[base + '/cpus/cpu' + str(i)]
-        require(cpu['reg'] == struct.pack('<I', 256*i) and
-                cpu['state'] == (b'waiting\0' if i else b'running\0') and
-                cpu['cluster-type'] == struct.pack('<I', ord('E' if i < 4 else 'P')) and
-                cpu['timebase-frequency'] == struct.pack('<I', 19200000), f'bad CPU {i}')
+    check_arm_platform(tree)
     keys = [arg.partition('=')[0] for arg in args]
     require(len(set(keys)) == len(keys), 'duplicate kernel arguments')
     for value in ('dagu-sensors=4096', 'dagu-epss=0',

@@ -1,12 +1,69 @@
 """Synthetic regressions for the native arm64e compile baseline."""
 import copy
 import hashlib
+import struct
 import tomllib
 import unittest
 from unittest.mock import Mock
 
 import check_macos_static as profile
 from check_final_kernel import check_native_link
+from check_handoff import check_arm_platform, devicetree, unpack_adt
+
+
+class ArmPlatform(unittest.TestCase):
+    @staticmethod
+    def tree():
+        node = devicetree.node
+        u32 = lambda x: struct.pack('<I', x)
+        cpu = [node(f'cpu{i}', [
+            ('reg', u32(i << 8)), ('device_type', b'cpu\0'),
+            ('compatible', b'arm,cortex-a55\0' if i < 4 else b'arm,cortex-a77\0'),
+            ('state', b'waiting\0' if i else b'running\0'),
+            ('cluster-type', b'E\0\0\0' if i < 4 else b'P\0\0\0'),
+            ('timebase-frequency', u32(19_200_000))]) for i in range(8)]
+        intc = node('intc', [
+            ('reg', struct.pack('<4Q', 0x16a00000, 0x10000, 0x16a60000, 0x100000)),
+            ('interrupt-controller', b''), ('#interrupt-cells', u32(4)),
+            ('redistributor-stride', struct.pack('<Q', 0x20000)), ('compatible', b'arm,gic-v3\0')])
+        return unpack_adt(node('device-tree', children=[
+            node('cpus', children=cpu),
+            node('psci', [('method', b'smc\0'), ('compatible', b'arm,psci-1.0\0')]),
+            node('arm-io', [('ranges', struct.pack('<3Q', 0, 0x01000000, 0x17000000))], [intc])]))
+
+    def test_physical_platform(self):
+        tree = self.tree()
+        check_arm_platform(tree)
+        for path, props in tree.items():
+            for prop in props.keys() - {'name'}:
+                for delete in (False, True):
+                    with self.subTest(path=path, prop=prop, delete=delete), self.assertRaises(ValueError):
+                        bad = copy.deepcopy(tree)
+                        if delete:
+                            del bad[path][prop]
+                        else:
+                            bad[path][prop] += b'\0'
+                        check_arm_platform(bad)
+
+    def test_reject_virtual_or_incomplete_platform(self):
+        tree = self.tree()
+        for path, prop, value in [
+                ('psci', 'method', b'hvc\0'),
+                ('arm-io/intc', 'reg', struct.pack('<4Q', 0x07000000, 0x10000, 0x070a0000, 0xf60000)),
+                ('arm-io/intc', 'redistributor-stride', struct.pack('<Q', 0x40000)),
+                ('cpus/cpu7', 'reg', struct.pack('<I', 7)),
+                ('cpus/cpu0', 'timebase-frequency', struct.pack('<I', 62_500_000)),
+                ('cpus/cpu4', 'cluster-type', b'E\0\0\0')]:
+            with self.subTest(path=path, prop=prop), self.assertRaises(ValueError):
+                bad = copy.deepcopy(tree)
+                bad['/device-tree/' + path][prop] = value
+                check_arm_platform(bad)
+        with self.assertRaises(ValueError):
+            del tree['/device-tree/cpus/cpu7']
+            check_arm_platform(tree)
+        with self.assertRaises(ValueError):
+            tree['/device-tree/cpus/cpu8'] = tree['/device-tree/cpus/cpu6']
+            check_arm_platform(tree)
 
 
 class NativeProfile(unittest.TestCase):
