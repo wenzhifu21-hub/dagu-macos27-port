@@ -40,6 +40,11 @@ BOOL dagu_fuel_gauge_init(VOID);
  * caller at a time (the hub's poll). */
 BOOL dagu_fuel_gauge_poll(DaguFuelSample *out);
 
+#if defined(DAGU_MACOS27_BATTERY_DISPLAY) && DAGU_MACOS27_BATTERY_DISPLAY
+/* Same bus transaction as poll. The UI copy has its own validity bit. */
+BOOL dagu_fuel_gauge_poll_display(DaguFuelSample *out, DaguFuelSample *display);
+#endif
+
 #ifdef __cplusplus
 }
 #endif

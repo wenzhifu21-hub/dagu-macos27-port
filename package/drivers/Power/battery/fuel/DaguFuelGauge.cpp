@@ -39,6 +39,9 @@
  */
 #include "DaguFuelGauge.h"
 #include "DaguFuelGaugeCore.h"
+#if defined(DAGU_MACOS27_BATTERY_DISPLAY) && DAGU_MACOS27_BATTERY_DISPLAY
+#include "DaguFuelDisplay.h"
+#endif
 #include "debug/DebugUtil.h"
 
 /* The three shared authorities this file delegates to (package/_Qcom on the include path; a build
@@ -231,7 +234,7 @@ bool prepareEngine(Gauge &gauge, UINT64 base)
 
 /* Reads both gauges and combines them; the only logging here is DEBUG/VERBOSE plus the
  * WARN when a gauge that was answering stops. */
-bool readSample(DaguFuelSample *out)
+bool readSample(DaguFuelSample *out, DaguFuelSample *display = nullptr)
 {
     DaguRawGauge raw[2] = {};
     for (UINT32 index = 0; index < 2; ++index) {
@@ -249,6 +252,11 @@ bool readSample(DaguFuelSample *out)
         }
     }
     dagu_fg_combine(&raw[kMaster], &raw[kSlave], out);
+#if defined(DAGU_MACOS27_BATTERY_DISPLAY) && DAGU_MACOS27_BATTERY_DISPLAY
+    if (display) daguFuelForDisplay(raw[kMaster], raw[kSlave], *out, *display);
+#else
+    (VOID)display;
+#endif
     LOG_VERBOSE(TAG_CORE, CORE_POWER,
                 "m[ok=%d V=%u i=%d rm=%u fcc=%u soc=%u t=%d] "
                 "s[ok=%d V=%u i=%d rm=%u fcc=%u soc=%u t=%d]\n",
@@ -322,13 +330,26 @@ BOOL dagu_fuel_gauge_init(void)
     return gReady;
 }
 
-BOOL dagu_fuel_gauge_poll(DaguFuelSample *out)
+static BOOL pollSamples(DaguFuelSample *out, DaguFuelSample *display)
 {
-    if (!out) return false;
+    if (!out || out == display) return false;
+    if (display) dagu_fuel_sample_zero(display);
     if (!gInitDone) (void)dagu_fuel_gauge_init();
     if (!gReady) {
         dagu_fg_combine(nullptr, nullptr, out);
         return false;
     }
-    return readSample(out);
+    return readSample(out, display);
 }
+
+BOOL dagu_fuel_gauge_poll(DaguFuelSample *out)
+{
+    return pollSamples(out, nullptr);
+}
+
+#if defined(DAGU_MACOS27_BATTERY_DISPLAY) && DAGU_MACOS27_BATTERY_DISPLAY
+BOOL dagu_fuel_gauge_poll_display(DaguFuelSample *out, DaguFuelSample *display)
+{
+    return pollSamples(out, display);
+}
+#endif

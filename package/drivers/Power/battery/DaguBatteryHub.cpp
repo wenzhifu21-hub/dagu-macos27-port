@@ -82,7 +82,12 @@ VOID openLogMasks(VOID)
 VOID collectOnce(VOID)
 {
     DaguFuelSample fuel = {};
+#if DAGU_MACOS27_BATTERY_DISPLAY
+    DaguFuelSample display = {};
+    const BOOL fuelOk = dagu_fuel_gauge_poll_display(&fuel, &display);
+#else
     const BOOL fuelOk = dagu_fuel_gauge_poll(&fuel);
+#endif
     if (fuelOk) {
         gSnapshot.fuel = fuel;
     } else {
@@ -104,7 +109,11 @@ VOID collectOnce(VOID)
     /* Then the UI-facing object. A null sample is legal after the first publish (the charger alone still
      * drives adapter/charging state); before it, DaguPowerSource publishes nothing at all. */
     if (gPowerSourceStarted) {
+#if DAGU_MACOS27_BATTERY_DISPLAY
+        dagu_power_source_publish(display.valid ? &display : nullptr, pmicOk ? &pmic : nullptr);
+#else
         dagu_power_source_publish(fuelOk ? &fuel : nullptr, pmicOk ? &pmic : nullptr);
+#endif
     }
 
     gPollCount++;

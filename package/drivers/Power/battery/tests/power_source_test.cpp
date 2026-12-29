@@ -3,6 +3,7 @@
 #include <stdio.h>
 #include "types.h"
 #include "fuel/DaguFuelGaugeCore.h"
+#include "fuel/DaguFuelDisplay.h"
 #define DAGU_POWER_SOURCE_HOST_TEST 1
 #include "../source/DaguPowerSource.cpp"
 
@@ -131,6 +132,65 @@ int main()
     CHECK(visible.get("CapacityEstimated") == kOSBooleanFalse);
     CHECK(visible.get("FullyCharged") == kOSBooleanTrue);
     CHECK(visible.get("AppleRawExternalConnected") == kOSBooleanTrue);
+    pmic.isFull = false;
+    a = half(50);
+    b = half(51);
+    a.dcMah = b.dcMah = 0;
+    DaguFuelSample display{};
+    auto publish = [&] {
+        dagu_fg_combine(&a, &b, &sample);
+        daguFuelForDisplay(a, b, sample, display);
+        dagu_power_source_publish(display.valid ? &display : nullptr, &pmic);
+    };
+    publish();
+    CHECK(sample.designMah == 9000 && sample.rsocPct == 50);
+    CHECK(visible.number("DesignCapacity") == 10000 && visible.number("CurrentCapacity") == 51);
+    a.dcMah = b.dcMah = 4500;
+    publish();
+    CHECK(display.valid && visible.number("DesignCapacity") == 9000);
+    b.dcMah = 0xffff;
+    publish();
+    CHECK(visible.number("DesignCapacity") == 9500);
+    a.dcMah = 5000;
+    b.dcMah = 5000;
+    a.fccMah = 3000;
+    b.fccMah = 4000;
+    a.rsoc = 0;
+    b.rsoc = 100;
+    a.rmMah = 0;
+    b.rmMah = 4000;
+    publish();
+    CHECK(display.rsocPct == 58 && sample.rsocPct == 57);
+    CHECK(visible.number("DesignCapacity") == 10000 && visible.number("CurrentCapacity") == 58);
+    a.rsoc = 0xffff;
+    publish();
+    CHECK(!display.valid && sample.valid && visible.get("CapacityEstimated") == kOSBooleanTrue);
+    a.rsoc = 0;
+    a.fccMah = 0;
+    publish();
+    CHECK(!display.valid && visible.number("CurrentCapacity") == 58);
+    a.fccMah = 0xffff;
+    publish();
+    CHECK(!display.valid && sample.valid);
+    a.fccMah = 3000;
+    a.rmMah = 0xffff;
+    publish();
+    CHECK(!display.valid && sample.valid);
+    a = b = half(64);
+    publish();
+    CHECK(display.valid && visible.number("CurrentCapacity") == 64);
+    CHECK(visible.get("CapacityEstimated") == kOSBooleanFalse);
+    for (UINT32 first = 0; first <= 100; ++first) {
+        for (UINT32 second = 0; second <= 100; ++second) {
+            a = half((UINT16)first);
+            b = half((UINT16)second);
+            dagu_fg_combine(&a, &b, &sample);
+            daguFuelForDisplay(a, b, sample, display);
+            CHECK(display.valid && display.rsocPct == (first + second + 1u) / 2u);
+            CHECK(display.tempDeciC == sample.tempDeciC && display.fccMah == sample.fccMah &&
+                  display.currentMa == sample.currentMa && sample.rsocPct == (first + second) / 2u);
+        }
+    }
 #else
     CHECK(visible.number("FullyCharged") == 1 && visible.number("AppleRawExternalConnected") == 1);
 #endif
