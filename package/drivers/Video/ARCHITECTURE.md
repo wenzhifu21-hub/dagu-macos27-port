@@ -4,13 +4,33 @@
 > **本文是架构与硬件事实的单一事实来源**；改架构级内容（入口、协议、寄存器、模块边界、投递链）
 > 时**直接改对应章节**并在 §8 变更记录留一行，不要往文末追加"补充说明"。
 >
-> 最后更新：**2026-12-14（v154）**——M2 `AppleD5500` 服务（v138–v145）、M3 真实码流/OPP/4K（v146–v151）、M4 `NV12_128` 零拷贝（v152）、M4.5 多会话/缓存门禁/拆锁（v153/v154）全部真机验收；**下一焦点 M5 硬件编码**。
+> 2026-12-29 更新 macOS 27.3 的 IOSurface 接口。带 v136–v159 编号的真机记录均来自 iPadOS 21H461。
 > 目录沿革：本包 2026-12-16 按「1 个一级目录 = 1 个 `.a`」规范迁回顶层单包目录（旧媒体目录口径的迁移细节见 §8）；
 > 2026-12-17 整仓重整后现位于 **`package/drivers/Video/`**（同层 `package/drivers/Audio/`）。
 
 ---
 
 ## 0. 现在在哪里（一页读懂）
+
+<a id="macos27"></a>
+### macOS 27.3 的 IOSurface 接口
+
+| 阶段 | 约束与验证方式 |
+|---|---|
+| Stage A | `DaguVideoSurface.o` 无 IOSurface 适配器引用。`MakeKernelSurfaceOps` 清空输出并返回失败。保留的 IOSurface 扩展提供真实符号用于 ABI 核对。 |
+| Stage B | `scripts/dagu/macos27_video.py` 检查 26C5035r 的扩展 UUID、17 个符号、代码区间和方法摘要。仅对跨扩展的可执行目标规范化直接 BL 位移。Display 生成带 BTI 的直接分支。Video 每次按阶段重建并检查实际导入符号。 |
+| 最终内核 | `porting/macos27/check_final_kernel.py --video-surface` 对照本次链接的 IOSurface 逐个核对入口、目标和三个视频服务函数。此项只证明链接关系。 |
+
+服务按客户端 task 和 surface ID 查找，根服务未就绪时允许下一次申请重试。
+`services/DaguMacSurface.h` 在锁内拒绝受保护、压缩、分块或带分配偏移的数据。
+映射仅接受原始字节环、L008、双平面 420v/420f。所有平面须在分配区内、顺序独立且满足行跨度和色度尺寸。
+几何检查失败不向调用方提交部分数据。此路径不使用 21H461 的固定地址表。
+
+Windows 用 `porting/macos27/run_windows_drivers.py` 运行 13 套宿主测试并解析 9 个二进制 plist。
+macOS 用 `tests/run-host-tests.sh` 运行同一批测试，plist 交给系统 plutil 检查。
+这些检查未覆盖设备 MMIO、Venus 固件执行、VideoToolbox 会话或硬件帧率。
+
+### iPadOS 21H461 的运行记录
 
 **一句话**：用 **Venus（IRIS2）真硬件**解码 H.264/HEVC，让 21H461 的
 `VideoToolbox → H264H8.videodecoder → IOService("AppleD5500")` 这条**原封不动**的苹果栈落到我们的
@@ -691,6 +711,7 @@ package/drivers/
 
 | 日期 | 变更 |
 |---|---|
+| 2026-12-29 | 为 macOS 27.3 单列两阶段链接、线性平面约束与宿主验证范围。|
 | 2026-12-13 | **M0 建档**。① 21H461 链路与 `AppleD5500` 8-selector 契约落定（尺寸全量、`HEVCSupported` 门控、sel3/sel4 首 dword `< 0x81`（M2 更正：早期记为 `≥ 0x81`，方向反了）、sel7 异步、sel6 无调用点），并明确 **21H461 无 paravirt/AppleAVD** ⇒ 只能同名 IOService 接管；② IRIS2 硬件规范逐条取证：4 窗口 + 5 MiB carveout（`fdt:37580/3723/7327/39596/11848`）、GDSC 顺序由 DT `-supply` 属性序决定（`msm_vidc_res_parse.c:511` + `hfi_common.c:4058`，`mvs0c@0xabf0bf8` → `mvs0@0xabf0d18`）、上电四步不可换（`hfi_common.c:4298`）、IRQ SPI 174 ⇒ INTID 206（`fdt:37581`，level-high，4-cell）、ucregion 寄存器组（`hfi_iris2.c:154-174`）与 `SHARED_QSIZE` 构成（`hfi_common.h:87-107`）、HFI 版本从固件问（`HFI_PROPERTY_SYS_IMAGE_VERSION`）、PAS 9 全序列（`fdt:7336` + `hfi_iris2.c:391-421`）、venus_ns SID `0x2100` 且 3 个 secure SID 全部跳过；③ stateful 取舍 + `HFI_PROP_DECODE_ORDER_OUTPUT` 作为可选重排手段（须先读 caps）；④ NV12 Linear → `IOSurface` 的 **seed 递增铁证**（`OfflineMetalFrontend.mm:311` 早退）+ `dc civac` + YCbCr 并发上限 3（`NativeMetalYCbCr.rs:20`）；⑤ 目录与分层铁律；⑥ 判据表（每阶段一行实证日志）。 |
 | 2026-12-13 | **v129 真机实测落档**。① §2.5 记录 PAS 9 实通与固件形态（13 段/946,028 B）；② §2.4 记录 `SYS_INIT_DONE` 2 ms / `err=0` / `props=77` / 版本串 `VIDEO.VPU.1.0-00113-PROD-1`、`SESSION_INIT_DONE sid=1`；③ §2.6 记录 `apps_smmu` 私有 translating **CB=71**（SID `0x2100`）；④ §2.3 记录 INTID 206 实收、`count==ack`；⑤ §5 判据表加"真机 ✅ / v130"状态列。 |
 | 2026-12-13 | **v130 协议差异与目录/规范同步**。① 新增 §2.7 **编解码能力矩阵 × 21H461**（H.264/HEVC P0、VP9 P2、VP8 P3、MPEG-2 不做、AV1 无硬件、JPEG 属 camera 域）；② §3.2 重写为 **split-mode DPB**（`OUTPUT`=`NV12_UBWC` + `OUTPUT2`=线性 `NV12` + `VDEC_MULTI_STREAM`），并记录硬件最小分辨率 **96×96**；③ 新增 §3.3 **内部缓冲 Host 侧计算**（`SCRATCH`/`SCRATCH_1`/`PERSIST_1`，`core/Iris2BufferCalc.h`），记录 `BUFFER_REQUIREMENTS` 触发 `SYS_ERROR 0xdeadbead`、`FRAME_SIZE` 属 `HFI_BUFFER_INPUT`、解码器不发 `CONFIG_FRAME_RATE`、`SYS_ERROR` 必 dump SFR；④ §4 重写为统一媒体目录 **`package/Media/{Audio,Video}`** 与 `core/ hfi/ codec/ services/ include/ firmware/ tests/` 分层，新增 §4.3 **编码规范**（`package/core/Common/types.h` + freestanding C++17 + 零 STL/零静态构造器）与 §4.4 **构建脚本**（`dagu-media-video.py`，原 `dagu-video.py`）；⑤ 全量路径迁移到 `package/Media/Video/`（历史路径）、`kernel/` → `core/`；⑥ §7 新增关键决策摘要表（D1–D9）。 |

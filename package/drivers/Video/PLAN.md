@@ -2,7 +2,7 @@
 
 > 这是**计划与进度**的唯一权威文档；架构、契约、寄存器、判据见 [`ARCHITECTURE.md`](ARCHITECTURE.md)。
 > 规则：每次推进**就地修订**对应小节，并在 §9 变更记录留一行；**不要只在文末追加**。
-> 时间基准：北京时间。最近更新：**2026-12-16（`72b02b3` / `boot-mk-build-20261216-1721.img`）**（**M0–M4.5 解码 + M5.0/M5.1 编码全线真机验收通过**，并已随整仓重构统一迁回顶层 **`package/drivers/Video/`** + GNU Make `build.mk` 单归档 `libDaguVideo.a` 真机回归通过）。
+> 时间基准为北京时间。2026-12-29 更新了 macOS 27.3 的接口和宿主验证。下文 v136–v159 与 `72b02b3` 的真机记录来自 iPadOS 21H461。
 >
 > 目录归属：本包 2026-12-16 按「1 个一级目录 = 1 个 `.a`」规范迁回顶层单包目录；2026-12-17 整仓重整后现位于
 > **`package/drivers/Video/`**（同层 `package/drivers/Audio/`，暂无 `Camera/`）。迁移沿革见 §9。
@@ -10,6 +10,12 @@
 ---
 
 ## §0 一句话现状
+
+**macOS 27.3（26C5035r）** 已有独立的 IOSurface 适配代码。Windows 跑过 13 套视频宿主测试、
+9 个二进制 plist 样本和 17 个方法的 ABI 对照。详见 [macOS 的验证范围](ARCHITECTURE.md#macos27)。
+当前公开构建没有 Venus 固件，macOS 配置未开启硬件编解码，尚无 macOS 真机视频成绩。
+
+**以下为 iPadOS 21H461 历史记录。**
 
 **M0–M4.5 解码 + M5.0/M5.1 编码全线真机验收通过（v136 → v159）：**M0（协议/ABI/DT/文档）、M1（128×128 I_PCM）、M1.5（1080p 真实码流 + scatter-gather SMMU）、**M2（`AppleD5500`/`AppleD5500UserClient` 双归档、`dagu-video=1` 开机自动发布、`IOSurface` 13 符号绑定）、M3（真实 SPS 准入 + 共享 `DaguRpmh` + IRIS2 四档 OPP + 63 槽记录环，720p60/1080p60/4K30/4K60 全通）、M4（`COLOR_FMT_NV12_128` + SMMU Dummy-Page 零拷贝直出 `IOSurface`）、M4.5（IRIS2 多会话并发 + fail-closed `dc civac` 门禁 + `OpenSession` 两阶段拆锁）、M5.0（IRIS2 `venc` 编码引擎 + `video.enctest`）、M5.1（路线 A `AppleVideoToolboxParavirtualizationDriver` `,ver=3`：`VtParavirt` 服务 + 协议状态机 + 硬件编码桥，WebCodecs H.264/HEVC 全绿）。**
 **下一焦点 = M5 之后的顺延项**（`realtime`/`ftvc` 路由、长稳与 Jetsam 观察、UBWC、10-bit/P010、VP9 解码 P2，见 §8）。
@@ -471,6 +477,10 @@ dtc -I dts -O dts \
 
 ## §8 下一步（按序）
 
+macOS 需先核对同机型 Venus 固件、26C5035r 的 VideoToolbox 客户端和服务协议。进入系统后，
+先验证服务发布、第一帧内容、缓冲区归还和软解回退，再测并发、帧率、功耗和温度。
+以下事项针对 iPadOS。
+
 1. ~~v130 收口 M1~~ ✅（128×128 PASS，v136）；~~v137 收口 M1.5 1080p~~ ✅；~~M2 `AppleD5500` 服务~~ ✅（v145）；~~M3 真实码流/OPP/4K~~ ✅（v151）；~~M4 零拷贝直出~~ ✅（v152）；~~M4.5 多会话/拆锁~~ ✅（v154）；~~M5.0 IRIS2 编码引擎 + `video.enctest`~~ ✅；~~M5.1 `VtParavirt`（`,ver=3`）~~ ✅（v155–v159，WebCodecs 10/10 零丢帧）；
 2. **`latencyMode:'realtime'` 的 `ftvc` 路由**（当前唯一功能性缺口）：WebCodecs `realtime` 请求被 Apple `VideoProcessing` 私有 `ftvc` 通道接走，paravirt 会话收不到；需逆 `ftvc` 的 UserClient/selector 再决定是否接；
 3. **长稳与资源回收**：25 s 1080p 无限循环后的 `WebKit.GPU` 3.0 GB + `videocodecd` 1.27 GB Jetsam——先量 `IOSurface`/`CVPixelBuffer` 的持有链（`Eemt` `,sbf` 原子树、`Epba` 出去的 pixel buffer 属性），必要时加引用计数自检；
@@ -488,6 +498,7 @@ dtc -I dts -O dts \
 
 | 日期 | 变更 |
 |---|---|
+| 2026-12-29 | macOS 27.3 将 Stage A 与 B 的 IOSurface 引用分开检查。Windows 增加几何边界、HEVC 宽字段和二进制 plist 回归。|
 | 2026-12-13 | **M0 建档收口**。① `ARCHITECTURE.md` 新建（链路 / 8-selector 契约 / IRIS2 硬件 / 数据通路 / 判据 / 目录分层；v130 起目录改为 §3 统一媒体布局）；② 本文件新建（§0 现状 / §1 固件阻塞 / §2 五个里程碑与判据 / §3 十条风险 / §4 DT 验证记录 / §5 六条决策 / §7 下一步）；③ `firmware/.gitignore`（`*.mdt` `*.b*` `*.mbn` `*.elf` `*.bin` + 全忽略 + 白名单）与 `firmware/README.md`，`git check-ignore` 逐文件实测；④ `dts/dagu.dts` 纯新增 135 行：`pil_video_region@86e00000`（5 MiB no-map）+ `videocc@abf0000` / `vidc@aa00000`（`interrupts = <0 0xae 4 0>`）/ `qcom,venus@aab0000`（PAS 9），全部 `disabled`，`dtc` 1.8.1 零告警；⑤ `_work/modules/media/` 设计文档与 `_work/index.md` 登记。 |
 | 2026-12-13 | **M1 内核骨架 + XNU 编译链接通过**。① `core/Iris2Power.{h,cpp}`（`mvs0c→mvs0` GDSC、GCC/VideoCC 复位时钟、HPG 6.1.2 下电）、`core/Iris2Pas.{h,cpp}`（PAS 9 `0x86e00000` 5 MiB，支持 split `.mdt+.bXX` 与单文件 `.mbn`）、`core/Iris2Smmu.{h,cpp}`（`apps_smmu@15000000` SID `0x2100` 私有 translating CB + 32-bit IOVA 窗口避开 >4 GiB 截断）；② `core/Iris2Device.{h,cpp}`（Boot/`CTRL_STATUS`/SFR/INTID 206+轮询/HFI 会话状态机/`SEQ_CHANGED` 重算）、`codec/H264/Iris2SelfTest.{h,cpp}`（内置 H.264 I_PCM IDR 自测流）、`core/DaguVideoEntry.{h,cpp}`（`dagu_video_late_start` + `dagu_video_handle_command` `video.*`）；③ `hfi/Iris2HfiPacket.*` + `hfi/Iris2HfiQueue.*`、`include/Iris2FirmwareBlob.h`、`board.toml` `[kernel].archives`、`configs/dagu_defconfig` `force_load`、`DaguDisplayGlue.cpp` & `DaguUsbCdc.cpp` 弱符号接入；④ 宿主机 4 套件 **1,667/1,667 checks PASS**（ASan+UBSan 全绿，0 静态构造器），真实 XNU SDK `build-all.sh kernel` **exit 0 / 0 warning**，`libDaguVideo.a`（784,880 B，10 成员）强定义链接入 `kernel.macho`（`fdb0ed1d…`，+104 KiB）。 |
 | 2026-12-13 | **v129 真机 bringup 全通**。① 固件 13 段（`venus.mdt` + `b00..b10` + `b19`，**946,028 B**）入库并 `.gitignore` 实测 IGNORED；② `video.bringup` 323 ms 打通：GDSC `mvs0c→mvs0` → `apps_smmu` **CB=71**（SID `0x2100`）→ PAS 9 → `Device-nGnRnE` 队列 → GIC **INTID 206** → `SYS_INIT_DONE` **2 ms**（`err=0, props=77`）→ 固件版本 `"…VIDEO.VPU.1.0-00113-PROD-1…:CRM"` → `SESSION_INIT_DONE sid=1 err=0`；③ `video.selftest` 于 `ConfigureDecode()` 定位 5 处协议差异（最小分辨率 96×96、`FRAME_SIZE` 属 INPUT、`OUTPUT` 仅 `NV12_UBWC` 需 split-mode DPB、解码器不发 `FRAME_RATE`、`BUFFER_REQUIREMENTS` 触发 `SYS_ERROR 0xdeadbead`）。 |

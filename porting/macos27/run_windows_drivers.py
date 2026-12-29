@@ -249,7 +249,7 @@ int fps(DaguDispFpsTracker *tracker, UINT64 now) {
         QCOM / 'scm/QcomMdt.c', COMMON / 'mmio/DaguMmio.cpp', QCOM / 'smmu/IoSmmuPgtable.cpp',
         QCOM / 'smmu/QcomAppsSmmu.cpp']]
     video_tests = sorted((video / 'tests').glob('test_*.cpp'))
-    if len(video_tests) < 12:
+    if len(video_tests) < 13 or video / 'tests/test_macos_surface.cpp' not in video_tests:
         raise SystemExit('Video host tests missing')
     for src in video_tests:
         suite('video_' + src.stem, video_unit(src), *video_objects, '/STACK:16777216')

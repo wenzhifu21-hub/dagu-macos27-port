@@ -28,6 +28,9 @@ extern "C" unsigned int pmap_cache_attributes(unsigned int pn);
 #endif
 
 #include "DaguVideoSurface.h"
+#if defined(DAGU_MACOS27_VIDEO)
+#include "DaguMacSurface.h"
+#endif
 
 /* v148：像素行拷贝改走 memcpy。本 TU 仍是 freestanding 双端可编（内核侧
  * <string.h> 就是 libkern 的 memcpy/memset），依然不引入任何 STL/异常/RTTI。 */
@@ -340,7 +343,7 @@ inline BOOL RangeFits(UINT64 limit, UINT64 off, UINT64 bpr, UINT32 rows, UINT32 
     return last <= limit;
 }
 
-#if defined(DAGU_VIDEO_HOST_TEST)
+#if defined(DAGU_VIDEO_HOST_TEST) || defined(DAGU_MACOS27_VIDEO_BOOTSTRAP)
 
 /* v142：拷贝失败只有一个出口。host 构建完全不产生日志 —— 对 KernelLog 零引用。 */
 inline INT32 Nv12CopyFail(INT32 rc, const UINT8 *, UINT32, UINT32, UINT32, UINT32, UINT32,
@@ -860,7 +863,16 @@ INT32 BuildZeroCopyPaTable(const ZeroCopyPlan &plan, const UINT64 *surf_pas,
 /* ================================================================== *
  * 3. 核内传输适配器
  * ================================================================== */
-#if !defined(DAGU_VIDEO_HOST_TEST)
+#if defined(DAGU_MACOS27_VIDEO_BOOTSTRAP)
+// The Stage A candidate owns no display adapters. Never probe an iPadOS
+// virtual address while producing the macOS candidate.
+VOID SetKernelSurfaceLog(SurfaceLogFn) {}
+BOOL MakeKernelSurfaceOps(SurfaceOps *out)
+{
+    if (out) ZeroBytes(out, sizeof(*out));
+    return false;
+}
+#elif !defined(DAGU_VIDEO_HOST_TEST)
 
 /* XNU 的 `vm_offset_t vm_kernel_slide` 由 `<mach/vm_param.h>` 在全局作用域声明，
  * 已用 nm 在本机 kernel.macho 上确认导出 `_vm_kernel_slide`（__DATA_CONST,__const）。 */
@@ -869,6 +881,7 @@ namespace {
 
 /* 绑定表：与 _work/modules/video/m2-iosurface-bind-table.md §1 一一对应。
  * 全部 13 条在 21H461 dagu kernel.macho 内逐字节读过首指令。 */
+#if !defined(DAGU_MACOS27_VIDEO)
 const SurfaceBindEntry kBindTable[] = {
     /* name                          dagu VA                   8 字节序言 */
     { "IOSurfaceRoot::lookupSurface", 0xfffffff004baa72cULL, { 0xf6, 0x57, 0xbd, 0xa9, 0xf4, 0x4f, 0x01, 0xa9 } },
@@ -920,10 +933,11 @@ struct KernelFns {
 };
 
 KernelFns  gFns;                  /* 零初始化 */
-IOService *gRoot = nullptr;       /* +1 retained，进程内唯一 */
 BOOL       gRootTried = false;
 BOOL       gBound = false;
 UINT64     gSlide = 0u;
+#endif
+IOService *gRoot = nullptr;       /* +1 retained for the boot */
 SurfaceLogFn gLog = nullptr;
 
 CHAR8 gLine[384];                 /* 日志拼装缓冲（失败路径用；v142 由 224 加长） */
@@ -963,6 +977,7 @@ UINT32 AppendHex(CHAR8 *b, UINT32 at, UINT32 cap, UINT64 v)
     return at;
 }
 
+#if !defined(DAGU_MACOS27_VIDEO)
 UINT32 AppendByteHex(CHAR8 *b, UINT32 at, UINT32 cap, UINT8 v)
 {
     const CHAR8 hex[17] = "0123456789abcdef";
@@ -975,6 +990,7 @@ UINT32 AppendByteHex(CHAR8 *b, UINT32 at, UINT32 cap, UINT8 v)
     b[at < cap ? at : cap - 1u] = 0;
     return at;
 }
+#endif
 
 /* KernelLog —— 本 TU 的核内日志出口：把一行**已格式化**的文本交给 SetKernelSurfaceLog
  * 注入的 sink（本包禁止裸 kprintf/IOLog，日志一律注入）。没有注入就完全静默。
@@ -986,10 +1002,12 @@ VOID KernelLog(const CHAR8 *line)
     }
 }
 
+#if !defined(DAGU_MACOS27_VIDEO)
 VOID EmitLine(VOID)
 {
     KernelLog(gLine);
 }
+#endif
 
 UINT32 AppendDec(CHAR8 *b, UINT32 at, UINT32 cap, UINT64 v)
 {
@@ -1072,6 +1090,19 @@ INT32 Nv12CopyFail(INT32 rc, const UINT8 *src_base, UINT32 src_size, UINT32 src_
 /* ---- 服务解析（lazy，缓存 + retained） ---- */
 BOOL ResolveRoot(VOID)
 {
+#if defined(DAGU_MACOS27_VIDEO)
+    IOService *current = __atomic_load_n(&gRoot, __ATOMIC_ACQUIRE);
+    if (current) return !current->isInactive();
+    OSDictionary *match = IOService::serviceMatching("IOSurfaceRoot");
+    if (!match) return false;
+    IOService *root = IOService::copyMatchingService(match);
+    match->release();
+    if (!root) return false; // retry on the next client if the root is still starting
+    if (!__atomic_compare_exchange_n(&gRoot, &current, root, false,
+                                     __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
+        root->release();
+    return !__atomic_load_n(&gRoot, __ATOMIC_ACQUIRE)->isInactive();
+#else
     if (gRootTried) {
         return gRoot != nullptr;
     }
@@ -1095,9 +1126,11 @@ BOOL ResolveRoot(VOID)
         return false;
     }
     return true;
+#endif
 }
 
 /* ---- 序言解析：候选 = {dagu_va + slide, dagu_va}，两个都过校验才采用 ---- */
+#if !defined(DAGU_MACOS27_VIDEO)
 const UINT8 *VaToBytes(UINT64 va)
 {
     return reinterpret_cast<const UINT8 *>(static_cast<UINTPTR>(va));
@@ -1136,15 +1169,22 @@ BOOL ResolveEntry(const SurfaceBindEntry &e, UINT64 *out_va)
     EmitLine();
     return false;
 }
+#endif
 
 /* ---- 核内 ops 实现 ---- */
 VOID *KTrampolineLookup(VOID *ctx, UINT32 surface_id, VOID *task)
 {
+#if defined(DAGU_MACOS27_VIDEO)
+    IOService *root = static_cast<IOService *>(ctx);
+    if (!root || root->isInactive() || !surface_id || !task) return nullptr;
+    return dagu_video_surface_lookup(root, surface_id, task);
+#else
     (VOID)ctx;
     if (gFns.lookup == nullptr || gRoot == nullptr) {
         return nullptr;
     }
     return gFns.lookup(reinterpret_cast<VOID *>(gRoot), surface_id, task);
+#endif
 }
 
 VOID KTrampolineRelease(VOID *ctx, VOID *surface)
@@ -1158,30 +1198,44 @@ VOID KTrampolineRelease(VOID *ctx, VOID *surface)
 INT32 KTrampolineLock(VOID *ctx, VOID *surface, UINT32 options)
 {
     (VOID)ctx;
+#if defined(DAGU_MACOS27_VIDEO)
+    if (!surface) return kSurfaceErrInvalidArg;
+    const INT32 rc = dagu_video_surface_lock(surface, options);
+#else
     if (surface == nullptr || gFns.lock == nullptr) {
         return kSurfaceErrInvalidArg;
     }
     const INT32 rc = gFns.lock(surface, options);
+#endif
     return (rc == 0) ? kSurfaceOk : kSurfaceErrLock;
 }
 
 INT32 KTrampolineUnlock(VOID *ctx, VOID *surface, UINT32 options)
 {
     (VOID)ctx;
+#if defined(DAGU_MACOS27_VIDEO)
+    if (!surface) return kSurfaceErrInvalidArg;
+    const INT32 rc = dagu_video_surface_unlock(surface, options);
+#else
     if (surface == nullptr || gFns.unlock == nullptr) {
         return kSurfaceErrInvalidArg;
     }
     const INT32 rc = gFns.unlock(surface, options);
+#endif
     return (rc == 0) ? kSurfaceOk : kSurfaceErrLock;
 }
 
 VOID *KTrampolineGetMemDesc(VOID *ctx, VOID *surface)
 {
     (VOID)ctx;
+#if defined(DAGU_MACOS27_VIDEO)
+    return MacSurfaceMappable(surface) ? dagu_video_surface_memory(surface) : nullptr;
+#else
     if (surface == nullptr || gFns.get_mem == nullptr) {
         return nullptr;
     }
     return gFns.get_mem(surface);
+#endif
 }
 
 /* IOMemoryDescriptor → IOMemoryMap：prepare(kIODirectionInOut) + map(kIOMapPrefault)。
@@ -1256,6 +1310,9 @@ VOID KTrampolineUnmapMemDesc(VOID *ctx, VOID *mem_map, VOID *mem_desc)
 INT32 KTrampolineQueryGeometry(VOID *ctx, VOID *surface, MappedSurface *out)
 {
     (VOID)ctx;
+#if defined(DAGU_MACOS27_VIDEO)
+    return MacSurfaceGeometry(surface, out);
+#else
     if (surface == nullptr || out == nullptr || gFns.plane_width == nullptr ||
         gFns.plane_height == nullptr || gFns.plane_bpr == nullptr ||
         gFns.plane_offset == nullptr || gFns.plane_alloc == nullptr ||
@@ -1295,6 +1352,7 @@ INT32 KTrampolineQueryGeometry(VOID *ctx, VOID *surface, MappedSurface *out)
         return kSurfaceErrGeometry;
     }
     return kSurfaceOk;
+#endif
 }
 
 /* ctr_el0 → 行宽；dc cvac（Clean to PoC）全范围 + dsb sy。
@@ -1477,6 +1535,7 @@ BOOL MakeKernelSurfaceOps(SurfaceOps *out)
         return false;
     }
 
+#if !defined(DAGU_MACOS27_VIDEO)
     if (gSlide == 0u) {
         gSlide = static_cast<UINT64>(::vm_kernel_slide);
     }
@@ -1504,6 +1563,7 @@ BOOL MakeKernelSurfaceOps(SurfaceOps *out)
     gFns.plane_width       = reinterpret_cast<KF_GetPlane>(static_cast<UINTPTR>(vas[kIdxPlaneWidth]));
     gFns.plane_height      = reinterpret_cast<KF_GetPlane>(static_cast<UINTPTR>(vas[kIdxPlaneHeight]));
     gFns.plane_bpr         = reinterpret_cast<KF_GetPlane>(static_cast<UINTPTR>(vas[kIdxPlaneBpr]));
+#endif
 
     ZeroBytes(out, sizeof(*out));
     out->lookup_surface = &KTrampolineLookup;
@@ -1518,6 +1578,9 @@ BOOL MakeKernelSurfaceOps(SurfaceOps *out)
     out->get_phys_pages = &KTrampolineGetPhysPages;
     out->cache_inv_clean = &KTrampolineCacheInvClean;
     out->pages_uncached = &KTrampolinePagesUncached;
+#if defined(DAGU_MACOS27_VIDEO)
+    out->ctx = __atomic_load_n(&gRoot, __ATOMIC_ACQUIRE);
+#else
     out->ctx = reinterpret_cast<VOID *>(gRoot);
 
     gBound = true;
@@ -1531,6 +1594,7 @@ BOOL MakeKernelSurfaceOps(SurfaceOps *out)
         at = AppendHex(gLine, at, cap, static_cast<UINT64>(reinterpret_cast<UINTPTR>(gRoot)));
         EmitLine();
     }
+#endif
     return true;
 }
 

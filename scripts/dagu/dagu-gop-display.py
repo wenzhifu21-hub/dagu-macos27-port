@@ -949,16 +949,18 @@ def main():
         from macos27_fileset import Fileset
         import macos27_display as display
         import macos27_hid as hid
+        import macos27_video as video
         try:
             image = Fileset(candidate)
             legacy, device_hid = display.verify(image), hid.verify(image)
+            video_bound = video.verify(image)
         except (ValueError, KeyError, struct.error) as exc:
             raise SystemExit(f'26C5035r ABI rejected: {exc}') from exc
         abstract, slots = legacy['abstract'], legacy['slots']
         hid_slots, als_bound = device_hid['slots'], device_hid['als_dispatch']
         print(f'  26C5035r: {len(image.entries)} fileset entries, Legacy {len(slots)} slots, '
               f'pure {abstract}, IOHIDDevice {len(hid_slots)} slots, pure {device_hid["abstract"]}, '
-              f'ALS dispatch {als_bound:#x}')
+              f'ALS dispatch {als_bound:#x}, IOSurface {len(video_bound)} methods')
         if args.audit:
             return
     else:
@@ -1056,6 +1058,9 @@ def main():
         compile_recipe(tree, support_source, support_object, common_extra)
         bindings = display.build_bindings(legacy, MachO(objects[0]))
         hid_bound = hid.hid_bindings(device_hid, MachO(hid_probe_obj))
+        if bindings.keys() & video_bound.keys() or hid_bound.keys() & video_bound.keys():
+            raise SystemExit('duplicate IOSurface binding')
+        bindings.update(video_bound)
     else:
         support_source = out / 'gop-adreno-stubs.cpp'
         support_source.write_text(ADRENO_STUBS_SOURCE)
@@ -1105,7 +1110,7 @@ def main():
                          component / 'NativeLegacyRequest.h', component / 'NativeGOPWire.h',
                          component / 'NativeHalfCodes.h', component / 'NativeGpuTrace.h', header]
     if macos:
-        tracked.extend([display.FIXTURE, Path(display.__file__), Path(hid.__file__), Path(__file__),
+        tracked.extend([display.FIXTURE, Path(display.__file__), Path(hid.__file__), Path(video.__file__), Path(__file__),
                         Path(__file__).with_name('macos27_fileset.py')])
     report = {
         'archive_sha256': sha256(archive),

@@ -79,6 +79,7 @@ def main():
         audio += ['--candidate', kernel]
         jobs += [[HERE + 'test_darwinboot_parser.py', '--candidate', kernel],
                  [DAGU + 'test_macos27_hid.py', '--candidate', kernel],
+                 [DAGU + 'test_macos27_video.py', '--candidate', kernel],
                  [HERE + 'test_display_abi.py', '--candidate', kernel],
                  [HERE + 'test_usb_host.py', '--candidate', kernel],
                  ['package/drivers/UfsDisk/experimental/UsbStorage/tests/check_usb_components.py', kernel]]

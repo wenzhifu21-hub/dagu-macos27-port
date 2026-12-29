@@ -192,6 +192,7 @@ HEADERS = [
     "core/Iris2BufferCalc.h",
     "core/Iris2SessionRunner.h",
     "services/DaguVideoSurface.h",
+    "services/DaguMacSurface.h",
     "services/AppleD5500Core.h",
     # M5.1: the wire/state-machine contract headers the two VtParavirt TUs above implement, plus the
     # service's own C entry points (included here so a stale header next to a fresh .cpp -- the one
@@ -475,7 +476,8 @@ def symbols(target, global_only=True):
 
 def undefined_symbols(target):
     """The undefined references of one object (`nm -u`)."""
-    return subprocess.run(["xcrun", "nm", "-u", str(target)], capture_output=True, text=True).stdout
+    return subprocess.run(["xcrun", "nm", "-u", str(target)], capture_output=True, text=True,
+                          check=True).stdout
 
 
 def symbol_type(listing, name):
@@ -612,6 +614,8 @@ def main():
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--checkout", type=Path,
                         help="device repository root (default: $UNIXNU_DEVICE)")
+    parser.add_argument("--macos-surface", choices=("bootstrap", "linked"),
+                        help="macOS 27.3 only, selected by the display build stage")
     parser.add_argument("--directory", type=Path, help=f"output directory (default: {OUTPUT_DIR})")
     parser.add_argument("--check-config", action="store_true",
                         help="validate the source/header/firmware wiring and print the link plan, "
@@ -670,6 +674,15 @@ def main():
     # Their sources are deliberately NOT in SOURCES: dagu-qcom.py builds package/soc/Qcom/{scm,smmu}
     # into libDaguQcom.a and dagu-common.py builds DaguMmio into libDaguCommon.a (force-loaded once).
     includes = []
+    if os.environ.get("UNIXNU_XNU_TARGET") == "macosx":
+        if os.environ.get("UNIXNU_XNU_ARCH") != "arm64e" or not args.macos_surface:
+            raise SystemExit("macOS Video needs arm64e and an explicit --macos-surface stage")
+        flag = ("DAGU_MACOS27_VIDEO" if args.macos_surface == "linked"
+                else "DAGU_MACOS27_VIDEO_BOOTSTRAP")
+        includes.append("-D" + flag + "=1")
+        print("DaguVideo macOS IOSurface:", args.macos_surface)
+    elif args.macos_surface:
+        raise SystemExit("--macos-surface requires UNIXNU_XNU_TARGET=macosx")
     # package/ is a two-level tree: the layer roots keep "core/Common/..." as well as the bare
     # "Common/...", "Qcom/..." and "Video/..." spellings resolving.
     for path in (device / "package", device / "package/core", device / "package/soc",
@@ -711,6 +724,10 @@ def main():
         if defines_initializer(symbols(obj, global_only=False)):
             raise SystemExit(f"{obj.name}: unexpected static initializer (__GLOBAL__sub_I_*)")
         imports = undefined_symbols(obj).split()
+        if obj.name == "DaguVideoSurface.o" and args.macos_surface:
+            from macos27_video import check_object
+            count = check_object(imports, args.macos_surface)
+            print(f"DaguVideo: {obj.name} {args.macos_surface} uses {count} IOSurface adapters")
         for forbidden in FORBIDDEN_IMPORTS:
             if forbidden in imports:
                 raise SystemExit(f"{obj.name} imports {forbidden}; video logging must go through a "

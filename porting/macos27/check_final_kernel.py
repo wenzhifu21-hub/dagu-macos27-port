@@ -8,6 +8,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'scripts/dagu'))
 from macos27_fileset import Fileset, require
 import macos27_display as display
 import macos27_hid as hid
+import macos27_video as video
 
 
 def check_native_link(image):
@@ -54,7 +55,7 @@ def check_touch_reports(k, targets, *, cover=False):
     require(targets[297] == k.get(hid.FIXED[297]), 'changed asynchronous HID feature method')
 
 
-def check(image, wifi=False, read_only=False, *, cover=False):
+def check(image, wifi=False, read_only=False, *, cover=False, video_surface=False):
     check_native_link(image)
     k = image.symbols('com.apple.kernel')
     pure = k['___cxa_pure_virtual']
@@ -101,6 +102,8 @@ def check(image, wifi=False, read_only=False, *, cover=False):
                  '_native_verified_block_manifest_sha384'):
         require(name in k and image.executable(k[name]), f'missing routine {name}')
     verify_classes(image)
+    if video_surface or any(name.startswith(video.PREFIX) for name in k):
+        video.check_link(image)
     usb = k.get('_dagu_usb_macos_read_only_v1')
     flag = b'DAGU_USB_MACOS_READ_ONLY_V1\0'
     require(usb and image.read(usb, len(flag)) == flag, 'missing macOS CDC read-only profile')
@@ -126,8 +129,10 @@ if __name__ == '__main__':
     parser.add_argument('--wifi', action='store_true')
     parser.add_argument('--read-only', action='store_true')
     parser.add_argument('--cover-hid', action='store_true', help='require the cover-aware HID provider')
+    parser.add_argument('--video-surface', action='store_true', help='require verified IOSurface adapters')
     args = parser.parse_args()
     try:
-        check(Fileset(args.candidate), args.wifi, args.read_only, cover=args.cover_hid)
+        check(Fileset(args.candidate), args.wifi, args.read_only,
+              cover=args.cover_hid, video_surface=args.video_surface)
     except (ValueError, KeyError) as exc:
         raise SystemExit(f'Stage B check failed: {exc}')
