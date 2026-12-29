@@ -52,20 +52,17 @@ static inline bool dagu_mac_scroll(const DaguMacPointerState &prev, const HxTouc
         if (!first) first = &p;
         sumY += p.y;
     }
-    if (!prev.scrolling && count < 2u) {
-        // A replacement slot or an advertised contact with no usable coordinates is not a tap.
-        // Discard the deferred press and wait for a clean lift before starting a new gesture.
-        if (prev.pending && ((first && first->id != prev.mouse.id[0]) || (!first && frame.count))) {
-            step.next.scrolling = true;
-            return true;
-        }
-        return false;
-    }
+    // A valid HX packet can still lose a slot to the coordinate bounds check.
+    // Cancel a pending tap or end an active drag once. A remaining contact
+    // cannot start a new click before all fingers lift.
+    const bool mismatch = frame.count && frame.count != count;
+    const bool replaced = first && prev.mouse.count && first->id != prev.mouse.id[0];
+    if (!prev.scrolling && count < 2u && !mismatch && !replaced) return false;
     step.next.scrolling = count > 0u || frame.count > 0u;
     if (prev.mouse.count && !prev.pending) {
         dagu_mac_mouse_report(step, prev.mouse.x[0], prev.mouse.y[0], false, flipY);
     }
-    if (count != 2u) return true;
+    if (count != 2u || mismatch) return true;
     step.next.pair = mask;
     step.next.scrollOrigin = sumY;
     if (mask != prev.pair) {
@@ -111,17 +108,22 @@ static inline void dagu_mac_pointer_step(const DaguMacPointerState &prev, const 
         step.again = !scroll;
         return;
     }
-    if (prev.pending && scroll) {
-        // Opt-in two-finger mode: defer a tap until lift so the second finger can cancel it.
-        // Start a one-finger drag at the original point after eight physical pixels of motion.
-        constexpr INT32 slopX = 8 * 32767 / (INT32)DAGU_TOUCH_PANEL_W;
-        constexpr INT32 slopY = 8 * 32767 / (INT32)DAGU_TOUCH_PANEL_H;
+    if (mouse.count && (!prev.pending || scroll)) {
+        // Keep the 8-pixel tap margin in scroll mode. During a drag filter
+        // sub-half-pixel HX noise against the last published position so
+        // slow movement accumulates. Never filter a button transition.
+        const INT32 units = prev.pending ? 8 * DAGU_TOUCH_RATIO : DAGU_TOUCH_RATIO / 2;
+        const INT32 slopX = units * 32767 / (INT32)(DAGU_TOUCH_MAX_X - 1u);
+        const INT32 slopY = units * 32767 / (INT32)(DAGU_TOUCH_MAX_Y - 1u);
         const INT32 dx = (INT32)mouse.x[0] - prev.mouse.x[0];
         const INT32 dy = (INT32)mouse.y[0] - prev.mouse.y[0];
-        if (mouse.count && dx > -slopX && dx < slopX && dy > -slopY && dy < slopY) {
+        if (dx > -slopX && dx < slopX && dy > -slopY && dy < slopY) {
             step.next = prev;
             return;
         }
+    }
+    if (prev.pending && scroll) {
+        // Start the click or drag at the original hover before applying the new frame.
         mouse = prev.mouse;
         step.again = true;
     } else if (prev.pending && !mouse.count) {

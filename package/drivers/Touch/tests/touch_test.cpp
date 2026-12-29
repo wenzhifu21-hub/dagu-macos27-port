@@ -19,6 +19,7 @@
 #include "../Hx83121.h"
 #include "../DaguTouchBoard.h"
 #include "../DaguHidReport.h"
+#include "../DaguMacPointer.h"
 #include "soc/Qcom/geni/QcomGeniSpi.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -822,6 +823,40 @@ static void testHidPackAndLift(void)
     CHECK(report[1] == 0x03u && report[2] == 5u);
 }
 
+static void testIncompleteScrollGesture()
+{
+    engineUp();
+    HxTouchFrame frame = {};
+    DaguMacPointerState state = {};
+    DaguMacPointerStep step;
+    auto submit = [&]() {
+        CHECK(hx83121_read_frame(&gEngine, &frame) == 1);
+        dagu_mac_pointer_step(state, frame, true, true, false, step);
+        state = step.next;
+    };
+    UINT8 *packet = gSim.chip.eventPacket;
+    buildPacket(packet, 1, 1000, 2000);
+    submit();
+    CHECK(state.pending && !step.again);
+    // A second contact entered outside the panel. A checked packet still carries
+    // count=2, with only the original slot decoded. It cannot confirm a tap.
+    buildPacket(packet, 2, 1000, 2000);
+    packet[4] = packet[5] = 0xff;
+    fixPacketSum(packet);
+    submit();
+    CHECK(frame.count == 2 && frame.points[0].down && !frame.points[1].down);
+    CHECK(!step.length && !state.pending && state.scrolling);
+    buildPacket(packet, 1, 1000, 2000);
+    submit();
+    CHECK(!step.length && state.scrolling);
+    buildPacket(packet, 0, 0, 0);
+    submit();
+    CHECK(!step.length && !step.again && !state.scrolling);
+    buildPacket(packet, 1, 1000, 2000);
+    submit();
+    CHECK(step.length == 6 && !step.bytes[1] && state.pending);
+}
+
 static void testAbsolutePointer()
 {
     UINT8 report[DAGU_MOUSE_HID_REPORT_BYTES] = {};
@@ -871,6 +906,7 @@ int main(void)
     testCountZeroRelease();
     testHidPackAndLift();
     testAbsolutePointer();
+    testIncompleteScrollGesture();
     printf("PASS: Hx83121A probe (awake, sleeping, wrong ID, dead bus) and the 68-byte event "
            "packet over the GENI SPI register model (%u checks)\n", gChecks);
     return 0;

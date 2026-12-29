@@ -205,10 +205,101 @@ static int wheelOverOneSecond(unsigned samples)
     return ticks;
 }
 
+// Exercise both axes and both output orientations. HX samples have eight subpixels per pixel.
+static int pointerMotion(bool flipY, bool scroll, bool vertical, int direction)
+{
+    HxTouchFrame f = {};
+    f.count = 1;
+    auto sample = [&](int distance) {
+        f.points[0] = point(1, (UINT16)(3200 + (vertical ? 0 : direction * distance)),
+                            (UINT16)(6800 + (vertical ? direction * distance : 0)));
+    };
+    auto at = [&](const DaguMacPointerStep &step, unsigned button) {
+        const UINT16 y = dagu_hid_normalise(f.points[0].y, DAGU_TOUCH_MAX_Y);
+        return mouse(step, button, dagu_hid_normalise(f.points[0].x, DAGU_TOUCH_MAX_X),
+                     flipY ? 32767u - y : y);
+    };
+    DaguMacPointerState state = {};
+    DaguMacPointerStep s;
+    sample(0);
+    dagu_mac_pointer_step(state, f, flipY, scroll, false, s);
+    CHECK(at(s, 0) && s.again == !scroll && s.next.pending);
+    state = s.next;
+    if (scroll) {
+        sample(63);  // still inside tap slop
+        dagu_mac_pointer_step(state, f, flipY, scroll, false, s);
+        CHECK(!s.length && !s.again && s.next.pending);
+        state = s.next;
+        sample(64);
+    }
+    dagu_mac_pointer_step(state, f, flipY, scroll, false, s);
+    sample(0);
+    CHECK(at(s, 1) && s.again == scroll && !s.next.pending);
+    state = s.next;
+    const int origin = scroll ? 64 : 0;
+    if (scroll) {
+        sample(origin);
+        dagu_mac_pointer_step(state, f, flipY, scroll, false, s);
+        CHECK(at(s, 1) && !s.again);
+        state = s.next;
+    }
+    // Compare to the last committed report. A slow drag crosses the threshold even
+    // when each individual packet moves by only one subpixel.
+    for (int i = 0; i < 120; ++i) {
+        sample(origin + (i % 7) - 3);
+        dagu_mac_pointer_step(state, f, flipY, scroll, false, s);
+        CHECK(!s.length && !s.again && s.next.mouse.count == 1 && !s.next.pending);
+        state = s.next;
+    }
+    sample(origin + 4);
+    for (int retry = 0; retry < 2; ++retry) {
+        dagu_mac_pointer_step(state, f, flipY, scroll, false, s);
+        CHECK(at(s, 1) && !s.again); // failed transfers leave the previous position committed
+    }
+    state = s.next;
+    dagu_mac_pointer_step(state, {}, flipY, scroll, false, s);
+    CHECK(at(s, 0) && !s.again && !s.next.mouse.count);
+    return 0;
+}
+
+static int wheelDirection(bool flipY, int direction)
+{
+    HxTouchFrame f = {};
+    f.count = 2;
+    f.points[0] = point(1, 3200, 7600);
+    f.points[4] = point(5, 6300, 7800);
+    DaguMacPointerStep s;
+    dagu_mac_pointer_step({}, f, flipY, true, false, s);
+    CHECK(s.length == 6 && !s.bytes[1] && s.next.scrolling);
+    auto state = s.next;
+    for (int i = 1; i <= 256; ++i) {
+        f.points[0].y += direction;
+        f.points[4].y += direction;
+        dagu_mac_pointer_step(state, f, flipY, true, false, s);
+        if (i < 256) CHECK(!s.length);
+        else CHECK(s.length == 2 && s.bytes[0] == 4 && (INT8)s.bytes[1] == -direction);
+        state = s.next;
+    }
+    f.count = 3;  // third contact was advertised but rejected by the HX decoder
+    f.points[0].y += 256;
+    f.points[4].y += 256;
+    dagu_mac_pointer_step(state, f, flipY, true, false, s);
+    CHECK(!s.length && !s.next.pair && s.next.scrolling);
+    state = s.next;
+    f.count = 2;
+    dagu_mac_pointer_step(state, f, flipY, true, false, s);
+    CHECK(!s.length && s.next.pair && s.next.scrolling);
+    return 0;
+}
+
 int main()
 {
     CHECK(keys::test() == 0);
     CHECK(releaseTest() == 0);
+    for (unsigned i = 0; i < 16; ++i)
+        CHECK(pointerMotion(i & 1, i & 2, i & 4, (i & 8) ? -1 : 1) == 0);
+    for (unsigned i = 0; i < 4; ++i)
+        CHECK(wheelDirection(i & 1, (i & 2) ? -1 : 1) == 0);
     static_assert(DAGU_TOUCH_MAX_X == 12800 && DAGU_TOUCH_MAX_Y == 20480, "portrait 1600x2560");
     DaguMacPointerState state = {};
     DaguMacPointerStep s;
@@ -281,6 +372,17 @@ int main()
     const DaguMacPointerState drag = s.next;
     dagu_mac_pointer_step(drag, {}, true, true, true, s);
     CHECK(mouse(s, 0, 0, 32767 - dagu_hid_normalise(1024, 20480)));
+
+    // Replacing the dragging finger without an all-up packet releases the old button
+    // once and must not turn the remaining contact into a new click.
+    dagu_mac_pointer_step(drag, changed, true, true, false, s);
+    CHECK(mouse(s, 0, 0, 32767 - dagu_hid_normalise(1024, 20480)) && s.next.scrolling);
+    const DaguMacPointerState replacement = s.next;
+    dagu_mac_pointer_step(replacement, changed, true, true, false, s);
+    CHECK(!s.length && !s.again && s.next.scrolling);
+    const DaguMacPointerState held = s.next;
+    dagu_mac_pointer_step(held, {}, true, true, false, s);
+    CHECK(!s.length && !s.again && !s.next.scrolling);
 
     // A second contact cancels a deferred tap, or terminates an existing drag before scrolling.
     f.points[1] = point(2, 2000, 2048);
