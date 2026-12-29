@@ -11,6 +11,7 @@
 // pull that keeps EPSS's boot hook attached to the always-linked board-power bring-up.
 
 #include <IOKit/IOPlatformExpert.h>
+#include <pexpert/device_tree.h>
 
 #include "types.h"
 #include "debug/DebugUtil.h"
@@ -37,7 +38,7 @@ extern "C" VOID dagu_rtc_init(VOID) __attribute__((weak));
 
 namespace {
 struct DaguArmPsci {
-    static UINT64 call(UINT64 fid, UINT64 a1);
+    static UINT64 call(DaguPsciMethod method, UINT64 fid, UINT64 a1);
     static UINT64 mask()
     {
         UINT64 saved;
@@ -50,17 +51,26 @@ struct DaguArmPsci {
     }
 };
 
-UINT64 DaguArmPsci::call(UINT64 fid, UINT64 a1)
+UINT64 DaguArmPsci::call(DaguPsciMethod method, UINT64 fid, UINT64 a1)
 {
     register UINT64 x0 __asm__("x0") = fid;
     register UINT64 x1 __asm__("x1") = a1;
     register UINT64 x2 __asm__("x2") = 0;
     register UINT64 x3 __asm__("x3") = 0;
-    __asm__ volatile("smc #0"
-                     : "+r"(x0), "+r"(x1), "+r"(x2), "+r"(x3)
-                     :
-                     : "x4", "x5", "x6", "x7", "x8", "x9", "x10", "x11", "x12", "x13", "x14",
-                       "x15", "x16", "x17", "memory");
+#define DAGU_PSCI_CALL(instruction) \
+    __asm__ volatile(instruction " #0" \
+                     : "+r"(x0), "+r"(x1), "+r"(x2), "+r"(x3) \
+                     : \
+                     : "x4", "x5", "x6", "x7", "x8", "x9", "x10", "x11", "x12", "x13", "x14", \
+                       "x15", "x16", "x17", "memory", "cc")
+    if (method == DaguPsciMethod::Smc) {
+        DAGU_PSCI_CALL("smc");
+    } else if (method == DaguPsciMethod::Hvc) {
+        DAGU_PSCI_CALL("hvc");
+    } else {
+        return ~UINT64(0);
+    }
+#undef DAGU_PSCI_CALL
     return x0;
 }
 
@@ -74,7 +84,7 @@ static INT32 daguPlatformPowerInvoke(UINT32 fid)
         dagu_usb_quiesce_for_reset();
     }
 
-    const UINT64 status = DaguPsci::transition<DaguArmPsci>(fid);
+    const UINT64 status = gPsci.transition<DaguArmPsci>(fid);
 
     LOG_ERROR(TAG_CORE, CORE_POWER, "PSCI 0x%x returned 0x%llx; transition refused\n",
               fid, (unsigned long long)status);
@@ -92,11 +102,18 @@ static INT32 daguPlatformHaltRestart(unsigned int type)
 }
 } // namespace
 
-/* Safe immediately after software PAC initialization, before storage probes.
- * The iPadOS path only calls this from the original L4 hook below. */
+/* Read the boot device tree before probing firmware. A failed lookup leaves
+ * the slot free for the later L4 call. No mutable registry state is needed. */
 extern "C" VOID dagu_power_install_psci(VOID)
 {
-    (void)gPsci.install<DaguArmPsci>(&PE_halt_restart, daguPlatformHaltRestart);
+    if (__atomic_load_n(&gPsci.claimed, __ATOMIC_ACQUIRE)) return;
+    DTEntry node = nullptr;
+    const VOID *property = nullptr;
+    unsigned int size = 0;
+    if (SecureDTLookupEntry(nullptr, "/psci", &node) != kSuccess || !node ||
+        SecureDTGetProperty(node, "method", &property, &size) != kSuccess) return;
+    (void)gPsci.install<DaguArmPsci>(&PE_halt_restart, daguPlatformHaltRestart,
+                                     daguPsciMethod(property, size));
 }
 
 extern "C" VOID dagu_power_halt_restart_init(VOID)

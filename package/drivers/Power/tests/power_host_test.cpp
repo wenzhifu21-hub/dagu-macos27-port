@@ -25,9 +25,11 @@
 #include <cstdio>
 
 static INT32 gFailures;
+static UINT32 gChecks;
 
 static VOID Check(BOOL ok, const CHAR8 *what)
 {
+    ++gChecks;
     if (!ok) {
         std::printf("FAIL %s\n", what);
         gFailures++;
@@ -298,7 +300,7 @@ static VOID NullInvokeDeclines()
     Check(gLog.calls == 0u, "a null invoke is never called");
 }
 
-/* Simulate SMC and DAIF without touching the host machine. The same template
+/* Simulate SMC, HVC and DAIF without touching the host machine. The same template
  * drives DaguArmPsci on the board. */
 static int ExistingOwner(unsigned) { return 23; }
 static int BoardOwner(unsigned) { return 42; }
@@ -306,6 +308,7 @@ struct FakePsci {
     static inline UINT32 version, queries, features, transitions, masks, restores;
     static inline UINT64 daif, saved, result;
     static inline DaguPsci::Handler *race;
+    static inline DaguPsciMethod expected;
     static VOID clear()
     {
         version = 0x10001;
@@ -327,8 +330,9 @@ struct FakePsci {
         Check(transitions == 1 && value == saved, "restore follows SMC and uses saved DAIF");
         daif = value;
     }
-    static UINT64 call(UINT64 fid, UINT64 arg)
+    static UINT64 call(DaguPsciMethod conduit, UINT64 fid, UINT64 arg)
     {
+        Check(conduit == expected, "use only the advertised PSCI method");
         if (fid == DAGU_PSCI_VERSION) {
             ++queries;
             Check(!arg, "PSCI_VERSION has no argument");
@@ -350,18 +354,52 @@ struct FakePsci {
     }
 };
 
-static VOID PsciInstallation()
+static VOID PsciProperties()
 {
+    using M = DaguPsciMethod;
+    Check(daguPsciMethod(nullptr, 4) == M::Unavailable, "missing method");
+    for (UINT32 size = 0; size <= 8; ++size) {
+        Check(daguPsciMethod("smc", size) == (size == 4 ? M::Smc : M::Unavailable), "SMC width");
+        Check(daguPsciMethod("hvc", size) == (size == 4 ? M::Hvc : M::Unavailable), "HVC width");
+    }
+    for (UINT32 pos = 0; pos < 4; ++pos) {
+        for (UINT32 byte = 0; byte < 256; ++byte) {
+            CHAR8 smc[] = "smc", hvc[] = "hvc";
+            smc[pos] = hvc[pos] = static_cast<CHAR8>(byte);
+            Check(daguPsciMethod(smc, 4) == (byte == (UINT8)"smc"[pos] ? M::Smc : M::Unavailable),
+                  "exact terminated SMC string");
+            Check(daguPsciMethod(hvc, 4) == (byte == (UINT8)"hvc"[pos] ? M::Hvc : M::Unavailable),
+                  "exact terminated HVC string");
+        }
+    }
+    FakePsci::clear();
+    DaguPsci psci{};
+    DaguPsci::Handler owner = nullptr;
+    Check(!psci.install<FakePsci>(&owner, BoardOwner, M::Unavailable) &&
+          !psci.install<FakePsci>(&owner, BoardOwner, static_cast<M>(255)) &&
+          !psci.claimed && !owner && !FakePsci::queries, "invalid method cannot probe or claim");
+    Check(psci.transition<FakePsci>(DAGU_PSCI_SYSTEM_OFF) == ~UINT64(0) &&
+          !FakePsci::masks && !FakePsci::transitions, "uninitialized callback cannot issue firmware calls");
+}
+
+static VOID PsciInstallation(DaguPsciMethod method)
+{
+    FakePsci::expected = method;
     for (UINT32 caps = 0; caps < 4; ++caps) {
         FakePsci::clear();
         FakePsci::features = caps;
         DaguPsci psci{};
         DaguPsci::Handler owner = nullptr;
-        Check(psci.install<FakePsci>(&owner, BoardOwner) == (caps != 0), "requires a supported operation");
+        Check(psci.install<FakePsci>(&owner, BoardOwner, method) == (caps != 0), "requires a supported operation");
         Check(owner == (caps ? BoardOwner : nullptr), "publish only a usable callback");
         Check(psci.off == bool(caps & 1U) && psci.reset == bool(caps & 2U), "PSCI capability pair");
-        Check(!psci.install<FakePsci>(&owner, BoardOwner) && FakePsci::queries == 3,
+        const auto other = method == DaguPsciMethod::Smc ? DaguPsciMethod::Hvc : DaguPsciMethod::Smc;
+        Check(!psci.install<FakePsci>(&owner, BoardOwner, other) && psci.method == method && FakePsci::queries == 3,
               "late setup cannot repeat early probe");
+        (void)psci.transition<FakePsci>(DAGU_PSCI_VERSION);
+        if (!psci.off) (void)psci.transition<FakePsci>(DAGU_PSCI_SYSTEM_OFF);
+        if (!psci.reset) (void)psci.transition<FakePsci>(DAGU_PSCI_SYSTEM_RESET);
+        Check(FakePsci::queries == 3, "reject non-transition function ids");
         Check(!FakePsci::transitions && !FakePsci::masks, "install neither masks IRQ nor resets");
     }
     const UINT32 badVersions[] = {0, 2, 0x80000000U, 0xffffffffU};
@@ -370,31 +408,35 @@ static VOID PsciInstallation()
         FakePsci::version = version;
         DaguPsci psci{};
         DaguPsci::Handler owner = nullptr;
-        Check(!psci.install<FakePsci>(&owner, BoardOwner) && !owner && FakePsci::queries == 1,
+        Check(!psci.install<FakePsci>(&owner, BoardOwner, method) && !owner && FakePsci::queries == 1,
               "unsupported firmware never receives PSCI_FEATURES");
     }
     FakePsci::clear();
     DaguPsci first{}, second{};
     DaguPsci::Handler owner = ExistingOwner;
-    Check(!first.install<FakePsci>(&owner, BoardOwner) && owner == ExistingOwner &&
+    Check(!first.install<FakePsci>(&owner, BoardOwner, method) && owner == ExistingOwner &&
           !FakePsci::queries, "respect an existing callback without probing firmware");
     owner = nullptr;
     FakePsci::race = &owner;
-    Check(!second.install<FakePsci>(&owner, BoardOwner) && owner == ExistingOwner &&
+    Check(!second.install<FakePsci>(&owner, BoardOwner, method) && owner == ExistingOwner &&
           FakePsci::queries == 3, "do not replace a callback installed during the probe");
     FakePsci::race = nullptr;
 }
 
-static VOID PsciReturned()
+static VOID PsciReturned(DaguPsciMethod method)
 {
+    FakePsci::expected = method;
     for (UINT32 bits = 0; bits < 16; ++bits) {
         for (unsigned reset = 0; reset < 2; ++reset) {
             FakePsci::clear();
             FakePsci::daif = UINT64(bits) << 6;
             FakePsci::result = reset ? 0 : ~UINT64(0);
             const UINT32 fid = reset ? DAGU_PSCI_SYSTEM_RESET : DAGU_PSCI_SYSTEM_OFF;
-            Check(DaguPsci::transition<FakePsci>(fid) == FakePsci::result,
-                  "unexpected SMC returns retain their status");
+            DaguPsci psci{};
+            DaguPsci::Handler owner = nullptr;
+            Check(psci.install<FakePsci>(&owner, BoardOwner, method), "install the selected method");
+            Check(psci.transition<FakePsci>(fid) == FakePsci::result,
+                  "unexpected firmware returns retain their status");
             Check(FakePsci::daif == (UINT64(bits) << 6) && FakePsci::restores == 1,
                   "restore all incoming DAIF combinations, even on a zero return");
         }
@@ -403,8 +445,11 @@ static VOID PsciReturned()
 
 int main()
 {
-    PsciInstallation();
-    PsciReturned();
+    PsciProperties();
+    PsciInstallation(DaguPsciMethod::Smc);
+    PsciInstallation(DaguPsciMethod::Hvc);
+    PsciReturned(DaguPsciMethod::Smc);
+    PsciReturned(DaguPsciMethod::Hvc);
     PsciFunctionIds();
     ValueLadder();
     HaltUsesSystemOff();
@@ -418,6 +463,6 @@ int main()
         std::printf("%d failure(s)\n", gFailures);
         return 1;
     }
-    std::printf("power M0 host tests: ok\n");
+    std::printf("power M0 host tests: ok (%u checks)\n", gChecks);
     return 0;
 }
