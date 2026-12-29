@@ -7,7 +7,7 @@ import unittest
 from unittest.mock import Mock
 
 import check_macos_static as profile
-from check_final_kernel import check_native_link
+from check_final_kernel import check_native_link, check_touch_reports, hid
 from check_handoff import check_arm_platform, devicetree, unpack_adt
 
 
@@ -69,6 +69,22 @@ class ArmPlatform(unittest.TestCase):
 
 
 class NativeProfile(unittest.TestCase):
+    def test_touch_overloads(self):
+        k = {hid.FIXED[286]: 101, hid.FIXED[297]: 102}
+        targets = [0] * hid.HID_SLOTS
+        targets[286], targets[297] = 101, 102
+        check_touch_reports(k, targets)
+        with self.assertRaisesRegex(ValueError, 'synchronous'):
+            check_touch_reports(k, targets, cover=True)
+        k['__ZN12DaguHidInput9getReportEP18IOMemoryDescriptor15IOHIDReportTypej'] = 103
+        with self.assertRaisesRegex(ValueError, 'synchronous'):
+            check_touch_reports(k, targets)
+        targets[286] = 103
+        check_touch_reports(k, targets, cover=True)
+        targets[297] = 103
+        with self.assertRaisesRegex(ValueError, 'asynchronous'):
+            check_touch_reports(k, targets, cover=True)
+
     def setUp(self):
         self.inputs = [(profile.REPO / f).read_text(encoding='utf8') for f in (
             'configs/dagu_macos_defconfig', 'scripts/dagu/dagu.mk',

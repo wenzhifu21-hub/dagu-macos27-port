@@ -43,7 +43,18 @@ def verify_classes(image):
     require('__ZTV16IO80211Interface' not in k, 'unexpected iPadOS Wi-Fi marker')
 
 
-def check(image, wifi=False, read_only=False):
+def check_touch_reports(k, targets, *, cover=False):
+    # These point at the kernel's named IOHIDFamily veneers. Only the
+    # synchronous overload is implemented locally for the touch pad feature.
+    sync = hid.FIXED[286].replace('11IOHIDDevice', '12DaguHidInput')
+    if cover or sync in k:
+        require(targets[286] == k.get(sync), 'missing dagu synchronous HID feature method')
+    else:
+        require(targets[286] == k.get(hid.FIXED[286]), 'unexpected legacy HID feature method')
+    require(targets[297] == k.get(hid.FIXED[297]), 'changed asynchronous HID feature method')
+
+
+def check(image, wifi=False, read_only=False, *, cover=False):
     check_native_link(image)
     k = image.symbols('com.apple.kernel')
     pure = k['___cxa_pure_virtual']
@@ -75,6 +86,8 @@ def check(image, wifi=False, read_only=False):
         if name.endswith(('DaguHidInput', 'DaguSensorHid')):
             desc = '__ZNK' + name[5:] + '19newReportDescriptorEPP18IOMemoryDescriptor'
             require(targets[hid.DESCRIPTOR] == k.get(desc), f'missing report descriptor {desc}')
+        if name == '__ZTV12DaguHidInput':
+            check_touch_reports(k, targets, cover=cover)
         print(f'PASS {name}: {count} concrete slots')
     for name in ('_dagu_power_install_psci', '_dagu_ufs_macos_status_v1',
                  '_dagu_touch_probe', '_dagu_hid_button_send', '_dagu_sensors_probe',
@@ -112,8 +125,9 @@ if __name__ == '__main__':
     parser.add_argument('candidate', type=Path)
     parser.add_argument('--wifi', action='store_true')
     parser.add_argument('--read-only', action='store_true')
+    parser.add_argument('--cover-hid', action='store_true', help='require the cover-aware HID provider')
     args = parser.parse_args()
     try:
-        check(Fileset(args.candidate), args.wifi, args.read_only)
+        check(Fileset(args.candidate), args.wifi, args.read_only, cover=args.cover_hid)
     except (ValueError, KeyError) as exc:
         raise SystemExit(f'Stage B check failed: {exc}')

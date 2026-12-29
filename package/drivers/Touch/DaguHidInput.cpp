@@ -33,6 +33,7 @@
 #include "DaguMacScreen.h"
 #include "DaguMacPen.h"
 #include "DaguMacButtons.h"
+#include "cover/Nanosic803Session.h"
 #endif
 #include "DaguButtonsCore.h"
 #include "Display/DaguHidStage.h"
@@ -249,6 +250,8 @@ private:
     DaguHidInput *pen = nullptr;
     bool isScreen = false;
     bool isPen = false;
+    friend class N803HidSession;
+    UINT32 coverChannels = N803_OFF;
     bool stopped = false;
     CHAR8 displayUUID[37] = {};
     IONotifier *onPublish = nullptr;
@@ -270,6 +273,15 @@ private:
         DaguHidInput *self = static_cast<DaguHidInput *>(target);
         if (!dagu_screen_owns<IOService>(self, service) || service->isInactive()) return true;
         const UINT64 entry = service->getRegistryEntryID();
+        if (self->coverChannels) {
+            // A detachable keyboard or pointer is never display-integrated.
+            // Wait for termination before accepting a different service.
+            UINT64 empty = 0;
+            if (entry && __atomic_compare_exchange_n(&self->boundService, &empty, entry, false,
+                                                      __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE) &&
+                service->isInactive()) return screenTerminated(target, nullptr, service, notifier);
+            return true;
+        }
         if (entry && service->setProperty("Built-In", true) &&
             service->setProperty("DisplayIntegrated", true) &&
             service->setProperty("displayUUID", self->displayUUID)) {
@@ -306,6 +318,11 @@ private:
         dagu_screen_uuid(seed, displayUUID);
         if (!setProperty("DisplayIntegrated", true) || !setProperty("DigitizerCollectionDispatch", true) ||
             !setProperty("displayUUID", displayUUID)) return false;
+        return watchEventService();
+    }
+
+    bool watchEventService()
+    {
         // IOHIDDevice::start may publish synchronously. Install before start so
         // the initial WindowServer match can see displayUUID on the event service.
         OSDictionary *match = serviceMatching("IOHIDEventService");
@@ -321,17 +338,43 @@ private:
         return false;
     }
 
-    static DaguHidInput *startDigitizer(IOService *provider, bool stylus)
+    static DaguHidInput *startChild(IOService *provider, bool stylus, UINT32 cover = N803_OFF)
     {
         DaguHidInput *child = OSTypeAlloc(DaguHidInput);
         if (!child) return nullptr;
-        child->isScreen = !stylus;
+        child->coverChannels = cover;
+        child->isScreen = !stylus && !cover;
         child->isPen = stylus;
         const bool joined = child->init() && child->attach(provider);
         if (joined && child->start(provider)) return child;
         if (joined) child->detach(provider);
         child->release();
         return nullptr;
+    }
+
+    static IOReturn coverAction(OSObject *owner, VOID *arg0, VOID *arg1, VOID *arg2, VOID *)
+    {
+        DaguHidInput *self = OSDynamicCast(DaguHidInput, owner);
+        if (!self || !self->coverChannels || !arg0 || !arg1 || !arg2) return kIOReturnBadArgument;
+        const UINT64 service = *static_cast<const UINT64 *>(arg1);
+        const UINT32 length = *static_cast<const UINT32 *>(arg2);
+        const UINT8 *data = static_cast<const UINT8 *>(arg0);
+        if (!length || !((self->coverChannels & N803_KEYS && length == 9 && data[0] == 5) ||
+                         (self->coverChannels & N803_CONSUMER && length == 3 && data[0] == 6) ||
+                         (self->coverChannels == N803_MOUSE && length == 8 && data[0] == 2) ||
+                         (self->coverChannels == N803_PAD && length == 21 && data[0] == 0x19)))
+            return kIOReturnBadArgument;
+        if (!service || !self->readyForReports() ||
+            service != __atomic_load_n(&self->boundService, __ATOMIC_ACQUIRE)) return kIOReturnNotReady;
+        IOBufferMemoryDescriptor *buffer =
+            IOBufferMemoryDescriptor::withBytes(data, length, kIODirectionNone);
+        if (!buffer) return kIOReturnNoMemory;
+        IOReturn result = kIOReturnNotReady;
+        if (self->readyForReports() &&
+            service == __atomic_load_n(&self->boundService, __ATOMIC_ACQUIRE))
+            result = self->submitReport(buffer);
+        buffer->release();
+        return result;
     }
 
     static IOReturn penAction(OSObject *owner, VOID *arg0, VOID *arg1, VOID *arg2, VOID *)
@@ -592,6 +635,9 @@ public:
     OSString *newProductString() const override
     {
 #if defined(DAGU_MACOS27_HID)
+        if (coverChannels == N803_PAD) return OSString::withCString("dagu Nanosic 803 touch pad");
+        if (coverChannels == N803_MOUSE) return OSString::withCString("dagu Nanosic 803 mouse");
+        if (coverChannels) return OSString::withCString("dagu Nanosic 803 keyboard");
         if (isPen) return OSString::withCString("dagu HX83121A pen");
         if (isScreen) return OSString::withCString("dagu HX83121A direct touch");
 #endif
@@ -602,6 +648,14 @@ public:
     {
         if (out == nullptr) return kIOReturnBadArgument;
 #if defined(DAGU_MACOS27_HID)
+        if (coverChannels) {
+            const auto port = coverChannels & (N803_KEYS | N803_CONSUMER)
+                              ? N803Port::Keyboard : N803Port::Pointer;
+            const auto d = n803_hid_descriptor(port, coverChannels);
+            if (!d.length) return kIOReturnBadArgument;
+            *out = IOBufferMemoryDescriptor::withBytes(d.bytes, d.length, kIODirectionNone);
+            return *out ? kIOReturnSuccess : kIOReturnNoMemory;
+        }
         if (isScreen || isPen) {
             const UINT8 *descriptor = isPen ? kDaguPenDescriptor : kDaguScreenDescriptor;
             const UINT32 size = isPen ? sizeof kDaguPenDescriptor : sizeof kDaguScreenDescriptor;
@@ -614,6 +668,30 @@ public:
         return *out ? kIOReturnSuccess : kIOReturnNoMemory;
     }
 
+#if defined(DAGU_MACOS27_HID)
+    using IOHIDDevice::getReport;
+    IOReturn getReport(IOMemoryDescriptor *buffer, IOHIDReportType type, IOOptionBits options) override
+    {
+        N803HidReport feature;
+        if (coverChannels != N803_PAD || type != kIOHIDReportTypeFeature ||
+            !n803_pad_feature((UINT8)(options & 0xffu), feature))
+            return IOHIDDevice::getReport(buffer, type, options);
+        if (!readyForReports()) return kIOReturnNotReady;
+        if (!buffer || buffer->getLength() < feature.length) return kIOReturnBadArgument;
+        // IOHIDFamily may supply a buffer sized for the largest report.
+        // Do not return a tail of untouched bytes as part of the feature.
+        IOBufferMemoryDescriptor *large = nullptr;
+        if (buffer->getLength() > feature.length) {
+            large = OSDynamicCast(IOBufferMemoryDescriptor, buffer);
+            if (!large) return kIOReturnBadArgument;
+        }
+        if (buffer->writeBytes(0, feature.bytes, feature.length) != feature.length)
+            return kIOReturnError;
+        if (large) large->setLength(feature.length);
+        return buffer->getLength() == feature.length ? kIOReturnSuccess : kIOReturnError;
+    }
+#endif
+
     bool start(IOService *provider) override
     {
         inputLoop = IOWorkLoop::workLoop();
@@ -621,9 +699,13 @@ public:
         /* Ask for the generic HID event personality on this owned device (a matching property, not a client
          * entitlement), and mark it a built-in display-integrated digitizer. */
         if (!setProperty("HIDDefaultBehavior", true)) return false;
-        if (!setProperty("Built-In", true)) return false;
 #if defined(DAGU_MACOS27_HID)
-        if (isScreen || isPen) {
+        if (!setProperty("Built-In", !coverChannels)) return false;
+        if (coverChannels) {
+            if (coverChannels == N803_PAD && !setProperty("DigitizerCollectionDispatch", true))
+                return false;
+            if (!watchEventService()) return false;
+        } else if (isScreen || isPen) {
             if (!prepareScreen()) return false;
         } else {
             UINT32 arg = 0;
@@ -633,6 +715,7 @@ public:
                      (UINT32)flipY, (UINT32)twoFingerScroll);
         }
 #else
+        if (!setProperty("Built-In", true)) return false;
         setProperty("DisplayIntegrated", true);
         /* IOHIDEventDriver (setDigitizerProperties) reads DigitizerCollectionDispatch up the service plane and
          * then sends each report's fingers as one digitizer collection with a child per finger. Without it a
@@ -674,6 +757,101 @@ public:
 };
 
 OSDefineMetaClassAndStructors(DaguHidInput, IOHIDDevice)
+
+#if defined(DAGU_MACOS27_HID)
+// Only the accessory worker mutates the stream. Notification handlers publish
+// or clear a 64-bit recipient on the endpoint, never a pointer into the worker.
+void N803HidSession::reconcile(End &end, N803Port port, bool bind)
+{
+    if (!end.device) return;
+    const UINT64 current = end.device->readyForReports()
+        ? __atomic_load_n(&end.device->boundService, __ATOMIC_ACQUIRE) : 0;
+    if (end.service == current) return;
+    if (end.service) {
+        if (!stream.detach(port, end.service)) return;
+        end.service = 0;
+    }
+    if (bind && current && stream.bind(port, current, end.device->coverChannels))
+        end.service = current;
+}
+
+bool N803HidSession::retire(End &end, N803Port port)
+{
+    if (!end.device) return true;
+    // Let IOKit notify and close clients asynchronously. No synchronous wait
+    // for a user-space event driver, no manual stop/detach after publication.
+    if (!end.device->isInactive() && !end.device->terminate(kIOServiceRequired)) return false;
+    if (end.service && !stream.detach(port, end.service)) return false;
+    end.service = 0;
+    OSSafeReleaseNULL(end.device);
+    return true;
+}
+
+INT32 N803HidSession::send(N803Port port, UINT64 service, const UINT8 *bytes, UINT32 length)
+{
+    const End &end = port == N803Port::Keyboard ? keyboard : pointer;
+    if (!end.device || !end.device->inputLoop || !service || end.service != service)
+        return kIOReturnNotReady;
+    return (INT32)end.device->inputLoop->runAction(&DaguHidInput::coverAction, end.device,
+                                                   const_cast<UINT8 *>(bytes), &service, &length);
+}
+
+N803ReadResult N803HidSession::service(IOService *provider, QcomGeniI2cBus *bus, const N803Link &link,
+                                       UINT64 nowMs, UINT64 queued)
+{
+    constexpr auto skip = N803ReadResult::Skipped;
+    if (busy) return skip;
+    struct Guard {
+        bool &held;
+        explicit Guard(bool &v) : held(v) { held = true; }
+        ~Guard() { held = false; }
+    } guard(busy);
+    auto submit = [this](N803Port port, UINT64 service, const UINT8 *bytes, UINT32 length) {
+        return send(port, service, bytes, length);
+    };
+    const bool permitted = provider && !provider->isInactive() && link.connection &&
+                           link.ordinaryInputAllowed &&
+                           (link.pointing == N803_OFF || link.pointing == N803_PAD ||
+                            link.pointing == N803_MOUSE);
+    if (connection && (!permitted || connection != link.connection || pointing != link.pointing ||
+                       !keyboard.device || !keyboard.device->readyForReports() ||
+                       keyboard.device->getProvider() != provider))
+        closing = true;
+    reconcile(keyboard, N803Port::Keyboard, false);
+    reconcile(pointer, N803Port::Pointer, false);
+    if (connection && (closing || !link.awake || !qcomI2cBusReady(bus))) {
+        (void)stream.suspend(nowMs, submit);
+        if (!stream.tick(nowMs, submit)) return skip;
+        if (closing) {
+            const bool keysGone = retire(keyboard, N803Port::Keyboard);
+            const bool pointerGone = retire(pointer, N803Port::Pointer);
+            if (keysGone && pointerGone) {
+                connection = 0;
+                pointing = N803_OFF;
+                closing = false;
+            }
+        }
+        return skip;
+    }
+    if (!permitted || !link.awake || !qcomI2cBusReady(bus)) return skip;
+    if (!stream.tick(nowMs, submit) || (stream.suspended() && !stream.resume())) return skip;
+    if (!connection) {
+        // Only a lifecycle update may publish a device. A queued interrupt
+        // from a past connection is never allowed to create its successor.
+        if (queued) return skip;
+        keyboard.device = DaguHidInput::startChild(provider, false, N803_KEYS | N803_CONSUMER);
+        if (!keyboard.device) return skip;
+        connection = link.connection;
+        pointing = link.pointing;
+        if (pointing) pointer.device = DaguHidInput::startChild(provider, false, pointing);
+    }
+    reconcile(keyboard, N803Port::Keyboard, true);
+    reconcile(pointer, N803Port::Pointer, true);
+    if (!queued) return skip;
+    const N803InputPermit permit{queued, true, link.ordinaryInputAllowed};
+    return N803InputBus::read(bus, stream, permit, nowMs, submit);
+}
+#endif
 
 namespace {
 volatile bool gStarted;
@@ -799,7 +977,7 @@ extern "C" BOOL dagu_hid_input_start(IOService *provider)
 #if defined(DAGU_MACOS27_HID)
     UINT32 direct = 0;
     if (PE_parse_boot_argn("dagu-touch-direct", &direct, sizeof direct) && direct == 1u) {
-        device->screen = DaguHidInput::startDigitizer(provider, false);
+        device->screen = DaguHidInput::startChild(provider, false);
         if (device->screen) {
             LOG_INFO(TAG_TOUCH, TOUCH_HID, "direct touch requested, %u contact slots\n",
                      (UINT32)DAGU_TOUCH_HID_FINGERS);
@@ -809,7 +987,7 @@ extern "C" BOOL dagu_hid_input_start(IOService *provider)
     }
     UINT32 stylus = 0;
     if (PE_parse_boot_argn("dagu-pen-v2", &stylus, sizeof stylus) && stylus == 1u) {
-        device->pen = DaguHidInput::startDigitizer(provider, true);
+        device->pen = DaguHidInput::startChild(provider, true);
         LOG_INFO(TAG_TOUCH, TOUCH_HID, "optional V2 pen device started=%u\n",
                  (UINT32)(device->pen != nullptr));
     }

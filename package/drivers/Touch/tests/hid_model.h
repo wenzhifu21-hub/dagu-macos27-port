@@ -11,7 +11,11 @@
 using IOReturn = INT32;
 constexpr IOReturn kIOReturnSuccess = 0, kIOReturnBadArgument = -1, kIOReturnNotReady = -2,
                    kIOReturnNoMemory = -3, kIOReturnError = -4;
-constexpr int kIOHIDReportTypeInput = 10, kIODirectionNone = 11, gIODTPlane = 12;
+using IOOptionBits = UINT32;
+enum IOHIDReportType { kIOHIDReportTypeInput, kIOHIDReportTypeOutput, kIOHIDReportTypeFeature };
+struct IOHIDCompletion {};
+constexpr int kIODirectionNone = 11, gIODTPlane = 12, kIOServiceRequired = 1;
+constexpr IOReturn kIOReturnUnsupported = -5;
 constexpr int gIOTerminatedNotification = 0, gIOPublishNotification = 1;
 struct IOService;
 struct IOHIDDevice;
@@ -35,15 +39,17 @@ struct Host {
     unsigned checks = 0, objects = 0, loops = 0, descriptors = 0, matches = 0;
     // Device roles are stable even if direct touch was not requested. Both
     // optional devices receive the same publish and terminate notifications.
-    unsigned allocations = 0, creating = 0, attachments = 0, registrations[4] = {};
-    unsigned removals[4][2] = {};
+    unsigned allocations = 0, creating = 0, attachments = 0, registrations[6] = {};
+    unsigned removals[6][2] = {};
+    unsigned nextCover = 0, baseGetReports = 0, termFailures = 0;
+    bool shortWrite = false, keepLength = false;
     unsigned nextReportFailure = 0, reportCount = 0;
     UINT32 direct = 1, scroll = 0, pen = 0;
     bool failBuffer = false, synchronous = false;
     PE_Video console;
-    IOHIDDevice *device[4] = {};
-    IOService *syncEvent[4] = {}, *inactivateOnUUID = nullptr;
-    IONotifier *notify[4][2] = {};
+    IOHIDDevice *device[6] = {};
+    IOService *syncEvent[6] = {}, *inactivateOnUUID = nullptr;
+    IONotifier *notify[6][2] = {};
     IOWorkLoop *gate = nullptr;
     void (*beforeGate)() = nullptr;
     void (*beforeStart)() = nullptr;
@@ -152,7 +158,7 @@ struct IONotifier : OSObject {
 };
 inline void signalEvent(int kind, IOService *service) {
     unsigned calls = 0;
-    for (unsigned role = 2; role <= 3; ++role) {
+    for (unsigned role = 2; role < ARRAY_SIZE(host.device); ++role) {
         auto *notification = host.notify[role][kind];
         if (!notification) continue;
         ++calls;
@@ -187,8 +193,19 @@ struct IOMemoryDescriptor : OSObject {
     UINT8 bytes[1024];
     IOMemoryDescriptor() { ++host.descriptors; }
     ~IOMemoryDescriptor() override { REQUIRE(host.descriptors); --host.descriptors; }
+    UINTN getLength() const { return length; }
+    UINTN writeBytes(UINTN offset, const void *src, UINTN count) {
+        REQUIRE(src && count && offset <= length && count <= length - offset);
+        if (host.shortWrite) --count;
+        memcpy(bytes + offset, src, count);
+        return count;
+    }
 };
 struct IOBufferMemoryDescriptor : IOMemoryDescriptor {
+    void setLength(UINTN count) {
+        REQUIRE(count <= length);
+        if (!host.keepLength) length = count;
+    }
     static IOBufferMemoryDescriptor *withBytes(const void *src, UINTN length, int direction) {
         REQUIRE(direction == kIODirectionNone && src && length && length <= 1024);
         if (host.failBuffer) { host.failBuffer = false; return nullptr; }
@@ -254,7 +271,7 @@ struct IOService : IORegistryEntry {
                                                 INT32 priority = 0) {
         REQUIRE(kind == 0 || kind == 1);
         const unsigned role = host.creating;
-        REQUIRE(role == 2 || role == 3);
+        REQUIRE(role >= 2 && role < ARRAY_SIZE(host.device));
         REQUIRE(match && fn && target == host.device[role] && !ref && !host.notify[role][kind]);
         REQUIRE(kind ? (host.notify[role][0] && priority == 10000) : !host.notify[role][1]);
         if (host.inject(role, kind ? "publish" : "term")) return nullptr;
@@ -270,21 +287,39 @@ struct IOService : IORegistryEntry {
     }
     virtual bool start(IOService *) { return true; }
     virtual void stop(IOService *) { inactive = true; }
+    virtual bool terminate(IOOptionBits flags) {
+        REQUIRE(flags == kIOServiceRequired && !host.gate && index >= 4 && attached);
+        if (host.termFailures) { --host.termFailures; return false; }
+        stop(parent);
+        detach(parent);
+        return true;
+    }
     virtual IOWorkLoop *getWorkLoop() const { return nullptr; }
     void registerService() {
         REQUIRE(index && index < ARRAY_SIZE(host.device));
-        REQUIRE(++host.registrations[index] == 1);
+        ++host.registrations[index];
+        REQUIRE(host.registrations[index] == 1 || index >= 4);
     }
 };
 struct IOHIDDevice : IOService {
+    virtual IOReturn getReport(IOMemoryDescriptor *, IOHIDReportType, IOOptionBits) {
+        ++host.baseGetReports;
+        return kIOReturnUnsupported;
+    }
+    virtual IOReturn getReport(IOMemoryDescriptor *buffer, IOHIDReportType type, IOOptionBits opts,
+                               UINT32, IOHIDCompletion *completion) {
+        return completion ? getReport(buffer, type, opts) : kIOReturnUnsupported;
+    }
     virtual OSString *newTransportString() const = 0;
     virtual OSString *newProductString() const = 0;
     virtual IOReturn newReportDescriptor(IOMemoryDescriptor **) const = 0;
     bool start(IOService *provider) override {
         REQUIRE(provider && attached && parent == provider && getWorkLoop());
-        REQUIRE(behavior && builtIn);
+        REQUIRE(behavior && builtIn == (index < 4));
         if (host.beforeStart) host.beforeStart();
-        if (index != 1) {
+        if (index >= 4) {
+            REQUIRE(host.notify[index][0] && host.notify[index][1] && !integrated && !uuid[0]);
+        } else if (index != 1) {
             REQUIRE(host.notify[index][0] && host.notify[index][1] && integrated && dispatch && uuid[0]);
         } else {
             REQUIRE(!host.notify[index][0] && !host.notify[index][1] && !integrated && !dispatch && !uuid[0]);
@@ -297,7 +332,12 @@ struct IOHIDDevice : IOService {
             return false;
         }
         REQUIRE(descriptor && descriptor->bytes[0] == 5);
-        if (index == 2) {
+        if (index >= 4) {
+            REQUIRE(descriptor->length >= 8);
+            REQUIRE(descriptor->bytes[1] == (dispatch ? 13 : 1));
+            REQUIRE(descriptor->bytes[3] == (index == 4 ? 6 : dispatch ? 5 : 2));
+            REQUIRE(descriptor->bytes[7] == (index == 4 ? 5 : dispatch ? 0x19 : 2));
+        } else if (index == 2) {
             REQUIRE(descriptor->length == 632 && descriptor->bytes[1] == 13);
         } else if (index == 3) {
             constexpr UINT8 penPrefix[] = {5, 13, 9, 4, 0xa1, 1, 0x85, 5};
@@ -330,8 +370,12 @@ struct IOHIDDevice : IOService {
     IOReturn handleReport(IOMemoryDescriptor *buffer, int type, int flags) {
         REQUIRE(host.gate && host.gate == getWorkLoop());
         REQUIRE(buffer && buffer->length <= 64 && type == kIOHIDReportTypeInput && !flags);
-        REQUIRE(!inactive && host.registrations[index] == 1);
+        REQUIRE(!inactive && host.registrations[index] >= 1);
         if (index == 3) REQUIRE(buffer->length == 11 && buffer->bytes[0] == 5);
+        else if (index == 4) REQUIRE((buffer->length == 9 && buffer->bytes[0] == 5) ||
+                                     (buffer->length == 3 && buffer->bytes[0] == 6));
+        else if (index == 5) REQUIRE((buffer->length == 8 && buffer->bytes[0] == 2) ||
+                                     (buffer->length == 21 && buffer->bytes[0] == 0x19));
         else REQUIRE(buffer->bytes[0] != 5);
         REQUIRE(host.reportCount < ARRAY_SIZE(host.reports));
         Capture &slot = host.reports[host.reportCount++];
@@ -344,7 +388,8 @@ struct IOHIDDevice : IOService {
 };
 template<class Device> Device *allocateDevice() {
     unsigned index = ++host.allocations;
-    if (index == 2 && host.direct != 1 && host.pen == 1) index = 3;
+    if (host.nextCover) index = host.nextCover++;
+    else if (index == 2 && host.direct != 1 && host.pen == 1) index = 3;
     REQUIRE(index < ARRAY_SIZE(host.device) && !host.device[index]);
     host.creating = index;
     if (host.inject(index, "alloc")) return nullptr;

@@ -27,6 +27,10 @@
 
 参考 [pipa 的独立笔设备思路](https://github.com/7HE-W0R1D/UniXNU-pipa-macos27/blob/de805df2780dd0924fc9b055582ff31e22623b6a/package/PipaMacHidInput.cpp#L145-L160)，[dagu 报告](DaguMacPen.h) 使用第 5 号报告和独立的屏幕匹配。悬停和离开都用来结束笔迹，不移动鼠标。停止或总线故障后仅在原服务上重试抬笔，重连不重放原笔迹。未验证笔尖精度、悬停光标、掌触过滤、侧键在应用中的功能或真实压感曲线。
 
+## 键盘盖
+
+[Nanosic 803](cover/README.md) 的键盘与可选指针复用同一套 IOHIDDevice 类，各自使用独立实例。只有配件管理层确认连接并许可普通输入后才能创建。它们不绑定内建屏幕。实体配件管理层尚未接入，没有启用键盘盖的启动参数。主设备上的辅助功能组合键仍独立工作。
+
 ## 复验
 
 Windows 上设置好 Zig 0.15.2、MSVC 和 Windows SDK 后，在设备仓根目录运行下列命令。最后一项需要同级的 UniXNU 及其 GopFramebuffer 子模块。

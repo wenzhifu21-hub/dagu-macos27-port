@@ -26,6 +26,11 @@ class HidHeaderTest(unittest.TestCase):
         self.assertEqual(len(methods), 62)
         self.assertIn('newReportDescriptor', methods[284 - 272])
         self.assertIn('handleReport(', methods[285 - 272])
+        for slot in (286, 297):
+            method = methods[slot - 272]
+            self.assertIn('getReport(', method)
+            self.assertEqual('IOHIDCompletion' in method, slot == 297)
+            self.assertIn('protected:\n    ' + method + '\nprivate:', text)
         self.assertIn('_RESERVEDIOHIDDevice40', methods[-1])
 
 
@@ -66,6 +71,19 @@ class HidFilesetTest(unittest.TestCase):
     def test_reject_als_alias(self):
         with patch.dict(self.family, {hid.ALS_DISPATCH: self.family[hid.ALS_CREATE]}):
             with self.assertRaisesRegex(ValueError, 'dispatchEvent slot'):
+                hid.verify(self.image)
+
+    def test_reject_wrong_get_report_overload(self):
+        read_slots = self.image.slots
+
+        def swapped(vtable, count):
+            slots = read_slots(vtable, count)
+            if vtable == self.audit['vtable']:
+                slots[286], slots[297] = slots[297], slots[286]
+            return slots
+
+        with patch.object(self.image, 'slots', side_effect=swapped):
+            with self.assertRaisesRegex(ValueError, 'slot 286'):
                 hid.verify(self.image)
 
     def test_reject_wrong_factory(self):

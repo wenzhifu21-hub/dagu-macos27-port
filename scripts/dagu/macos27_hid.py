@@ -50,6 +50,8 @@ FIXED = {
     275: '__ZNK11IOHIDDevice18newTransportStringEv',
     277: '__ZNK11IOHIDDevice16newProductStringEv',
     285: '__ZN11IOHIDDevice12handleReportEP18IOMemoryDescriptor15IOHIDReportTypej',
+    286: '__ZN11IOHIDDevice9getReportEP18IOMemoryDescriptor15IOHIDReportTypej',
+    297: '__ZN11IOHIDDevice9getReportEP18IOMemoryDescriptor15IOHIDReportTypejjP15IOHIDCompletion',
 }
 
 
@@ -190,8 +192,9 @@ private:
 public:
     virtual IOReturn newReportDescriptor(IOMemoryDescriptor **) const = 0;
     virtual IOReturn handleReport(IOMemoryDescriptor *, IOHIDReportType, IOOptionBits);
-private:
+protected:
     virtual IOReturn getReport(IOMemoryDescriptor *, IOHIDReportType, IOOptionBits);
+private:
     virtual IOReturn setReport(IOMemoryDescriptor *, IOHIDReportType, IOOptionBits);
     virtual IOMemoryDescriptor *getMemoryWithCurrentElementValues() const;
     virtual IOReturn registerElement(IOHIDElementPrivate *, UInt32 *);
@@ -202,7 +205,9 @@ private:
     virtual IOReturn postElementValues(UInt32 *, UInt32);
     virtual OSString *newSerialNumberString() const;
     virtual OSNumber *newLocationIDNumber() const;
+protected:
     virtual IOReturn getReport(IOMemoryDescriptor *, IOHIDReportType, IOOptionBits, UInt32, IOHIDCompletion *);
+private:
     virtual IOReturn setReport(IOMemoryDescriptor *, IOHIDReportType, IOOptionBits, UInt32, IOHIDCompletion *);
     virtual OSNumber *newVendorIDSourceNumber() const;
     virtual OSNumber *newCountryCodeNumber() const;

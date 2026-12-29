@@ -263,7 +263,7 @@ jobs:
           python3 ../device/scripts/dagu/dagu-gop-display.py --macos27 --audit --candidate "$candidate"
           python3 ../device/porting/macos27/test_storage_abi.py --candidate "$candidate"
           python3 ../device/porting/macos27/test_audio_abi.py --candidate "$candidate" AudioTests.test_candidate
-          python3 ../device/porting/macos27/check_final_kernel.py --wifi --read-only "$candidate"
+          python3 ../device/porting/macos27/check_final_kernel.py --wifi --read-only --cover-hid "$candidate"
           python3 ../device/scripts/dagu/macos27_accelerator.py --plan scripts/data/ioaccelerator-base-abi-26C5035r.json --candidate "$candidate"
           python3 ../device/scripts/dagu/check-modules.py --device ../device --defconfig configs/dagu_macos_defconfig \
             --archives-dir "$(dirname "$candidate")/../tree/build/dagu"
@@ -379,7 +379,7 @@ jobs:
           fi
           if [[ "$DAGU_REQUIRE_USB_ROOT" = 1 ]]; then opts+=(--kernel-arg dagu-usb-root=1); fi
           python3 ./unixnu build kernel payload --init-data "${opts[@]}"
-          python3 ../device/porting/macos27/check_final_kernel.py --wifi --read-only "$work/kernel/kernel.macho"
+          python3 ../device/porting/macos27/check_final_kernel.py --wifi --read-only --cover-hid "$work/kernel/kernel.macho"
           python3 ../device/porting/macos27/test_storage_abi.py --candidate "$work/kernel/kernel.macho"
           python3 ../device/porting/macos27/test_audio_abi.py --candidate "$work/kernel/kernel.macho" AudioTests.test_candidate
           if [[ -n "${DAGU_METAL_TREE:-}" ]]; then

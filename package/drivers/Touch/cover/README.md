@@ -1,6 +1,6 @@
 # dagu Nanosic 803 键盘与触控板输入
 
-该目录提供普通输入的单次 I²C 读取、解析、通用 HID 编码和同步状态机。模块默认关闭，不创建服务、线程或定时器，不配置硬件，不记录输入。宿主测试只连接软件寄存器模型，所有输入均由测试源码合成。实体键盘、macOS 事件路由和触控板手势尚未验证。
+该目录提供普通输入的单次 I²C 读取、解析、通用 HID 编码、同步状态机和可选 macOS 接收端。默认关闭。没有创建线程或定时器，不配置硬件，不记录输入。测试仅用合成数据和模拟服务。实体配件管理层尚未接入，实体键盘、macOS 事件路由和触控板手势尚未验证。
 
 ## 证据与适用边界
 
@@ -61,12 +61,24 @@ N803ReadResult result = N803InputBus::read(bus, stream, permit, nowMs, send);
 4. 明确传输故障调用 `fault(nowMs, send)`。无效完整包或不完整传输也会触发清理。只向原接收端释放仍按下的控制项。普通发送失败时阻塞对应通道，`pending()` 给出位图。调用者须在输入静默、挂起或重试期间继续调用 `tick(nowMs, send)`。同一通道重试间隔至少 8 毫秒，重试只发送中性或抬起报告，不重放位移或按下。清理完成后须等下一次中性输入才能恢复该通道。
 5. 在接收端仍存活时调用 `suspend(nowMs, send)`，停止新输入并清理持有状态。待重试结束才允许 `resume()`。已消失的服务用 `detach(port, service)` 清理对应端点，再按新编号绑定。旧端点未完成的抬起不会转交新端点。调用者应在串行上下文中处理热插拔、恢复与服务终止，不在回调中改变绑定。
 
+## macOS 接收端
+
+[N803HidSession](Nanosic803Session.h) 由串行配件管理线程持有。[DaguHidInput.cpp](../DaguHidInput.cpp) 提供实际 IOHIDDevice 实例，复用已有元类，键盘盖与触屏互不依赖。管理线程必须在每次调用期间持有设备和总线，并串行处理连接、普通输入许可与睡眠状态。此接口没有接收任意字节的入口。
+
+1. `N803Link` 默认为未连接、无许可、未唤醒。连接时由管理层给出本次连接唯一的非零编号、普通输入许可和 `N803_OFF`、`N803_MOUSE` 或 `N803_PAD` 三选一的指针模式。编号仅用于本次会话。切勿从 HID 节点存在推断许可。
+2. 以 `queued=0` 调用 `service(provider, bus, link, nowMs)` 完成生命周期更新。只有有效的提供方、已准备的总线、已连接、许可和清醒状态同时成立，才能发布键盘和可选指针。指针发布失败时键盘仍可工作。两个实例不声明内建或显示集成属性。仅接收自己下游的事件服务，终止通知只清除相符的编号。
+3. 收到普通输入通知时保存 `generation()`，线程处理时带回该值作为第五个参数，其他参数使用当前值。读取前和实际提交时分别检查绑定，旧工作不能重建服务。遇到未绑定、绑定变化或挂起则跳过。排队、清空积压通知和检测真实连接仍由上层负责。
+4. 睡眠或总线不可用时暂停新输入，继续重试释放。断开、撤销许可、切换连接编号或指针模式时，待所有释放完成后异步终止 HID 实例。若 `closed()` 尚未成立，以空的 `N803Link` 继续处理，直到可以安全销毁会话。新连接必须重新收到各通道的中性帧。不要在中断上下文、总线锁或 HID 工作循环内调用。
+
+触控板同步 `getReport` 只处理 Feature 类型、低八位 ID 为 `19` 的最大触点查询。返回 `19 03`，短缓冲区、短写和无法缩短的过长缓冲区会报错。其他请求交由父类。依据 Apple 的 [IOHIDFamily 异步处理](https://github.com/apple-oss-distributions/IOHIDFamily/blob/main/IOHIDFamily/IOHIDDevice.cpp#L2195-L2215) 与[特性查询](https://github.com/apple-oss-distributions/IOHIDFamily/blob/main/IOHIDFamily/IOHIDDevice.cpp#L2705-L2725)，保留异步入口。以 26C5035r 实际内核的 334 个虚表槽及其类型校验值为准。Stage B 的 `--cover-hid` 检查要求第 286 槽为本地同步实现，第 297 槽仍指向父类异步实现。
+
 ## 复验
 
 从设备仓根目录运行下列命令。macOS 需要 Xcode 命令行工具，Linux 需要 Clang 及可用的 ASan、UBSan 运行库。可用环境变量 `CC`、`CXX` 指定编译器。
 
 ```sh
 sh package/drivers/Touch/cover/run-host-tests.sh
+python3 -B package/drivers/Touch/tests/test_hid_model.py
 ```
 
 脚本在临时目录构建 [C11 解析测试](test_nanosic803.c)、[C++17 状态机测试](cover_stream_test.cpp) 与 [GENI 总线测试](cover_bus_test.cpp)，并分别检查 freestanding 语法。前两组测试包括全部 16 位坐标、滚轮及消费键范围，所有可达截断位置，1,764 对三触点以内的集合变换，60 毫秒与 300 计数边界，半途失败、断开、挂起、重绑和中性重试。

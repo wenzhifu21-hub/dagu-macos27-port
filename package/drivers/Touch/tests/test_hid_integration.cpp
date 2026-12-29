@@ -8,6 +8,7 @@
 #include <initializer_list>
 
 Host host;
+void coverScenario();
 static IOService *gateService = nullptr;
 static IOService *resource = nullptr;
 static constexpr UINT8 penDown[11] = {5, 3, 1, 1, 0, 1, 0, 1, 0, 0, 0};
@@ -738,7 +739,8 @@ int main(int argc, char **argv)
 {
     REQUIRE(argc == 2);
     host.scenario = argv[1];
-    scenario();
+    if (!strncmp(argv[1], "cover-", 6)) coverScenario();
+    else scenario();
     REQUIRE(host.objects == 0);
     printf("%u\n", host.checks);
     return 0;

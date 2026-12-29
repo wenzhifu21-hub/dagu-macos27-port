@@ -35,6 +35,10 @@ PEN_SCENARIOS = ('pen-only', 'pen-both', 'pen-sync', 'pen-ownership', 'pen-inval
                  'pen-screen-stop', 'pen-device-stop', 'pen-stream',
                  'pen-stop-with-retry', 'pen-stop-detached')
 PEER_FAILURES = ('alloc', 'attach', 'loop', 'base', 'descriptor', 'matching', 'term', 'publish', 'late')
+COVER = ('disabled', 'keyboard', 'mouse', 'pad', 'pad-feature', 'unbound', 'rebind',
+         'gate-rebind', 'loss', 'bad-tail', 'disconnect', 'suspend', 'revoke', 'stop',
+         'handoff', 'pointer-mode', 'terminate', 'same-id', 'nested', 'coexist', 'buffer')
+COVER_FAILURES = (*BOTH, 'matching', 'term', 'publish', 'late')
 
 
 def run_tests(out):
@@ -54,7 +58,8 @@ def run_tests(out):
     includes = [out, HERE, win.COMMON, win.PKG, win.COMMON / 'mmio', win.QCOM / 'geni',
                 win.QCOM, win.TOUCH, win.PKG / 'drivers/Buttons']
     exe = out / 'test_hid_integration.exe'
-    sources = [win.TOUCH / 'DaguHidInput.cpp', HERE / 'test_hid_integration.cpp']
+    sources = [win.TOUCH / 'DaguHidInput.cpp', HERE / 'test_hid_integration.cpp',
+               HERE / 'test_cover_integration.cpp']
     flags = ['-std=c++17', '-fno-exceptions', '-Wall', '-Wextra', '-Werror',
              '-DDAGU_MACOS27_HID=1', *('-I' + str(d) for d in includes)]
     if os.name == 'nt':
@@ -81,14 +86,17 @@ def run_tests(out):
     cases = ['main:null', *('main:' + s for s in BOTH),
              *(role + ':' + s for role in ('screen', 'pen') for s in (*BOTH, *SCREEN)),
              *(role + ':' + s for role in ('dual-screen', 'dual-pen') for s in PEER_FAILURES),
-             *SCENARIOS, *PEN_SCENARIOS]
+             *SCENARIOS, *PEN_SCENARIOS, *('cover-' + s for s in COVER),
+             *('cover-' + role + ':' + s for role in ('keys', 'pad') for s in COVER_FAILURES),
+             'cover-pad:DigitizerCollectionDispatch']
     total = 0
     for case in cases:
         result = run(exe, case, stdout=subprocess.PIPE, encoding='ascii')
         total += int(result.stdout)
     print(f'PASS {len(cases)} isolated HID cases, {total} assertions')
     print(f'  main failures {1+len(BOTH)}, screen and pen fallbacks {2*(len(BOTH)+len(SCREEN))}, '
-          f'peer failures {2*len(PEER_FAILURES)}, behavior cases {len(SCENARIOS)+len(PEN_SCENARIOS)}')
+          f'peer failures {2*len(PEER_FAILURES)}, behavior cases {len(SCENARIOS)+len(PEN_SCENARIOS)}, '
+          f'cover {len(COVER) + 2*len(COVER_FAILURES) + 1}')
     print('  synthetic services, notifications and reports only. No real IOKit or hardware.')
 
 
