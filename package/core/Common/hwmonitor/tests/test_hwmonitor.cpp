@@ -272,6 +272,27 @@ void TestFreshness()
 
     /* 同一毫秒内 age 不回退：时钟没走 → age == 0。 */
     CHECK(hw_mon_read_u64_fresh("fresh.v", 1u, &v, &age) == HW_MON_OK && age == 0u);
+
+    INT64 sample = 91;
+    const HwMonHandle t = RegisterValue("fresh.t", "fresh", "mC", HW_MON_I64, 0u, 0u);
+    CHECK(t != HW_MON_INVALID_HANDLE);
+    CHECK(hw_mon_read_i64_sample("fresh.t", "fresh", "mC", 1u, &sample) == HW_MON_ESTALE);
+    CHECK(hw_mon_publish_i64(t, -3500));
+    CHECK(hw_mon_read_i64_sample("fresh.v", "fresh", "mC", 1u, &sample) == HW_MON_EINVAL);
+    CHECK(hw_mon_read_i64_sample("fresh.t", "other", "mC", 1u, &sample) == HW_MON_EINVAL);
+    CHECK(hw_mon_read_i64_sample("fresh.t", "fresh", "C", 1u, &sample) == HW_MON_EINVAL);
+    CHECK(hw_mon_read_i64_sample("fresh.t", "fresh", "mC", 0u, &sample) == HW_MON_EINVAL);
+    CHECK(hw_mon_read_i64_sample("fresh.t", "fresh", "mC", 1u, nullptr) == HW_MON_EINVAL);
+    --gClockUs;
+    CHECK(hw_mon_read_i64_sample("fresh.t", "fresh", "mC", 1u, &sample) == HW_MON_ESTALE);
+    CHECK(sample == 91);
+    gClockUs += 1001u;
+    CHECK(hw_mon_read_i64_sample("fresh.t", "fresh", "mC", 1u, &sample) == HW_MON_OK);
+    CHECK(sample == -3500);
+    gClockUs += 1000u;
+    CHECK(hw_mon_read_i64_sample("fresh.t", "fresh", "mC", 1u, &sample) == HW_MON_ESTALE);
+    CHECK(hw_mon_invalidate_handle(t));
+    CHECK(hw_mon_read_i64_sample("fresh.t", "fresh", "mC", 100u, &sample) == HW_MON_ESTALE);
 }
 
 /* ---------------------------------------------------------------- Pull ------ */
