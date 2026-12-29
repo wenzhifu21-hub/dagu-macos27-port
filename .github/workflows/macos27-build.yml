@@ -415,6 +415,14 @@ jobs:
           python3 package/drivers/Wifi/macos27/build-supplicant.py --verify-only
           python3 package/drivers/Wifi/macos27/build-addon.py --build
           python3 package/drivers/Wifi/macos27/build-addon.py --verify-only
+      # Keep every verification step before the optional encrypted export.
+      # This offline check uses separate temporary files after packaging.
+      - name: Verify the separate disabled Wi-Fi client against the desktop runtime
+        if: success() && env.DAGU_METAL_TREE != ''
+        working-directory: device
+        run: |
+          python3 porting/macos27/experiments/wifi_runtime.py \
+            --runtime-dir out/dagu/macos-27.3-26C5035r/dagu_macos/runtime --metal
       - name: Encrypt only the validated Android v1 container for this recipient
         id: seal
         if: >-
@@ -443,11 +451,3 @@ jobs:
           compression-level: 0
           retention-days: 1
           if-no-files-found: error
-      # Offline experiment on separate temporary files after packaging. No
-      # experimental runtime or Wi-Fi client is part of the boot image.
-      - name: Verify the separate disabled Wi-Fi client against the desktop runtime
-        if: success() && env.DAGU_METAL_TREE != ''
-        working-directory: device
-        run: |
-          python3 porting/macos27/experiments/wifi_runtime.py \
-            --runtime-dir out/dagu/macos-27.3-26C5035r/dagu_macos/runtime --metal
