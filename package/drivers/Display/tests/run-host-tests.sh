@@ -1,7 +1,7 @@
 #!/bin/sh
-# Host unit tests for package/drivers/Display DaguDispFpsTracker.h (no IOKit, no device).
+# Host unit tests for the display tracker and GOP mapping (no IOKit, no device).
 #
-# Three device-free gates, all with -Wall -Wextra -Werror:
+# Four device-free gates, all with -Wall -Wextra -Werror:
 #   1. DaguDispFpsTracker.h compiles standalone in strict C++20 and C11;
 #   2. tests/test_dagu_disp_fps_tracker.cpp covers the 1 s sliding-window FPS algorithm
 #      (empty/60 Hz/120 Hz ring wrap/idle/single frame/clock backwards/stale recovery),
@@ -10,6 +10,7 @@
 #      descriptors (disp.fps / disp.frame_us / disp.retire_count) fit the registry
 #      capacities and register successfully;
 #   3. the three node paths/units stay inside HW_MON_MAX_PATH/GROUP/UNIT.
+#   4. the GOP mapping agrees with the original, untruncated firmware geometry.
 #
 # The display glue itself is kernel-only (IOKit); it is not built here.
 set -eu
@@ -77,5 +78,11 @@ $CXX $SYSROOT_FLAG $STRICT_CXX $SANITIZE $CODESIGN_FLAG -DHW_MONITOR_HOST_TEST \
     -I"$DISPLAY" -I"$COMMON" \
     "$HERE/test_dagu_disp_fps_tracker.cpp" "$OUT/HwMonRegistry.o" -o "$OUT/test"
 "$OUT/test"
+
+echo "== display: GOP mapping and alignment (ASan+UBSan)"
+# shellcheck disable=SC2086
+$CXX $SYSROOT_FLAG $STRICT_CXX $SANITIZE $CODESIGN_FLAG -I"$DISPLAY" -I"$COMMON" \
+    "$HERE/test_dagu_gop_mapping.cpp" -o "$OUT/gop"
+"$OUT/gop"
 
 echo "== display: all host tests PASS"

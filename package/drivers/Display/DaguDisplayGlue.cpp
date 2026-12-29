@@ -25,8 +25,7 @@
 //   observation hooks      empty: nothing is recorded and no counter is exposed;
 //   native_legacy_surface_*  zero / nullptr: the validator therefore rejects every
 //                          swap, which is correct while no frame is presented;
-//   native_legacy_gop_mapping_observed  true: the boot mapping was already checked
-//                          by the caller (NativeLegacyDisplay.cpp:1002-1003);
+//   native_legacy_gop_mapping_observed  cross-check the recorded firmware mode;
 //   native_legacy_prepare_scanout / native_legacy_gpu_offer / set_refresh_properties
 //                          false: no direct scanout, no GPU hand-off, no refresh
 //                          publisher;
@@ -59,6 +58,7 @@
 #include "hwmonitor/HWMonitor.h"
 /* 内核全局真实送屏 FPS：纯算法 header（DaguDispFpsTracker.h），无内核头依赖，可宿主单测。 */
 #include "DaguDispFpsTracker.h"
+#include "DaguGopMapping.h"
 #if defined(NATIVE_LEGACY_MACOS)
 #include "DaguPanelGeometry.h"
 #endif
@@ -78,7 +78,7 @@ extern "C" VOID dagu_hud_register_fb(volatile UINT8 *fb, UINT32 width, UINT32 he
                                      UINT32 stride, UINT64 len) __attribute__((weak));
 extern "C" VOID dagu_hud_on_frame(volatile UINT8 *fb, UINT32 width, UINT32 height,
                                   UINT32 stride, UINT64 len) __attribute__((weak));
-static bool gHudFbRegistered;
+static bool gHudInitialized;
 // Bound by scripts/dagu/dagu-gop-display.py: __ZN25IOMobileFramebufferLegacy10gMetaClassE.
 #if defined(NATIVE_LEGACY_MACOS)
 static const UINTPTR kExpectedLegacyMeta = DAGU_LEGACY_META;
@@ -167,20 +167,8 @@ VOID native_legacy_frame_colors_observed(const UINT32 *, const UINT64 *, UINT64)
  * Plain aggregate, no constructor: it is constant-initialised to zero in __bss, so the late
  * staging keeps its guarantee that this TU contributes no static initialiser of its own.
  */
-struct DaguDisplayMode {
-	UINT32 width;       /* active pixels per line (PE_Video v_width, 1600)         */
-	UINT32 height;      /* active lines (v_height, 2560)                          */
-	UINT32 bootStride;  /* console row bytes (v_rowBytes, 6400 = 1600 * 4)        */
-	UINT32 allocSize;   /* bootStride * height: the console frame's exact size    */
-	UINT32 panelSplitX; /* first pixel of the right-hand DPU pipe (width / 2)     */
-	BOOL   valid;       /* the fields above came from a checked console record    */
-};
 static DaguDisplayMode gMode;
 
-/* The ABI's own bound (NativeLegacyRequest.h), named once instead of restated per check. */
-#define DAGU_MAX_DIMENSION 16384u
-/* The widest row the ABI admits; the same bound the inline check used before the mode existed. */
-#define DAGU_MAX_STRIDE (DAGU_MAX_DIMENSION * 8u)
 /* A padded IOSurface row is programmed into the DPU's 16-bit source-stride field
  * (dagu-display-scanout-kona.patch: `mdp[(kVig[i]+0x24)/4]=stride&0xffff`), so a wider row
  * cannot be scanned out: it is refused by the descriptor accessor instead of being truncated
@@ -188,33 +176,16 @@ static DaguDisplayMode gMode;
  * of bytes), both far below this bound. */
 #define DAGU_MAX_SCANOUT_STRIDE 0xffffu
 
-/* The boot framebuffer mapping, kept apart from the geometry above: the console's device range
- * and the kernel virtual address the HUD and the diagnostic paint write through. */
-static IOService *gBootProvider;
-static IOPhysicalAddress gBootPhysical;
+#if !defined(NATIVE_LEGACY_MACOS)
+/* The legacy iPadOS callback has no mapping argument. */
 static IOPhysicalLength gBootLength;
 static VOID *gBootVirtual;
+#endif
 
-/* Populate the mode once. False only when the values cannot describe a scanout frame; the first
- * caller (PE_Video, in the late probe) wins and a later caller only cross-checks.
- */
-static bool dagu_mode_set(UINT32 width, UINT32 height, UINT32 stride)
+static BOOL dagu_mapping_valid(IOMemoryMap *mapping, UINT32 width, UINT32 height)
 {
-	if (!width || width > DAGU_MAX_DIMENSION || !height || height > DAGU_MAX_DIMENSION ||
-	    (UINT64)stride < (UINT64)width * 4u || stride > DAGU_MAX_STRIDE ||
-	    (UINT64)stride > (UINT64)0xffffffffu / height) {
-		return false;
-	}
-	if (gMode.valid) {
-		return gMode.width == width && gMode.height == height && gMode.bootStride == stride;
-	}
-	gMode.width = width;
-	gMode.height = height;
-	gMode.bootStride = stride;
-	gMode.allocSize = stride * height;
-	gMode.panelSplitX = width / 2u;
-	gMode.valid = TRUE;
-	return TRUE;
+	return mapping && dagu_gop_mapping_matches(gMode, width, height,
+	    mapping->getPhysicalAddress(), mapping->getVirtualAddress(), mapping->getLength());
 }
 
 /* Qualified original request fields, same offsets as
@@ -646,9 +617,9 @@ static VOID dagu_iosurface_probe(void)
 }
 
 static bool gPainted;
-static VOID dagu_paint(void)
+static VOID dagu_paint(volatile UINT8 *base, UINT64 length)
 {
-	volatile UINT8 *base = (volatile UINT8 *)gBootVirtual;
+	if (!base || !gMode.valid || length != gMode.allocSize) return;
 	const unsigned stride = gMode.bootStride;
 	const unsigned height = gMode.height;
 	const unsigned band = height / 4u;
@@ -663,8 +634,8 @@ static VOID dagu_paint(void)
 		}
 	}
 	LOG_DEBUG(TAG_DISPLAY, DISP_PAINT, "wrote 4 bands base=%p stride=%u %ux%u len=%llu\n",
-	          gBootVirtual, stride, (unsigned)gMode.width, (unsigned)height,
-	          (unsigned long long)gBootLength);
+	          (VOID *)base, stride, (unsigned)gMode.width, (unsigned)height,
+	          (unsigned long long)length);
 }
 
 static unsigned gTransferCalls, gCopyCalls, gRetireCalls;
@@ -672,21 +643,36 @@ static unsigned gTransferCalls, gCopyCalls, gRetireCalls;
 static DaguDispFpsTracker gDispFpsTracker;
 static UINT64 gCopyUsLast, gCopyUsTotal;
 static unsigned gVsyncEvents, gVsyncSent, gVsyncHzLast;
+#if defined(NATIVE_LEGACY_MACOS)
+VOID dagu_gop_transfer_observed(IOReturn status, const VOID *request, UINT64 bytes,
+                                IOMemoryMap *mapping)
+#else
 VOID native_legacy_transfer_observed(IOReturn status, const VOID *request, UINT64 bytes)
+#endif
 {
 	(void)request;
+#if defined(NATIVE_LEGACY_MACOS)
+	/* Synchronous borrow from the display work loop. No saved mapping or
+	 * virtual address may outlive stop(), free() or a replacement map. */
+	const BOOL mapped = status == kIOReturnSuccess &&
+	                    dagu_mapping_valid(mapping, gMode.width, gMode.height);
+	volatile UINT8 *fb = mapped ? (volatile UINT8 *)(UINTPTR)mapping->getVirtualAddress() : nullptr;
+	const UINT64 length = mapped ? mapping->getLength() : 0;
+#else
+	volatile UINT8 *fb = (volatile UINT8 *)gBootVirtual;
+	const UINT64 length = gBootLength;
+#endif
 	const unsigned n = gTransferCalls + 1;
 	gTransferCalls = n;
 	/* Per-frame path: one line per transfer is only useful with dagu-log-display-v=1. */
 	if (n <= 8 || n == 16 || n == 32 || (n % 64u) == 0u) {
 		UINT32 p0 = 0, p1 = 0, p2 = 0, p3 = 0;
-		if (gBootVirtual && gMode.valid && gMode.width >= 4u && gMode.height >= 4u) {
+		if (fb && gMode.valid && gMode.width >= 4u && gMode.height >= 4u) {
 			const unsigned stride = gMode.bootStride;
-			const volatile UINT8 *base = (const volatile UINT8 *)gBootVirtual;
 			const auto sample = [&](unsigned x, unsigned y) -> UINT32 {
 				const UINT64 off = (UINT64)y * stride + (UINT64)x * 4u;
-				if (off + 4u > gBootLength) return 0;
-				return *(const volatile UINT32 *)(base + off);
+				if (off + 4u > length) return 0;
+				return *(const volatile UINT32 *)(fb + off);
 			};
 			p0 = sample(0, 0);
 			p1 = sample(gMode.width / 4u, gMode.height / 4u);
@@ -703,18 +689,18 @@ VOID native_legacy_transfer_observed(IOReturn status, const VOID *request, UINT6
 		dagu_video_console_active = 0;
 		LOG_ALWAYS(TAG_DISPLAY, DISP_GOP, "console released to compositor\n");
 	}
-	if (status == kIOReturnSuccess && gBootVirtual && gMode.valid) {
-		if (!gHudFbRegistered) {
-			gHudFbRegistered = true;
+	if (status == kIOReturnSuccess && fb && gMode.valid) {
+		if (!gHudInitialized) {
+			gHudInitialized = true;
 			if (dagu_hud_init) dagu_hud_init();
+#if !defined(NATIVE_LEGACY_MACOS)
 			if (dagu_hud_register_fb) {
-				dagu_hud_register_fb((volatile UINT8 *)gBootVirtual, gMode.width, gMode.height,
-				                     gMode.bootStride, gBootLength);
+				dagu_hud_register_fb(fb, gMode.width, gMode.height, gMode.bootStride, length);
 			}
+#endif
 		}
 		if (dagu_hud_on_frame) {
-			dagu_hud_on_frame((volatile UINT8 *)gBootVirtual, gMode.width, gMode.height,
-			                  gMode.bootStride, gBootLength);
+			dagu_hud_on_frame(fb, gMode.width, gMode.height, gMode.bootStride, length);
 		}
 	}
 	if (!gIosurfProbed) {
@@ -723,9 +709,9 @@ VOID native_legacy_transfer_observed(IOReturn status, const VOID *request, UINT6
 	}
 	unsigned paint = 0;
 	PE_parse_boot_argn("dagu-paint", &paint, sizeof(paint));
-	if (!gPainted && paint == 1 && gBootVirtual && gMode.valid) {
+	if (!gPainted && paint == 1 && fb && gMode.valid) {
 		gPainted = true;
-		dagu_paint();
+		dagu_paint(fb, length);
 	}
 }
 VOID native_legacy_copy_timing_observed(UINT64 ticks, UINT64 bytes)
@@ -1262,47 +1248,24 @@ bool native_legacy_gpu_offer(VOID *, IOMemoryDescriptor *, UINT64, UINT32, UINT3
 /* native_legacy_set_refresh_properties is bound directly to IOMobileFramebufferLegacy in original-bindings.S. */
 /* native_adreno_fences* are provided by package/Adreno650/service/A650Publish.cpp (with weak fallbacks in dagu-gop-display.py). */
 
-// The caller has already proven the mapping matches the firmware console
-// (physical address and length, NativeLegacyDisplay.cpp:1002-1003). Reporting it as
-// observed is the permissive answer; a false here aborts startHardware.
+// The current console and its map must still match the original provider
+// range. A change of axes can preserve the exact byte count.
 bool native_legacy_gop_mapping_observed(IOService *provider, IOMemoryMap *mapping,
                                         UINT32 width, UINT32 height)
 {
-	const UINT32 mappedStride = (mapping && height) ? (UINT32)(mapping->getLength() / height) : 0;
-
 	gObsGop++;
-	gBootProvider = provider;
-	gBootPhysical = mapping ? mapping->getPhysicalAddress() : 0;
-	gBootLength = mapping ? mapping->getLength() : 0;
-	gBootVirtual = mapping ? (VOID *)(UINTPTR)mapping->getVirtualAddress() : nullptr;
-	/* DAGU-MODE: the mode was recorded from PE_Video before this node was published, so this call
-	 * is the cross-check of that record against the range the display mapped (startHardware has
-	 * already proved the range is exactly one console frame). A disagreement cannot be scanned out
-	 * correctly: it is reported and the recorded geometry kept, never silently redefined from one
-	 * mapping -- that is how the swap validator ends up checking a frame nobody described.
-	 */
-	if (!gMode.valid) {
-		/* Only reachable if this hook runs before the late probe parsed PE_Video (the display's
-		 * own start does both today); deriving from the mapping keeps that order harmless, and a
-		 * failure here is the one case with no geometry to describe a frame with. */
-		if (dagu_mode_set(width, height, mappedStride)) {
-			LOG_WARN(TAG_DISPLAY, DISP_GOP,
-			         "gop_mapping_observed before PE_Video recorded the mode; derived %ux%u stride=%u\n",
-			         (unsigned)width, (unsigned)height, (unsigned)mappedStride);
-		} else {
-			LOG_ERROR(TAG_DISPLAY, DISP_GOP,
-			          "no usable panel mode: mapping %ux%u stride=%u rejected\n",
-			          (unsigned)width, (unsigned)height, (unsigned)mappedStride);
-		}
-	} else if (width != gMode.width || height != gMode.height ||
-	           (mapping && mappedStride != gMode.bootStride)) {
-		LOG_WARN(TAG_DISPLAY, DISP_GOP,
-		         "gop mapping disagrees with the recorded mode: mode=%ux%u stride=%u "
-		         "mapping=%ux%u stride=%u len=0x%llx\n",
-		         (unsigned)gMode.width, (unsigned)gMode.height, (unsigned)gMode.bootStride,
-		         (unsigned)width, (unsigned)height, (unsigned)mappedStride,
-		         (unsigned long long)(mapping ? mapping->getLength() : 0));
+	if (!provider || !dagu_mapping_valid(mapping, width, height)) {
+		LOG_ERROR(TAG_DISPLAY, DISP_GOP,
+		          "rejected GOP map %ux%u length=%llu, expected %ux%u stride=%u length=%u\n",
+		          (unsigned)width, (unsigned)height, (unsigned long long)(mapping ? mapping->getLength() : 0),
+		          (unsigned)gMode.width, (unsigned)gMode.height, (unsigned)gMode.bootStride,
+		          (unsigned)gMode.allocSize);
+		return false;
 	}
+#if !defined(NATIVE_LEGACY_MACOS)
+	gBootLength = mapping->getLength();
+	gBootVirtual = (VOID *)(UINTPTR)mapping->getVirtualAddress();
+#endif
 	RegisterDisplayNodes();
 	if (gObsGop <= 3) {
 		LOG_DEBUG(TAG_DISPLAY, DISP_GOP, "gop_mapping_observed(provider=%p map=%p) "
@@ -1491,33 +1454,18 @@ static VOID daguDisplayLateProbeBody(void)
 		LOG_ERROR(TAG_DISPLAY, DISP_SURF, "P4: no firmware console\n");
 		return;
 	}
-	const UINT64 bytes = (UINT64)video.v_rowBytes * video.v_height;
-	const UINT32 videoWidth = (UINT32)video.v_width;
-	const UINT32 videoHeight = (UINT32)video.v_height;
-	const UINT32 videoStride = (UINT32)video.v_rowBytes;
-	LOG_DEBUG(TAG_DISPLAY, DISP_SURF, "P2: video base=0x%llx %ux%u stride=%u depth=%u bytes=0x%llx\n",
-	          (unsigned long long)video.v_baseAddr, videoWidth, videoHeight, videoStride,
-	          (unsigned)video.v_depth, (unsigned long long)bytes);
-	if (!video.v_baseAddr || !video.v_width || !video.v_height || video.v_depth != 32 ||
-	    video.v_rotate || video.v_width > 16384 || video.v_height > 16384 ||
-	    video.v_rowBytes < video.v_width * 4 || bytes == 0) {
+	if (video.v_depth != 32 || video.v_rotate ||
+	    !dagu_gop_record_mode(&gMode, video.v_baseAddr, video.v_width, video.v_height, video.v_rowBytes,
+	                         video.v_offset, video.v_length)) {
 		LOG_ERROR(TAG_DISPLAY, DISP_SURF,
-		          "P2: firmware console geometry rejected (base=0x%llx %ux%u stride=%u depth=%u rotate=%u)\n",
-		          (unsigned long long)video.v_baseAddr, videoWidth, videoHeight, videoStride,
+		          "P2: firmware console geometry rejected (base=0x%llx %llux%llu stride=%llu depth=%u rotate=%u)\n",
+		          (unsigned long long)video.v_baseAddr, (unsigned long long)video.v_width,
+		          (unsigned long long)video.v_height, (unsigned long long)video.v_rowBytes,
 		          (unsigned)video.v_depth, (unsigned)video.v_rotate);
 		return;
 	}
-	/* DAGU-MODE: the panel geometry, recorded once from the firmware console record before the
-	 * framebuffer node is published. Every later reader (the surface validators, the paint and
-	 * HUD paths, the swap diagnostics) reads gMode instead of PE_Video.
-	 */
-	if (!dagu_mode_set(videoWidth, videoHeight, videoStride)) {
-		LOG_ERROR(TAG_DISPLAY, DISP_SURF,
-		          "P2: console geometry not recordable (%ux%u stride=%u max=%u)\n",
-		          (unsigned)videoWidth, (unsigned)videoHeight, (unsigned)videoStride,
-		          (unsigned)DAGU_MAX_STRIDE);
-		return;
-	}
+	const UINT32 videoWidth = gMode.width;
+	const UINT32 videoHeight = gMode.height;
 	/* right= is the DPU's second pipe: 800 px into every row, the 3200 B offset the scanout patch
 	 * adds to VIG 1's source address. Logged so a live boot states the split it derived. */
 	LOG_DEBUG(TAG_DISPLAY, DISP_SURF, "P2: mode %ux%u stride=%u frame=%u right=%upx(+%uB)\n",
@@ -1529,7 +1477,7 @@ static VOID daguDisplayLateProbeBody(void)
 	bool dtAttached = false;
 	IOService *parent = IOService::getResourceService();
 	IOService *nub = new IOService;
-	IODeviceMemory *memory = IODeviceMemory::withRange((IOPhysicalAddress)video.v_baseAddr,
+	IODeviceMemory *memory = IODeviceMemory::withRange((IOPhysicalAddress)gMode.bootPhysical,
 	                                                   (IOByteCount)gMode.allocSize);
 	OSArray *ranges = OSArray::withCapacity(1);
 	if (!parent || !nub || !memory || !ranges || !nub->init()) {

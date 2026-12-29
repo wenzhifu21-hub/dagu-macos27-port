@@ -167,6 +167,8 @@ int fps(DaguDispFpsTracker *tracker, UINT64 now) {
         compile_unit(probe, std, [DISPLAY, COMMON])
     suite('display', registry, compile_unit(DISPLAY / 'tests/test_dagu_disp_fps_tracker.cpp',
           'c++20', [DISPLAY, COMMON], '-DHW_MONITOR_HOST_TEST', '-Wdeprecated-enum-compare-conditional'))
+    suite('display_gop_mapping', compile_unit(DISPLAY / 'tests/test_dagu_gop_mapping.cpp',
+          'c++20', [DISPLAY, COMMON]))
     touch_includes = [PKG, COMMON, COMMON / 'mmio', QCOM / 'geni', QCOM, TOUCH]
     suite('mac_pointer', compile_unit(TOUCH / 'tests/mac_pointer_test.cpp', 'c++17', touch_includes))
     sources = [TOUCH / 'Hx83121.c', QCOM / 'geni/QcomGeniSe.c', QCOM / 'geni/QcomGeniSpi.c']

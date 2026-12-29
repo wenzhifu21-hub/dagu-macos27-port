@@ -1097,7 +1097,7 @@ def main():
         for path in members + [*objects, hid_probe_obj]:
             path.unlink(missing_ok=True)
 
-    tracked = sources + [glue,
+    tracked = sources + [glue, glue.with_name('DaguGopMapping.h'),
                          common_dir / 'types.h', common_dir / 'debug/DebugUtil.h',
                          common_dir / 'debug/DebugTags.def',
                          common_dir / 'init/DaguInitTable.h',
