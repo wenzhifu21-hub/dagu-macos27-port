@@ -61,8 +61,10 @@ constexpr UINT8 kAddress = 0x11;
 constexpr UINT8 kRegBrtLsb = 0x04;     /* KTZ8866_DISP_BB_LSB, bits 2:0 */
 constexpr UINT8 kRegBrtMsb = 0x05;     /* KTZ8866_DISP_BB_MSB, bits 10:3 */
 constexpr UINT8 kRegBlEnable = 0x08;   /* KTZ8866_DISP_BL_ENABLE */
+#if !DAGU_MACOS27_BACKLIGHT
 constexpr UINT8 kRegFlags = 0x0f;      /* KTZ8866_DISP_FLAGS */
-constexpr UINT8 kBlEnableOn = 0x4f;    /* the vendor config: LED1+LED2, no blink, ramp on */
+#endif
+constexpr UINT8 kBlEnableOn = 0x4f;    /* Xiaomi L81A set_brightness register value */
 constexpr UINT8 kBlEnableOff = 0x0f;
 
 constexpr UINT32 kMaxLevel = 2047;
@@ -324,6 +326,175 @@ bool readReg(Chip &chip, UINT8 reg, UINT8 *value)
 
 }  // namespace
 
+#if DAGU_MACOS27_BACKLIGHT
+namespace {
+BOOL gPowered;
+BOOL gKnown;
+BOOL gWriting;
+
+/* The 11-bit code is split 3 + 8. Map it back to the closest vendor
+ * entry, breaking ties towards the dimmer setting. Entries 1 and 2
+ * coincide, and L81A specifies 2 as the minimum nonzero slider value. */
+UINT32 sliderForCode(UINT16 code)
+{
+    if (!code) return 0;
+    UINT32 lo = 2, hi = kMaxLevel;
+    while (lo < hi) {
+        const UINT32 mid = lo + (hi - lo) / 2;
+        if (kBlRemap[mid] < code) lo = mid + 1;
+        else hi = mid;
+    }
+    if (lo > 2 && code - kBlRemap[lo - 1] <= kBlRemap[lo] - code) --lo;
+    return lo;
+}
+
+BOOL preparePair()
+{
+    if (!gPowered) {
+        if (!qcomGccWindow() || !voteClocks() || !hwenRaise()) {
+            LOG_ERROR(TAG_DISPLAY, DISP_BL, "backlight clocks or HWEN unavailable\n");
+            return false;
+        }
+        IODelay(kPowerUpUs);
+        gPowered = true;
+    }
+    for (UINTN i = 0; i < 2; ++i) {
+        if (!gChip[i].prepared) prepareChip(gChip[i], kChipBase[i]);
+    }
+    return gChip[0].prepared && gChip[1].prepared;
+}
+
+struct Sample {
+    UINT16 code;
+    UINT8 enable;
+    BOOL enabled() const { return (enable & 0x40u) != 0; }
+    UINT16 activeCode() const { return enabled() ? code : 0; }
+    BOOL matches(UINT16 wanted) const {
+        if (!wanted) return !enabled();
+        return (enable & kBlEnableOn) == kBlEnableOn && code == wanted;
+    }
+};
+
+BOOL sampleChip(Chip &chip, Sample &out)
+{
+    UINT8 low = 0, high = 0, enable = 0;
+    if (!readReg(chip, kRegBrtLsb, &low) || !readReg(chip, kRegBrtMsb, &high) ||
+        !readReg(chip, kRegBlEnable, &enable)) return false;
+    if (low == 0xffu && high == 0xffu && enable == 0xffu) return false;
+    out.code = (UINT16)(((UINT16)high << 3) | (low & 7u));
+    out.enable = enable;
+    return true;
+}
+
+/* On the next worker attempt, re-vote and reinitialize both engines.
+ * The common bus layer already quiesced any failed transfer. Never
+ * reset the panel or drop the shared hardware enable for recovery. */
+VOID invalidatePair()
+{
+    gReady = gKnown = gPowered = false;
+    gChip[0].prepared = gChip[1].prepared = false;
+}
+
+BOOL readPair(Sample &a, Sample &b)
+{
+    const BOOL okA = sampleChip(gChip[0], a);
+    const BOOL okB = sampleChip(gChip[1], b);
+    if (okA && okB) return true;
+    invalidatePair();
+    return false;
+}
+
+BOOL probePair()
+{
+    if (gReady && gKnown) return true;
+    if (!preparePair()) return false;
+    Sample a{}, b{};
+    if (!readPair(a, b)) return false;
+    gReady = true;
+    gKnown = a.matches(a.activeCode()) && b.matches(a.activeCode());
+    if (gKnown) gLevel = sliderForCode(a.activeCode());
+    else LOG_WARN(TAG_DISPLAY, DISP_BL, "KTZ8866 levels disagree A=%u B=%u\n",
+                  (unsigned)a.activeCode(), (unsigned)b.activeCode());
+    return true;
+}
+
+BOOL programChip(Chip &chip, UINT16 code, DaguBlInterrupted interrupted, VOID *context)
+{
+    const auto stop = [&]() { return code && interrupted && interrupted(context); };
+    return !stop() && writeReg(chip, kRegBlEnable, code ? kBlEnableOn : kBlEnableOff) &&
+           !stop() && writeReg(chip, kRegBrtLsb, (UINT8)(code & 7u)) &&
+           !stop() && writeReg(chip, kRegBrtMsb, (UINT8)(code >> 3));
+}
+
+BOOL commitPair(UINT32 level, DaguBlInterrupted interrupted, VOID *context)
+{
+    if (level > kMaxLevel) level = kMaxLevel;
+    const UINT16 code = kBlRemap[level];
+    // An unresponsive peer blocks brightening. Blanking still reaches
+    // every usable engine, even if its peer failed to map or acknowledge.
+    if (level) {
+        if (!gReady && !probePair()) return false;
+    } else if (!gReady) {
+        (void)preparePair();
+    }
+    const BOOL wasDark = gKnown && !gLevel;
+    const BOOL okA = programChip(gChip[0], code, interrupted, context);
+    const BOOL okB = (!level || okA) && programChip(gChip[1], code, interrupted, context);
+    Sample a{}, b{};
+    BOOL verified = okA && okB;
+    if (verified) {
+        // Check both readbacks before publishing a new level. BL_EN is
+        // authoritative when off, even if a chip retained its old DAC code.
+        verified = sampleChip(gChip[0], a) && sampleChip(gChip[1], b) &&
+                   a.matches(code) && b.matches(code);
+    }
+    const BOOL superseded = level && interrupted && interrupted(context);
+    if (!verified || superseded) {
+        if (level && (superseded || wasDark)) {
+            // Cancel an interrupted wake without re-lighting a blank panel.
+            (void)programChip(gChip[0], 0, nullptr, nullptr);
+            (void)programChip(gChip[1], 0, nullptr, nullptr);
+        }
+        invalidatePair();
+        if (!superseded)
+            LOG_WARN(TAG_DISPLAY, DISP_BL, "KTZ8866 unconfirmed level=%u A=%u B=%u errors=%u\n",
+                     level, (unsigned)okA, (unsigned)okB, gErrors);
+        return false;
+    }
+    gLevel = level;
+    gReady = gKnown = true;
+    return true;
+}
+} // namespace
+
+BOOL dagu_bl_init(void)
+{
+    if (__atomic_exchange_n(&gWriting, true, __ATOMIC_ACQUIRE)) return false;
+    const BOOL ok = probePair();
+    __atomic_store_n(&gWriting, false, __ATOMIC_RELEASE);
+    return ok;
+}
+
+BOOL dagu_bl_apply(UINT32 level, DaguBlInterrupted interrupted, VOID *context)
+{
+    if (__atomic_exchange_n(&gWriting, true, __ATOMIC_ACQUIRE)) return false;
+    const BOOL ok = commitPair(level, interrupted, context);
+    __atomic_store_n(&gWriting, false, __ATOMIC_RELEASE);
+    return ok;
+}
+
+BOOL dagu_bl_set_brightness(UINT32 level)
+{
+    return dagu_bl_apply(level, nullptr, nullptr);
+}
+
+BOOL dagu_bl_confirmed(UINT32 *level)
+{
+    if (!level || !gKnown) return false;
+    *level = gLevel;
+    return true;
+}
+#else
 BOOL dagu_bl_init(void)
 {
     if (gReady) return true;
@@ -420,6 +591,7 @@ bool dagu_bl_set_brightness(UINT32 level_0_to_2047)
     if (!failed) gLevel = level_0_to_2047;
     return wrote && !failed;
 }
+#endif
 
 UINT32 dagu_bl_get_brightness(void)
 {

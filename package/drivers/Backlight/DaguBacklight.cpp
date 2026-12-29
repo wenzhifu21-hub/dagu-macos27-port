@@ -22,6 +22,9 @@
 #include <libkern/c++/OSSymbol.h>
 #include <pexpert/pexpert.h>
 #include "DualKtz8866.h"
+#if DAGU_MACOS27_BACKLIGHT
+#include "DaguBacklightWork.h"
+#endif
 #include "debug/DebugUtil.h"
 #include "hwmonitor/HWMonitor.h"
 /* OS-coupled sandbox policy (package/_SysHook): which processes may open this service is a
@@ -45,6 +48,9 @@ namespace {
 BOOL BlNodeLevel(VOID *, UINT64 *out)
 {
     const INT32 level = __atomic_load_n(&dagu_backlight_stats[2], __ATOMIC_RELAXED);
+#if DAGU_MACOS27_BACKLIGHT
+    if (level < 0) return false;
+#endif
     *out = (level > 0) ? static_cast<UINT64>(level) : 0u;
     return true;
 }
@@ -66,9 +72,11 @@ BOOL BlNodeStage(VOID *, UINT64 *out)
 
 BOOL gBlMonNodesRegistered;
 
-/* `disp.bl.level` 的写路径（v2.1 的第二个 RW 样板）：
- *   十进制 0..2047 -> dagu_bl_set_brightness()；超范围 -ERANGE，非法串 -EINVAL。
- * 锁外被调用（注册中心的纪律），所以这里可以直接走 I2C 写面板。 */
+#if DAGU_MACOS27_BACKLIGHT
+static INT32 PostMonitorLevel(UINT32 level);
+#endif
+/* On macOS a successful write accepts a request. The read node only
+ * reports levels confirmed by both chips on the service's work loop. */
 INT32 BlWriteLevel(VOID *, const CHAR8 *val, UINTN len)
 {
     if (val == nullptr || len == 0u || len > 4u) return HW_MON_EINVAL;
@@ -78,9 +86,13 @@ INT32 BlWriteLevel(VOID *, const CHAR8 *val, UINTN len)
         level = level * 10u + static_cast<UINT32>(val[i] - '0');
     }
     if (level > 2047u) return HW_MON_ERANGE;
+#if DAGU_MACOS27_BACKLIGHT
+    return PostMonitorLevel(level);
+#else
     if (!dagu_bl_set_brightness(level)) return HW_MON_EIO;
     __atomic_store_n(&dagu_backlight_stats[2], static_cast<INT32>(level), __ATOMIC_RELAXED);
     return HW_MON_OK;
+#endif
 }
 
 static VOID RegisterBacklightMonitorNodes()
@@ -121,6 +133,7 @@ static VOID RegisterBacklightMonitorNodes()
 
 namespace {
 constexpr UINT32 kMaxLevel = 2047;
+#if !DAGU_MACOS27_BACKLIGHT
 constexpr UINT32 kFadeStepMs = 16;
 
 /* pendingRequest / pendingLid words: bit 63 marks a live request, the rest is the
@@ -128,6 +141,7 @@ constexpr UINT32 kFadeStepMs = 16;
  * request carries only the closed flag. */
 constexpr UINT64 kRequestValid = (UINT64)1u << 63;
 constexpr UINT64 kRequestLidClosed = (UINT64)1u << 61;
+#endif
 
 /* Set from the sensors' lid poller thread, read and cleared on this service's
  * workLoop, next to every KTZ8866 transfer. */
@@ -148,6 +162,9 @@ private:
     IOTimerEventSource *requestTimer = nullptr;
     IOTimerEventSource *fadeTimer = nullptr;
 
+#if DAGU_MACOS27_BACKLIGHT
+    DaguBacklightWork work;
+#else
     UINT32 currentLevel = kMaxLevel / 2;
     /* Last level that was actually written to the panel (or remembered while the
      * lid was shut), used to bring the panel back after a level-0 screen-off. */
@@ -161,6 +178,7 @@ private:
     /* Lid changes get their own word: a brightness write must not swallow a lid
      * close, and a lid close must not swallow a brightness write. */
     volatile UINT64 pendingLid = 0;
+#endif
 
     static inline const OSMetaClass *gAppleClass = nullptr;
     static inline bool gImpersonating = false;
@@ -214,6 +232,46 @@ private:
         OSSafeReleaseNULL(parameters);
     }
 
+#if DAGU_MACOS27_BACKLIGHT
+    void serviceRequest(BOOL timer) {
+        const auto result = work.step(timer);
+        if (result == DaguBacklightWork::Idle) return;
+        fadeTimer->cancelTimeout();
+        if (result == DaguBacklightWork::Unconfirmed) {
+            __atomic_store_n(&dagu_backlight_stats[2], -1, __ATOMIC_RELEASE);
+            __atomic_fetch_add(&dagu_backlight_stats[5], 1, __ATOMIC_RELAXED);
+        } else if (result == DaguBacklightWork::Written || result == DaguBacklightWork::Observed) {
+            __atomic_store_n(&dagu_backlight_stats[2], (INT32)work.applied, __ATOMIC_RELEASE);
+            if (result == DaguBacklightWork::Written)
+                __atomic_fetch_add(&dagu_backlight_stats[4], 1, __ATOMIC_RELAXED);
+            if (!work.delayMs) publish(work.applied);
+        }
+        if (work.delayMs) fadeTimer->setTimeoutMS(work.delayMs);
+    }
+
+    static void requestFired(OSObject *owner, IOTimerEventSource *) {
+        static_cast<DaguBacklight *>(owner)->serviceRequest(false);
+    }
+
+    static void fadeFired(OSObject *owner, IOTimerEventSource *) {
+        static_cast<DaguBacklight *>(owner)->serviceRequest(true);
+    }
+
+public:
+    void postBrightness(UINT32 level, UINT32 ms) {
+        work.post(level, ms);
+        requestTimer->setTimeoutUS(1);
+    }
+
+    void postDisplayRestore() {
+        if (work.postRestore()) requestTimer->setTimeoutUS(1);
+    }
+
+    void postLid(bool) {
+        // The sensor callback has already updated the atomic lid state.
+        requestTimer->setTimeoutUS(1);
+    }
+#else
     /* One KTZ8866 write, on this service's workLoop only. */
     bool program(UINT32 lvl) {
         if (lvl > kMaxLevel) lvl = kMaxLevel;
@@ -339,6 +397,7 @@ public:
         }
     }
 
+#endif
     bool startBacklight() {
         loop = IOWorkLoop::workLoop();
         requestTimer = IOTimerEventSource::timerEventSource(this, &DaguBacklight::requestFired);
@@ -346,10 +405,14 @@ public:
         if (!loop || !requestTimer || !fadeTimer) return false;
         if (loop->addEventSource(requestTimer) || loop->addEventSource(fadeTimer)) return false;
 
+#if DAGU_MACOS27_BACKLIGHT
+        work.begin(&gLidClosed);
+#else
         UINT32 initLevel = dagu_bl_get_brightness();
         if (initLevel == 0 || initLevel > kMaxLevel) initLevel = kMaxLevel / 2;
         currentLevel = fadeFrom = fadeTo = initLevel;
         lastNonZeroLevel = initLevel;
+#endif
 
         UINT32 control = 1;
         PE_parse_boot_argn("backlight-control", &control, sizeof control);
@@ -362,6 +425,20 @@ public:
             }
             setProperty("backlight-control", true);
         }
+#if DAGU_MACOS27_BACKLIGHT
+        const INT32 initial = work.known ? (INT32)work.applied : -1;
+        __atomic_store_n(&dagu_backlight_stats[2], initial, __ATOMIC_RELEASE);
+        if (work.known) publish(work.applied);
+        if (work.delayMs) fadeTimer->setTimeoutMS(work.delayMs);
+        __atomic_store_n(&gService, this, __ATOMIC_RELEASE);
+        // Sample the lid once on the loop as well as at every subsequent
+        // notification. A close can race publication of the service pointer.
+        requestTimer->setTimeoutUS(1);
+        RegisterBacklightMonitorNodes();
+        registerService();
+        dagu_backlight_stats[0] = impersonated ? 4 : 3;
+        LOG_INFO(TAG_DISPLAY, DISP_BL, "service started, initial paired level=%d\n", initial);
+#else
         publish(currentLevel);
         registerService();
         dagu_backlight_stats[0] = impersonated ? 4 : 3;
@@ -371,6 +448,7 @@ public:
         gService = this;
         /* A lid that shut while the service was starting must not light up. */
         if (__atomic_load_n(&gLidClosed, __ATOMIC_ACQUIRE)) program(0u);
+#endif
         return true;
     }
 
@@ -378,7 +456,7 @@ public:
         OSDictionary *dictionary = OSDynamicCast(OSDictionary, properties);
         if (!dictionary) return kIOReturnBadArgument;
 
-        UINT32 goal = currentLevel;
+        UINT32 goal = 0;
         UINT64 milliseconds = 0;
         /* iPadOS 17.7.11 drives level-mode brightness via {brightness, FadePeriod} and also
          * emits a dummy uncalibrated brightness-nits=0 at boot; ignore brightness-nits. */
@@ -397,11 +475,15 @@ public:
             LOG_DEBUG(TAG_DISPLAY, DISP_BL, "setProperties #%d goal=%u fade_ms=%llu\n",
                       (INT32)reqCount, goal, (unsigned long long)milliseconds);
         }
+#if DAGU_MACOS27_BACKLIGHT
+        postBrightness(goal, (UINT32)milliseconds);
+#else
         __atomic_store_n(&pendingRequest,
                          (1ull << 63) | ((UINT64)goal << 16) | (milliseconds & 0xffffu),
                          __ATOMIC_RELEASE);
         requestTimer->setTimeoutUS(1);
         publish(goal);
+#endif
         return kIOReturnSuccess;
     }
 };
@@ -419,6 +501,16 @@ OSMetaClassConstructorInit(DaguBacklight, IOService, )
 OSDefineDefaultStructors(DaguBacklight, IOService)
 #else
 OSDefineMetaClassAndStructors(DaguBacklight, IOService)
+#endif
+
+#if DAGU_MACOS27_BACKLIGHT
+static INT32 PostMonitorLevel(UINT32 level)
+{
+    DaguBacklight *service = __atomic_load_n(&gService, __ATOMIC_ACQUIRE);
+    if (!service) return HW_MON_ENODEV;
+    service->postBrightness(level, 0);
+    return HW_MON_OK;
+}
 #endif
 
 /* Display power/enable hook for NativeLegacyDisplay (slot 344, slot 306 enable,
@@ -439,6 +531,10 @@ extern "C" void dagu_backlight_display_restore(void)
 extern "C" VOID dagu_backlight_lid(BOOL closed)
 {
     const UINT32 want = closed ? 1u : 0u;
+#if DAGU_MACOS27_BACKLIGHT
+    // Stop an in-flight positive transaction before the next register write.
+    __atomic_store_n(&gLidClosed, want, __ATOMIC_RELEASE);
+#endif
     DaguBacklight *service = __atomic_load_n(&gService, __ATOMIC_ACQUIRE);
     if (service != nullptr) {
         service->postLid(want != 0u);
@@ -446,7 +542,9 @@ extern "C" VOID dagu_backlight_lid(BOOL closed)
     }
     /* No service yet (backlight=0, or its init failed): still remember the state,
      * so a later start cannot light the panel behind a shut lid. */
+#if !DAGU_MACOS27_BACKLIGHT
     __atomic_store_n(&gLidClosed, want, __ATOMIC_RELEASE);
+#endif
     LOG_DEBUG(TAG_DISPLAY, DISP_BL, "lid %s before the service started\n", closed ? "closed" : "opened");
 }
 
@@ -465,12 +563,18 @@ extern "C" void dagu_backlight_start(void) {
         DebugUtil::ApplyBootArgs(TAG_DISPLAY, MASK_ALL);
     }
     if (!dagu_bl_init()) {
+#if DAGU_MACOS27_BACKLIGHT
+        LOG_WARN(TAG_DISPLAY, DISP_BL, "dual backlight probe incomplete, deferring retries\n");
+#else
         dagu_backlight_stats[0] = -2;
         LOG_ERROR(TAG_DISPLAY, DISP_BL, "dagu_bl_init failed; service not published\n");
         return;
+#endif
     }
     dagu_backlight_stats[0] = 2;
+#if !DAGU_MACOS27_BACKLIGHT
     RegisterBacklightMonitorNodes();
+#endif
     DaguBacklight *backlight = OSTypeAlloc(DaguBacklight);
     if (!backlight || !backlight->init() || !backlight->attach(IOService::getPlatform()) || !backlight->startBacklight()) {
         if (backlight) backlight->release();

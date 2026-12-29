@@ -175,6 +175,12 @@ int fps(DaguDispFpsTracker *tracker, UINT64 now) {
           'c++20', [DISPLAY, COMMON], '-DHW_MONITOR_HOST_TEST', '-Wdeprecated-enum-compare-conditional'))
     suite('display_gop_mapping', compile_unit(DISPLAY / 'tests/test_dagu_gop_mapping.cpp',
           'c++20', [DISPLAY, COMMON]))
+    backlight = PKG / 'drivers/Backlight'
+    backlight_includes = [backlight / 'tests/stubs', backlight, PKG, COMMON, COMMON / 'mmio']
+    for profile in ('ipados', 'macos'):
+        defs = ['-DDAGU_MACOS27_BACKLIGHT=1'] if profile == 'macos' else []
+        suite('backlight_' + profile, compile_unit(backlight / 'tests/backlight_host_test.cpp',
+              'c++20', backlight_includes, *defs))
     touch_includes = [PKG, COMMON, COMMON / 'mmio', QCOM / 'geni', QCOM, TOUCH]
     suite('mac_pointer', compile_unit(TOUCH / 'tests/mac_pointer_test.cpp', 'c++17', touch_includes))
     suite('mac_screen', compile_unit(TOUCH / 'tests/mac_screen_test.cpp', 'c++17', touch_includes))
@@ -225,7 +231,7 @@ int fps(DaguDispFpsTracker *tracker, UINT64 now) {
                           encoding='ascii')
         suite(source.stem, compile_unit(source, 'c++17', includes, *opts), registry, *debug, *extra)
     print('PASS: Windows logic tests (HWMonitor and concurrency, Board and SysHook including both OS profiles, '
-          'USB CDC, Power, Charging, Battery, RTC, Audio ABI and stream, Display, macOS pointer and direct touch, '
+          'USB CDC, Power, Charging, Battery, RTC, Audio ABI and stream, Display, Backlight, macOS pointer and direct touch, '
           'Touch, CPU governor, EPSS, thermal and 12 Sensors suites). No sanitizers or IOKit runtime.')
 
 
