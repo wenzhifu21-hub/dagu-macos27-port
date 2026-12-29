@@ -90,7 +90,7 @@ CONFIG_XNU_SOURCE_STORAGE=y
 # 18 force-loaded module archives (1:1 with package/<layer>/<Module>/build.mk); Display and NativeUfs
 # are loaded directly by build-xnu-4k-baseline.sh via CONFIG_XNU_NATIVE_LEGACY_DISPLAY and
 # CONFIG_XNU_NATIVE_UFS_ARCHIVE, giving 20 modules = 20 archives with zero duplication.
-CONFIG_XNU_EXTRA_LD_ARCHIVES="-Wl,-force_load,{tree}/build/dagu/libCommon.a -Wl,-force_load,{tree}/build/dagu/libSysHook.a -Wl,-force_load,{tree}/build/dagu/libQcom.a -Wl,-force_load,{tree}/build/dagu/libBoard.a -Wl,-force_load,{tree}/build/dagu/libPower.a -Wl,-force_load,{tree}/build/dagu/libPerformance.a -Wl,-force_load,{tree}/build/dagu/libButtons.a -Wl,-force_load,{tree}/build/dagu/libUsb.a -Wl,-force_load,{tree}/build/dagu/libBacklight.a -Wl,-force_load,{tree}/build/dagu/libKeyStore.a -Wl,-force_load,{tree}/build/dagu/libTouch.a -Wl,-force_load,{tree}/build/dagu/libSensors.a -Wl,-force_load,{tree}/build/dagu/libAudio.a -Wl,-force_load,{tree}/build/dagu/libVideo.a -Wl,-force_load,{tree}/build/dagu/libBluetooth.a -Wl,-force_load,{tree}/build/dagu/libWifi.a -Wl,-force_load,{tree}/build/dagu/libAdreno650.a -Wl,-force_load,{tree}/build/dagu/libSwPac.a"
+CONFIG_XNU_EXTRA_LD_ARCHIVES="-Wl,-force_load,{tree}/build/dagu/libCommon.a -Wl,-force_load,{tree}/build/dagu/libSysHook.a -Wl,-force_load,{tree}/build/dagu/libQcom.a -Wl,-force_load,{tree}/build/dagu/libBoard.a -Wl,-force_load,{tree}/build/dagu/libPower.a -Wl,-force_load,{tree}/build/dagu/libPerformance.a -Wl,-force_load,{tree}/build/dagu/libButtons.a -Wl,-force_load,{tree}/build/dagu/libUsb.a -Wl,-force_load,{tree}/build/dagu/libBacklight.a -Wl,-force_load,{tree}/build/dagu/libKeyStore.a -Wl,-force_load,{tree}/build/dagu/libTouch.a -Wl,-force_load,{tree}/build/dagu/libSensors.a -Wl,-force_load,{tree}/build/dagu/libAudio.a -Wl,-force_load,{tree}/build/dagu/libVideo.a -Wl,-force_load,{tree}/build/dagu/libBluetooth.a -Wl,-force_load,{tree}/build/dagu/libWifi.a -Wl,-force_load,{tree}/build/dagu/libAdreno650.a -Wl,-force_load,{tree}/build/dagu/libMacProviders.a"
 # macOS 27.3 build-only: NativeVirtioBlock not built (xnu-12377 API drift).
 CONFIG_XNU_NATIVE_VIRTIO_BLOCK=n
 # Bisect 2026-11-18: off again until the owner-cache round is understood; the
@@ -119,10 +119,8 @@ CONFIG_XNU_SHENG_PMGR=n
 # removed with the hand-rolled GPU probes (2026-11-21): the archives no longer exist
 # CONFIG_XNU_DAGU_GMU_PROBE_ARCHIVE="{tree}/build/dagu-gmu-probe/libDaguGmuProbe.a"
 
-# macOS 27.3 arm64e: SM8250 is ARMv8.2-A without FEAT_PAuth. The xnu-12377
-# SW-PAC patch set (and later the PipaSwPac runtime driver) replace native PAC
-# with software emulation; HAS_SW_PAC is derived from this config.
-CONFIG_XNU_SW_PAC=y
+# Lab build with upstream arm64e pointer authentication. Requires native
+# FEAT_PAuth on every enabled core. The dagu boot CPU failed this prerequisite.
 
 # pipa macOS uses the source corecrypto bootstrap (CRYPTO_BOOTSTRAP=source);
 # build-xnu-4k-baseline.sh then calls seal-source-crypto-kernel.py, which creates

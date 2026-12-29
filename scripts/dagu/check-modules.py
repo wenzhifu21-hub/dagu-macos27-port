@@ -56,7 +56,7 @@ DISPLAY_KEY = "CONFIG_XNU_NATIVE_LEGACY_DISPLAY"
 SWPAC_KEY = "CONFIG_XNU_SW_PAC"
 DISPLAY_ARCHIVE = "{tree}/build/native-legacy-display/libNativeLegacyDisplay.late.a"
 
-# Stage A supplies these in SwPac. Stage B must restore the real owners.
+# Stage A supplies these in MacProviders. Stage B must restore the real owners.
 DISPLAY_PROVIDERS = {
     "Display": ("native_legacy_panel_off", "native_legacy_formats", "native_legacy_direct_snapshot"),
     "Touch": ("dagu_hid_button_send", "dagu_touch_probe"),
@@ -311,15 +311,17 @@ def archive_plan(board: dict, config: dict[str, str], modules: dict[str, Module]
     """Cross-check make targets, force_load, UFS and GopFramebuffer, even without Xcode."""
     selected = modules.copy()
     macos = board["board"]["os_profile"].startswith("macos-")
-    if macos and (config.get(SWPAC_KEY) != "y" or "SwPac" not in selected):
-        raise Failure(f"{SWPAC_KEY}=y is required for macOS on dagu")
+    if SWPAC_KEY in config or "SwPac" in selected:
+        raise Failure("retired authentication compatibility module in the build")
     if macos:
+        if "MacProviders" not in selected or not selected["MacProviders"].exports:
+            raise Failure("macOS requires the MacProviders link-time bridge")
         ufs = selected["UfsDisk"]
         selected["UfsDisk"] = Module(ufs.archive, ufs.exports + (
             "native_verified_block_manifest_sha384", "native_verified_block_volume_device",
             "native_verified_block_root_authorized", "vr_open", "vr_verify_block", "verified_root_key"))
-    if config.get(SWPAC_KEY) != "y":
-        selected.pop("SwPac", None)
+    else:
+        selected.pop("MacProviders", None)
     if config.get("CONFIG_XNU_NATIVE_UFS") != "y":
         raise Failure("dagu requires CONFIG_XNU_NATIVE_UFS=y")
     if "UfsDisk" not in selected or config.get(UFS_KEY) != selected["UfsDisk"].archive:
@@ -350,9 +352,9 @@ def archive_plan(board: dict, config: dict[str, str], modules: dict[str, Module]
             raise Failure("the display-free bootstrap only applies to macOS")
         for name in DISPLAY_PROVIDERS:
             selected.pop(name, None)
-        swpac = selected["SwPac"]
+        bridge = selected["MacProviders"]
         stubs = tuple(symbol for names in DISPLAY_PROVIDERS.values() for symbol in names)
-        selected["SwPac"] = Module(swpac.archive, swpac.exports + stubs)
+        selected["MacProviders"] = Module(bridge.archive, bridge.exports + stubs)
 
     commands = [row.split()[1:] for row in kernel["archives"] if row.startswith("dagu/dagu-make.py ")]
     if len(commands) != 1:
@@ -403,8 +405,10 @@ def check_archives(device: Path, tree: Path, plan: dict[str, Module]) -> None:
         if not symbols:
             raise Failure(f"{archive}: no strong external definitions")
         required = DISPLAY_PROVIDERS.get(name, ())
-        if name == "SwPac" and "Display" not in plan:
-            required = tuple(symbol for names in DISPLAY_PROVIDERS.values() for symbol in names)
+        if name == "MacProviders":
+            required = plan[name].exports
+        if any("swpac" in symbol.lower() for symbol in symbols):
+            raise Failure(f"{archive}: retired compatibility symbol")
         for provider in required:
             if provider not in symbols and f"_{provider}" not in symbols:
                 raise Failure(f"{archive}: missing strong provider {provider}")

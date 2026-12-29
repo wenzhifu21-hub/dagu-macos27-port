@@ -87,7 +87,7 @@ ALL_MODULES :=
 # Enabled modules — explicit include (comment out any line to disable a module)
 # ---------------------------------------------------------------------------
 # package/ is a two-level tree: <layer>/<Module>, layer in {core, soc, drivers}.
-#   core/    -> Common (L0), SysHook (L0.5), Board (L2)
+#   core/    -> Common (L0), SysHook (L0.5), Board (L2), MacProviders (macOS only)
 #   soc/     -> Qcom (L1 SoC base)
 #   drivers/ -> every peripheral/feature module (L3), strictly 1 directory = 1 .a
 # `_NO_USE/` archives retired implementations and is never included.
@@ -109,8 +109,7 @@ include $(DEVICE)/package/drivers/Video/build.mk
 include $(DEVICE)/package/drivers/Bluetooth/build.mk
 include $(DEVICE)/package/drivers/Wifi/build.mk
 include $(DEVICE)/package/drivers/Adreno650/build.mk
-# Software PAC runtime ported from UniXNU-pipa-macos27 (PipaSwPac + Patcher).
-include $(DEVICE)/package/drivers/SwPac/build.mk
+include $(DEVICE)/package/core/MacProviders/build.mk
 # Single 47 GiB APFS container (Wave 2): UfsDisk replaces the legacy three-container NativeUfs
 # driver. The old driver is archived at package/_NO_USE/NativeUfs/ (not built), so switching back is:
 # git mv it to package/drivers/NativeUfs/, uncomment the include below, comment UfsDisk, and restore the

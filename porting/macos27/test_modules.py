@@ -37,12 +37,12 @@ class ModuleTests(unittest.TestCase):
         self.assertEqual(self.board["board"]["os_profile"], PROFILE)
         self.assertEqual(self.board["kernel"]["embedded_components"]["VerifiedRoot"], "dagu/dagu-root.py")
         self.assertIn("vr_verify_block", self.plan["UfsDisk"].exports)
-        self.assertNotIn("native_verified_block_manifest_sha384", self.plan["SwPac"].exports)
+        self.assertNotIn("native_verified_block_manifest_sha384", self.plan["MacProviders"].exports)
         self.assertNotIn("component:VirtioMmioBlock", self.board["kernel"]["archives"])
         self.assertEqual(len(self.plan), 20)
         self.assertIn("dagu_cpu_dvfs_format_status", self.plan["Performance"].exports)
         self.assertIn("dagu_hid_button_send", self.plan["Touch"].exports)
-        self.assertNotIn("dagu_hid_button_send", self.plan["SwPac"].exports)
+        self.assertNotIn("dagu_hid_button_send", self.plan["MacProviders"].exports)
         for name, info in self.plan.items():
             expected = ("{tree}/build/native-legacy-display/libNativeLegacyDisplay.late.a"
                         if name == "Display" else f"{{tree}}/build/dagu/lib{name}.a")
@@ -54,7 +54,7 @@ class ModuleTests(unittest.TestCase):
         self.assertEqual(path.name, "dagu_defconfig")
         self.assertIn("VerifiedRoot", board["kernel"]["embedded_components"])
         plan = check.archive_plan(board, check.read_config(path), check.check_dagu_mk(DEVICE, board))
-        self.assertEqual(set(plan), set(self.plan) - {"SwPac"})
+        self.assertEqual(set(plan), set(self.plan) - {"MacProviders"})
 
     def test_auto_detection_never_uses_another_profile(self):
         args = SimpleNamespace(tree=None, archives_dir=None)
@@ -93,21 +93,33 @@ class ModuleTests(unittest.TestCase):
                                    if not word.endswith(("/libTouch.a", "/libSensors.a")))
         candidate = check.archive_plan(self.board, self.config, self.modules)
         self.assertEqual(set(candidate), set(self.plan) - excluded)
-        self.assertIn("dagu_touch_probe", candidate["SwPac"].exports)
+        self.assertIn("dagu_touch_probe", candidate["MacProviders"].exports)
 
     def test_bad_link_plans(self):
         ld = self.config[check.ARCHIVES_KEY]
         for key, value in [
             (check.ARCHIVES_KEY, ld.replace("libTouch.a", "libOther.a")),
+            (check.ARCHIVES_KEY, ld.replace("libMacProviders.a", "libSwPac.a")),
             (check.ARCHIVES_KEY, ld + " " + ld.split()[0]),
             (check.ARCHIVES_KEY, ld + " -Wl,-force_load,{tree}/build/dagu/libUfsDisk.a"),
             (check.ARCHIVES_KEY, ld.replace("-Wl,-force_load,", "")),
             (check.UFS_KEY, "{tree}/build/dagu/libNativeUfs.a"),
-            (check.SWPAC_KEY, "n"),
+            (check.SWPAC_KEY, "y"),
             (check.DISPLAY_KEY, ""),
         ]:
             with self.subTest(key=key, value=value), self.assertRaises(check.Failure):
                 check.archive_plan(self.board, {**self.config, key: value}, self.modules)
+
+    def test_retired_archive_and_missing_bridge(self):
+        for case in ("retired", "missing", "empty"):
+            with self.subTest(case=case), self.assertRaises(check.Failure):
+                modules = dict(self.modules)
+                item = modules.pop("MacProviders")
+                if case == "retired":
+                    modules["SwPac"] = item
+                if case == "empty":
+                    modules["MacProviders"] = check.Module(item.archive, ())
+                check.archive_plan(self.board, self.config, modules)
 
     def fixture_archives(self):
         """Exercise the actual macho_gate parsers, replacing only the xcrun subprocess."""
@@ -132,12 +144,22 @@ class ModuleTests(unittest.TestCase):
 
         return self.enterContext(patch.object(check.load_gate(DEVICE), "_tool", side_effect=listing))
 
-    def test_complete_then_stale_swpac_archive(self):
+    def test_complete_then_stale_provider_archive(self):
         self.fixture_archives()
         self.assertEqual(check.main(self.args), 0, self.log.getvalue())
         self.assertIn("20 nonempty board archives", self.log.getvalue())
-        self.names["libSwPac.a"].add("_dagu_touch_probe")
+        self.names["libMacProviders.a"].add("_dagu_touch_probe")
         with self.assertRaisesRegex(check.Failure, "duplicate strong definition"):
+            check.check_archives(DEVICE, self.tree, self.plan)
+
+    def test_reject_stale_code_and_weak_bridge(self):
+        self.fixture_archives()
+        self.names["libBoard.a"].add("_dagu_swpac_probe_and_init")
+        with self.assertRaisesRegex(check.Failure, "retired compatibility"):
+            check.check_archives(DEVICE, self.tree, self.plan)
+        self.names["libBoard.a"].remove("_dagu_swpac_probe_and_init")
+        self.weak.add("_native_external_display_active")
+        with self.assertRaisesRegex(check.Failure, "missing strong provider"):
             check.check_archives(DEVICE, self.tree, self.plan)
 
     def test_missing_or_weak_provider(self):

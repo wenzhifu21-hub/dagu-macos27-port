@@ -1,0 +1,4 @@
+# The input is a Unix source tree. Keep the context lines of device diffs
+# identical on native Windows checkouts even with core.autocrlf=true.
+patches/xnu-12377/*.patch text eol=lf
+patches/xnu-12377/*series text eol=lf

@@ -10,6 +10,24 @@ import macos27_display as display
 import macos27_hid as hid
 
 
+def check_native_link(image):
+    """Check the compile baseline, without attempting to certify a CPU."""
+    k = image.symbols('com.apple.kernel')
+    require(not any('swpac' in symbol.lower() for symbol in k),
+            'retired compatibility code linked, not a native arm64e baseline')
+    # The native key storage (10 words and a ready indicator) must start
+    # empty. Never read a running system or collect any runtime key material.
+    addr = k.get('_native_pac_keys')
+    require(addr and addr % 16 == 0 and not image.executable(addr) and image.read(addr, 88) == bytes(88),
+            'missing or nonempty native arm64e startup data')
+    for symbol in ('_arm_init', '_ml_enable_user_jop_key', '_ml_disable_user_jop_key',
+                   '_native_exit_trace', '_vr_open', '_vr_verify_block',
+                   '_native_verified_block_root_authorized', '_native_verified_block_volume_device',
+                   '_native_verified_block_manifest_sha384'):
+        require(symbol in k and image.executable(k[symbol]), 'missing native link entry ' + symbol)
+    print('PASS native arm64e and VerifiedRoot link checks (compile baseline only)')
+
+
 def verify_classes(image):
     # IOBlockStorageDevice is compiled from Apple source under the distinct
     # registered name UniXNUBlockStorageDevice (dagu-ufs-disk.py).
@@ -26,6 +44,7 @@ def verify_classes(image):
 
 
 def check(image, wifi=False, read_only=False):
+    check_native_link(image)
     k = image.symbols('com.apple.kernel')
     pure = k['___cxa_pure_virtual']
     # Probe symbols also exist in Stage A. Require the concrete C++ providers.

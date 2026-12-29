@@ -256,7 +256,7 @@ patch_series = [
   "device:patches/xnu-12377/soc-series",
   "os:patches/xnu/series",
   "device:patches/xnu-12377/series",
-  "device:patches/xnu-12377/swpac-series",
+  "device:patches/xnu-12377/native-series",
   "device:patches/xnu-12377/storage-series",
 ]
 # UfsDisk embeds the owner key and VerifiedRoot implementation. No virtio transport.

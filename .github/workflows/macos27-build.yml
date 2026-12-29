@@ -39,6 +39,12 @@ jobs:
       - name: Cross-compile and run device-independent probes
         working-directory: device
         run: |
+          python3 porting/macos27/check_macos_static.py
+          python3 porting/macos27/test_native_profile.py
+          python3 porting/macos27/test_patch_chain.py
+          python3 porting/macos27/experiments/cpu_diagnostic/test_diagnose.py
+          python3 porting/macos27/experiments/efi_probe/test_read_report.py
+          python3 porting/macos27/experiments/efi_probe/test_pack.py
           python3 porting/macos27/test_modules.py
           python3 package/drivers/UfsDisk/tests/test_build_mode.py
           python3 porting/macos27/test_ath11k_sources.py
@@ -202,7 +208,7 @@ jobs:
           p=Path('../device/board.toml'); s=p.read_text()
           s=s.replace('  "GopFramebuffer",\n','')
           s=s.replace('  "dagu/dagu-gop-display.py --with-presenter",\n','')
-          s=s.replace('  "dagu/dagu-make.py all",\n','  "dagu/dagu-make.py patches Common SysHook Board Qcom Power Performance Buttons Usb Backlight KeyStore Audio Video Bluetooth Wifi Adreno650 SwPac UfsDisk",\n')
+          s=s.replace('  "dagu/dagu-make.py all",\n','  "dagu/dagu-make.py patches Common SysHook Board Qcom Power Performance Buttons Usb Backlight KeyStore Audio Video Bluetooth Wifi Adreno650 MacProviders UfsDisk",\n')
           s=s.replace('  "adt.buttons",\n', '  "adt.buttons",\n  "kernel.embedded_components.GopFramebuffer",\n', 1)
           p.write_text(s)
           p=Path('../device/configs/dagu_macos_defconfig'); t=p.read_text()
@@ -211,10 +217,14 @@ jobs:
           t=t.replace('-Wl,-force_load,{tree}/build/dagu/libSensors.a ', '')
           p.write_text(t)
           PY
+          python3 ../device/scripts/dagu/check-modules.py --device ../device --defconfig configs/dagu_macos_defconfig
           python3 ./unixnu defconfig dagu_macos_defconfig -D ../device --config ../device/unixnu.gha.toml --os macos-27
           python3 ./unixnu build kernel -D ../device --config ../device/unixnu.gha.toml --os macos-27 2>&1 | tee ../stage-a.log
           candidate=../device/out/dagu/macos-27.3-26C5035r/dagu_macos/kernel/kernel.macho
           shasum -a 256 "$candidate"
+          PYTHONPATH=../device/porting/macos27 python3 -c 'from check_final_kernel import Fileset, check_native_link; import sys; check_native_link(Fileset(sys.argv[1]))' "$candidate"
+          python3 ../device/scripts/dagu/check-modules.py --device ../device --defconfig configs/dagu_macos_defconfig \
+            --archives-dir "$(dirname "$candidate")/../tree/build/dagu"
           python3 ../device/scripts/dagu/dagu-gop-display.py --macos27 --audit --candidate "$candidate"
           python3 ../device/scripts/dagu/test_macos27_hid.py --candidate "$candidate"
           python3 ../device/porting/macos27/test_display_abi.py --candidate "$candidate"
@@ -433,15 +443,3 @@ jobs:
         run: |
           python3 porting/macos27/experiments/wifi_runtime.py \
             --runtime-dir out/dagu/macos-27.3-26C5035r/dagu_macos/runtime --metal
-      - name: Upload build diagnostics
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: kernel-build-log
-          retention-days: 3
-          path: |
-            stage-a.log
-            stage-b.log
-            device/out/dagu/macos-27.3-26C5035r/dagu_macos/tree/build/native-legacy-display/build-report.json
-            device/out/dagu/macos-27.3-26C5035r/dagu_macos/tree/build/native-legacy-display/*-compile.log
-          if-no-files-found: ignore

@@ -14,7 +14,7 @@ import unittest
 
 
 DEVICE = Path(__file__).resolve().parents[2]
-SWPAC = DEVICE / 'package/drivers/SwPac'
+BRIDGE = DEVICE / 'package/core/MacProviders'
 GOP = DEVICE.parent / 'UniXNU/drivers/GopFramebuffer'
 SCRIPTS = DEVICE / 'scripts/dagu'
 sys.path.insert(0, str(SCRIPTS))
@@ -47,14 +47,14 @@ class ProviderTests(unittest.TestCase):
         self.work = Path(work.name)
 
     def test_provider_handoff(self):
-        recipe = (SWPAC / 'build.mk').read_text(encoding='utf-8').replace('\\\n', ' ')
+        recipe = (BRIDGE / 'build.mk').read_text(encoding='utf-8').replace('\\\n', ' ')
         names = re.search(r'^_DISPLAY_PROVIDERS := (.+)$', recipe, re.M)[1].split()
         self.assertEqual(set(names), HANDOFF)
         self.assertIn('FORBID_DEFINED := $(_DISPLAY_PROVIDERS)', recipe)
         self.assertIn('OVERLAP_WITH := Display Touch Sensors', recipe)
         self.assertIn('DaguWeakProviderStubs.o: dagu-refresh-providers', recipe)
         flag = re.search(r'^FLAGS_DaguWeakProviderStubs := (\S+)$', recipe, re.M)[1]
-        source = SWPAC / 'DaguWeakProviderStubs.cpp'
+        source = BRIDGE / 'DaguWeakProviderStubs.cpp'
         obj = self.work / 'bridge.o'
         candidate = compile_object(source, obj, flag)
         final = compile_object(source, obj)
@@ -62,6 +62,8 @@ class ProviderTests(unittest.TestCase):
         self.assertEqual(candidate - final, expected)
         self.assertFalse(final & expected)
         self.assertFalse(final - candidate)
+        self.assertEqual(final, {'_' + name for name in
+                                 re.search(r'^EXPORTS := (.+)$', recipe, re.M)[1].split()})
         self.assertIn('_native_external_display_active', final)
         for exported in candidate | final:
             self.assertFalse(exported.startswith(('_native_verified_block_', '_native_ufs_store_')), exported)

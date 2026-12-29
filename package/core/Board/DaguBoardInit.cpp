@@ -37,12 +37,6 @@ extern "C" VOID dagu_gpu_late_start(VOID) __attribute__((weak_import));
 extern "C" VOID native_source_storage_start(VOID) __attribute__((weak_import));
 extern "C" VOID dagu_platform_late_init(VOID) __attribute__((weak_import));
 extern "C" VOID dagu_video_module_init(VOID) __attribute__((weak_import));
-/* Software PAC runtime ported from UniXNU-pipa-macos27 (PipaSwPac). Called after
- * VFS init, before DaguBoardInit's L3 services, so arm64e SW-PAC trap hooks and
- * the trap-once patcher are armed before the peripheral services wake. */
-extern "C" VOID pipa_swpac_patcher_init(VOID) __attribute__((weak_import));
-/* Registers PipaSwPac's OSMetaClass (staged ctor), then calls pipa_swpac_probe(). */
-extern "C" VOID dagu_swpac_probe_and_init(VOID) __attribute__((weak_import));
 #endif
 
 namespace {
@@ -163,17 +157,6 @@ extern "C" VOID dagu_board_init_run_early(VOID)
 
 extern "C" VOID dagu_board_init_run_bsd(VOID)
 {
-#if !defined(DAGU_BOARD_INIT_HOST_TEST)
-    /* macOS 27.3 arm64e profile: SM8250 lacks FEAT_PAuth, so arm the software PAC
-     * trap handler before the board services start. Both functions are idempotent.
-     * The weak imports make this a no-op if the SwPac archive is not linked. */
-    if (pipa_swpac_patcher_init) {
-        pipa_swpac_patcher_init();
-    }
-    if (dagu_swpac_probe_and_init) {
-        dagu_swpac_probe_and_init();
-    }
-#endif
 #if defined(DAGU_MACOS_EARLY_PSCI)
     /* Install before UFS and other hardware probes. Keep EPSS and RTC at L4. */
     dagu_power_install_psci();

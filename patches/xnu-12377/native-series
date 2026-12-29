@@ -1,0 +1,10 @@
+# Device deltas for the unmodified upstream arm64e authentication ABI.
+# This profile is a compile / lab baseline. Real hardware must first satisfy
+# the UniXNU per-CPU arm64e requirements, which are unsatisfied on this board.
+# Retain only user VA size, the public read-only lockdown state, cache and
+# noncoherent DMA maintenance, and verification of GPU file writes.
+04-macos-4k-512g-user-va.patch
+05-macos-lockdown-mode-state-public.patch
+06-smp-clean-cpu-ttep.patch
+11-iodmacommand-dma-noncoherent.patch
+12-gpu-addon-verify-recreate.patch

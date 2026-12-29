@@ -21,11 +21,16 @@ def main():
     parser.add_argument('--zig', default=os.environ.get('ZIG', 'zig'))
     parser.add_argument('--candidate', type=Path, help='optional 26C5035r prelink for display and HID ABI tests')
     parser.add_argument('--final', action='store_true', help='also require Stage B providers and the three storage pins')
+    parser.add_argument('--xnu', type=Path, help='optional standalone XNU checkout for exact patch replay')
+    parser.add_argument('--mu', type=Path, help='Mu_Basecore cfb93724 for the EFI cross-build and C tests')
+    parser.add_argument('--gop', type=Path, help='separate pinned GraphicsOutput.h for a partial Mu checkout')
     args = parser.parse_args()
     if os.name != 'nt' or sys.version_info < (3, 11) or not __debug__:
         parser.error('use Windows Python 3.11+ without -O')
     if args.final and not args.candidate:
         parser.error('--final needs --candidate')
+    if args.gop and not args.mu:
+        parser.error('--gop needs --mu')
     zig = shutil.which(args.zig)
     if not zig or not shutil.which('git') or not shutil.which('openssl'):
         parser.error('install Zig 0.15.2, Git and OpenSSL 3, or set their paths')
@@ -34,7 +39,11 @@ def main():
     jobs = [
         [HERE + 'check_macos_static.py'],
         [DAGU + 'check-modules.py', '--defconfig', 'configs/dagu_macos_defconfig', '--check-unixnu-clean'],
-        [DAGU + 'test-rewrite-arm64e-pac.py'],
+        [HERE + 'test_native_profile.py'],
+        [HERE + 'test_patch_chain.py'],
+        [HERE + 'experiments/cpu_diagnostic/test_diagnose.py'],
+        [HERE + 'experiments/efi_probe/test_read_report.py'],
+        [HERE + 'experiments/efi_probe/test_pack.py'],
         [UFS + 'test_build_mode.py'],
         [HERE + 'test_trust.py'],
         [HERE + 'test_dualboot.py'],
@@ -54,6 +63,14 @@ def main():
     ]
     audio = [HERE + 'test_audio_abi.py']
     jobs.append(audio)
+    if args.xnu:
+        jobs.append([HERE + 'check_patch_chain.py', '--framework', '../UniXNU', '--device', '.',
+                     '--xnu', args.xnu.resolve(strict=True), '--temp-root', DEVICE.parent])
+    if args.mu:
+        probe = [HERE + 'experiments/efi_probe/test_probe.py', '--mu', args.mu.resolve(strict=True)]
+        if args.gop:
+            probe += ['--gop', args.gop.resolve(strict=True)]
+        jobs.append(probe)
     if args.candidate:
         kernel = args.candidate.resolve(strict=True)
         audio += ['--candidate', kernel]

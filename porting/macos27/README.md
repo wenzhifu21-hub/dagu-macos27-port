@@ -2,14 +2,16 @@
 
 目标机为 `dagu`、`22081281AC`、12 GB + 512 GB，目标系统为 `26C5035r`。代码维护在 [codex/dagu-26c5035r](https://github.com/wenzhifu21-hub/dagu-macos27-port/tree/codex/dagu-26c5035r)。本目录中的早期审计和单 APFS 方案仅供追溯。
 
-**首次临时引导回到了 Android，未见 macOS。请勿刷写。** [本机引导记录与诊断格说明](experiments/TRACE_BOOT.md)区分了引导器应答、固件执行和系统启动。目标机保留 Android。使用 [Windows 通过 USB 只读供盘](WINDOWS_USB.md)，当前没有空闲安装分区。[双系统与真机验收](NEXT_STEPS.md) 列出空间、备份、回退和测试条件。
+**实机启动核不满足原生 arm64e 的必要条件，请勿刷写或反复启动。** [独立 EFI 检查](experiments/efi_probe/README.md) 能显示诊断页并正常返回菜单，未启动 XNU。启动核未报告地址认证或通用认证。其他核缺少逐核实测。对照[上游要求](https://github.com/UniXNU/UniXNU/blob/ccd2dc1b4e25d518e007812f39ce375164c8cebe/docs/porting/arm64e.md#L24-L33)和[隔离模拟器诊断](experiments/cpu_diagnostic/README.md)，目前不能把任何构建标为真机候选。下表中既有构建的成功记录只适用于各自提交。
+
+[早期引导记录](experiments/TRACE_BOOT.md)、[Windows 只读供盘](WINDOWS_USB.md)与[双系统验收](NEXT_STEPS.md)仅供工程追溯。目标机保留 Android，没有准备安装分区。
 
 ## 各阶段的证据
 
 | 对象 | 已做的验证 | 尚不能据此认定的功能 |
 |---|---|---|
 | [Intel Mac 完整构建](https://github.com/wenzhifu21-hub/dagu-macos27-port/actions/runs/52112436143/job/161140387834) | 34 套板级测试，Stage B、A650 运行包、RAM 固件、签名三卷与内核配对，Windows 本地 37 项验收及 4,263,936 块验证通过 | 首次临时启动未见 UEFI 或系统盘请求，未证实运行到 XNU |
-| XNU 12377.121.6 | 早期干净源码逐个应用 193 个补丁。现用配置已增至 194 个。20 个板级模块，18 个 force-load 项 | 验证真机调度、功耗和应用兼容性仍需实测 |
+| XNU 12377.121.6 | 干净源码依序应用 185 个补丁，工作树和临时索引的六阶段结果一致。完整配置有 20 个板级模块，18 个 force-load 项 | 原生 CPU 能力、调度、功耗和应用兼容性 |
 | [macOS 宿主测试](https://github.com/wenzhifu21-hub/dagu-macos27-port/actions/runs/52083989940) | 34 套通过，包含 Wi-Fi 292 项 | 无线射频、音视频、传感器及其他硬件的实际运行情况 |
 | [三卷检查](https://github.com/wenzhifu21-hub/dagu-macos27-port/actions/runs/52079503913) | OS、SystemOS、App 三个原盘的大小、SHA-256、APFS 结构和卷 UUID 匹配 | 系统已挂载、launchd 已启动 |
 | [UEFI 与压缩传输测试](https://github.com/wenzhifu21-hub/dagu-macos27-port/actions/runs/52082528197) | 真实 dagu 固件、24 节点 ADT，测试 FAT 的 224 个压缩块逐块解码后整盘摘要相同 | 原厂加载器能识别带真实系统的引导镜像 |
@@ -21,8 +23,8 @@
 
 ## 代码入口和默认行为
 
-- [机型配置](../../board.toml) 与 [defconfig](../../configs/dagu_macos_defconfig) 选择 arm64e 和 macOS ABI。当前共 194 个补丁，顺序为 98 个架构补丁、2 个 SoC 补丁、77 个系统补丁、1 个板级补丁、14 个 SW-PAC 补丁和 2 个存储系列补丁。新增的第 194 个补丁处理临时 USB 根盘失败后的恢复路径。旧的单卷补丁不参与构建。
-- 固件先保留 6 GiB 的内核窗口，声明 7 GiB 连续内存。首测需要确认固件实测范围。8 核按 4E + 4P 描述。计时器物理频率为 19.2 MHz，面向系统的时间基准为 24 MHz。
+- [机型配置](../../board.toml) 与 [defconfig](../../configs/dagu_macos_defconfig) 使用上游 arm64e。顺序为 98 个架构补丁、2 个 SoC 补丁、77 个系统补丁、1 个板级补丁、[5 个兼容性修复](../../patches/xnu-12377/native-series)和 2 个存储补丁。旧认证兼容模块已退出构建。单独的 [MacProviders](../../package/core/MacProviders/build.mk) 只在 Stage A 补齐七个显示、触控和传感器符号，Stage B 必须由对应驱动提供。两阶段都验证原生认证和 VerifiedRoot 链接标记。
+- 固件使用 6 GiB 内核窗口，ADT 声明 7 GiB 连续内存。EFI 快照覆盖第六版窗口，未取得 XNU 交接时最终内存图。8 核按 4E + 4P 描述，默认单核。计时器物理频率为 19.2 MHz，面向系统的时间基准为 24 MHz。
 - [显示适配](../../scripts/dagu/dagu-gop-display.py) 先按目标系统的实际类表校验，再生成实现。首测走 GOP 和 CPU 拷贝，固定 60 Hz。诊断版不带 Metal，桌面实验版额外带 A650 Metal 插件。两者都未启用 DPU 直接扫描或 120 Hz。1600×2560 模式按 12.4 英寸估算为 243 PPI。Adreno 库入链不表示 GPU 加速可用。
 - [触摸](../../package/drivers/Touch/DaguMacPointer.h) 将手指移动转成绝对指针报告，支持可选的双指滚轮和抬手失败重试。多点触控、触控笔和实际坐标映射仍需验证。同时按住两个音量键再松开会发送 Option-Command-F5，尝试打开可选择屏幕键盘的辅助功能面板。可用 `dagu-a11y-keys=0` 关闭。USB 设备模式可选[只读控制台](../../package/drivers/Usb/README.md)或独占的 Windows 供盘。[主机模式的硬件与 ABI 差异](USB_HOST.md) 另有记录。
 - [签名根盘](../../scripts/dagu/macos27_root.py) 对三个卷分别建立签名策略。内核校验独立公钥、固定的卷摘要和 UUID，读数据时逐 4 KiB 验证。使用 PC 供盘时这些卷由电脑提供。使用内置存储时需要将来的独立 `unixnu` 分区。早期的 GPT 文件测试工具只用于检查输入，不能替代此格式。
@@ -41,6 +43,8 @@
 ```powershell
 python porting/macos27/verify_windows.py
 ```
+
+可用 `--xnu <本地 XNU 克隆>` 复验 [185 项补丁链](check_patch_chain.py)，要求本地 Git 对象库含 `ac9718fb1af618d5ce8678d0dc6e8a58f252216f`。脚本使用隔离的临时索引，核对源码、补丁顺序摘要和最终 Git 树 `cd7abacc5f18dd544f664c3802388a1974233190`。可用 `--mu <Mu_Basecore>` 另行复验 EFI。旧内核可作 `--candidate` 的 ABI 对照，无法通过当前的 `--final` 原生链接检查。
 
 带 `--candidate <kernel.macho>` 会额外实测显示、HID 和 USB ABI，同时需要同级 `../uefi-dagu` 下的 dagu 和 pipa 设备树。仅对成对构建的只读诊断内核再传 `--final`，要求具体驱动、网络库、Data 内存写入标记、三组存储标识和 UFS 只读标记。Windows 上缺少 GNU Make 时会跳过 Make 选择测试，Xcode 签名测试仅在 macOS 执行。无任何设备操作。
 
@@ -81,5 +85,5 @@ python porting/macos27/verify_root.py <根盘文件> --public <owner-public.pem>
 - [UniXNU 主框架 ccd2dc1](https://github.com/UniXNU/UniXNU/tree/ccd2dc1b4e25d518e007812f39ce375164c8cebe) 提供 OS profile、调度构建、VerifiedRoot、DarwinBoot 及驱动。板级修改只在本设备仓生效。
 - [hysonli1/UniXNU-dagu](https://github.com/hysonli1/UniXNU-dagu) 和 [dagu UEFI dbfb86c](https://github.com/hysonli1/UniXNU-uefi-dagu/tree/dbfb86c09ec253a61535ea4096abe8b4f164b510) 提供本机板级底座。
 - [Moechan-X 的同机型记录](https://github.com/UniXNU/UniXNU/blob/ccd2dc1b4e25d518e007812f39ce375164c8cebe/docs/devices/dagu-moechan-x.md#L112-L138)、[Winmannp 的 iPadOS 启动记录](https://github.com/Winmannp/dagu-unixnu-ipados-preview) 和 [mx755816191 的移植记录](https://github.com/mx755816191/dagu-unixnu-guide) 用于核对临时引导、菜单与 USB 枚举。不同内存与固件版本的记录无法代替 12+512 GB 目标机实测。
-- [DevEslam1/UniXNU-pipa-macos27](https://github.com/DevEslam1/UniXNU-pipa-macos27) 提供 SM8250 macOS 参考，特别是 SW-PAC、显示和输入。两机面板、设备树和电源配置需分别核对。
+- [DevEslam1/UniXNU-pipa-macos27](https://github.com/DevEslam1/UniXNU-pipa-macos27/tree/a45eb59b566925bd4a76c9619e3f85cfb310290c) 提供 SM8250 的缓存维护、显示和输入参考。其公开说明列出的认证限制不符合主线原生要求。两机面板、设备树和电源配置需分别核对。
 - [UniXNU-sheng](https://github.com/UniXNU/UniXNU-sheng) 用于核对 26C5035r 的类表和签名存储设计。[Ath12kWifi](https://github.com/UniXNU/Ath12kWifi/tree/61c3fac122ccfdc54c4adc70eae93c545918928c) 用于核对网络接口。[RamBlock](https://github.com/UniXNU/RamBlock/tree/847e7207056bd9d2b93543b43cc272fdf6ebf57d) 使用固定源码，在构建目录中生成本机变体。
