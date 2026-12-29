@@ -48,6 +48,7 @@ def main():
         [HERE + 'test_trust.py'],
         [HERE + 'test_dualboot.py'],
         [HERE + 'test_gpu_abi.py', '--unixnu', '../UniXNU'],
+        [HERE + 'test_a650_firmware.py'],
         [HERE + 'experiments/test_macos_refresh.py'],
         ['package/drivers/Display/tests/test_gop_lifetime.py'],
         ['package/drivers/Touch/tests/test_hid_model.py'],

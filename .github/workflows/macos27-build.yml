@@ -82,6 +82,7 @@ jobs:
           python3 porting/macos27/test_trust.py
           python3 porting/macos27/test_dualboot.py
           python3 porting/macos27/test_gpu_abi.py --unixnu ../UniXNU
+          python3 porting/macos27/test_a650_firmware.py
       - name: Install the verification library in a disposable environment
         working-directory: device
         timeout-minutes: 10
@@ -191,35 +192,8 @@ jobs:
           test -x "$LLVM_DIR/bin/llvm-objcopy"
           echo "$LLVM_DIR/bin" >> "$GITHUB_PATH"
           echo "LLVM_OBJCOPY=$LLVM_DIR/bin/llvm-objcopy" >> "$GITHUB_ENV"
-          python3 - <<'PY'
-          import hashlib, io, tarfile, urllib.request
-          from pathlib import Path
-          url='https://deb.debian.org/debian/pool/non-free-firmware/f/firmware-nonfree/firmware-qcom-soc_20261019-1_all.deb'
-          deb=urllib.request.urlopen(url, timeout=120).read()
-          assert deb[:8]==b'!<arch>\n' and len(deb)==29310268, len(deb)
-          o=8; data=None
-          while o+60<=len(deb):
-              h=deb[o:o+60]; name=h[:16].decode().strip().rstrip('/'); size=int(h[48:58].decode().strip())
-              if name.startswith('data.tar'): data=deb[o+60:o+60+size]
-              o+=60+size+(size%2)
-          assert data, 'no data.tar'
-          tf=tarfile.open(fileobj=io.BytesIO(data), mode='r:*')
-          chosen={}
-          for m in tf.getmembers():
-              base=m.name.rsplit('/',1)[-1]
-              if base in ('a650_gmu.bin','a650_sqe.fw','a650_zap.mbn') and m.isfile():
-                  chosen[base]=tf.extractfile(m).read()
-          want={'a650_gmu.bin':'df79fa8482fcc7587bb239b9c9e2b24bce4729893b990fe3f82b30da8175b01c',
-                'a650_sqe.fw':'c863ceac3a823af215205d7803776bfdc68098c2c2a5d2fd05b4aa77cd336b4b',
-                'a650_zap.mbn':'0624d84e0ecc5e08dce55e33c4e0e34a4c1221bb8b9b2716c699a2cb79fe99de'}
-          for name, digest in want.items():
-              assert hashlib.sha256(chosen[name]).hexdigest()==digest, name
-          out=Path('../device/package/drivers/Adreno650/firmware'); out.mkdir(parents=True, exist_ok=True)
-          (out/'a650_gmu.bin').write_bytes(chosen['a650_gmu.bin'])
-          (out/'a650_sqe.fw').write_bytes(chosen['a650_sqe.fw'])
-          (out/'a650_zap.elf').write_bytes(chosen['a650_zap.mbn'])
-          print('firmware ready', {p.name:p.stat().st_size for p in out.iterdir()})
-          PY
+          python3 ../device/porting/macos27/a650_firmware.py --fetch \
+            --out ../device/package/drivers/Adreno650/firmware
       # Bootstrap workaround: the first XNU pass fails to link before archives exist, so the
       # anchor-verifying dagu-gop-display.py has no kernel candidate. Stage A temporarily
       # removes GopFramebuffer and legacy display, builds all other archives and links a
